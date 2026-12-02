@@ -1,3 +1,5 @@
+import { IPFS_GATEWAY_URL } from '@/constants/keys'
+
 export const formatIpfsReference = (str: string) => {
   if (!str) {
     return {
@@ -20,8 +22,7 @@ export const formatIpfsReference = (str: string) => {
   if (strIsUrl) {
     url = str
   } else {
-    // url = ipfs.replace('ipfs://', 'https://ipfs5.jpgstoreapis.com/ipfs/') + '?s=400'
-    url = ipfs.replace('ipfs://', 'https://ipfs.blockfrost.dev/ipfs/')
+    url = ipfs.replace('ipfs://', IPFS_GATEWAY_URL)
   }
 
   return {

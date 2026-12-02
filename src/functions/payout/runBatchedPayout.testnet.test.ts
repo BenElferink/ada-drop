@@ -2,23 +2,19 @@ import { describe, expect, it } from "vitest";
 import { MeshWallet } from "@meshsdk/core";
 import type { PayoutRecipient } from "@/@types";
 import { runBatchedPayout } from "./runBatchedPayout";
-import { confirmTxOnBlockfrost } from "./confirmTxOnBlockfrost";
+import { confirmTxOnChain } from "./confirmTxOnChain";
 import { createFundedPreprodWallet } from "./fundWalletFromFaucet";
+import { createPreprodProvider } from "./preprodProvider";
 
-const BLOCKFROST_KEY = process.env.BLOCKFROST_API_KEY_PREPROD;
-const REQUIRE_SECRETS = process.env.REQUIRE_TESTNET_SECRETS === "1";
-const hasSecrets = Boolean(BLOCKFROST_KEY);
+// Koios public preprod by default (no secret); BLOCKFROST_API_KEY_PREPROD switches to Demeter.
+const { provider, name: providerName } = createPreprodProvider();
 
-if (REQUIRE_SECRETS && !hasSecrets) {
-  throw new Error(
-    "REQUIRE_TESTNET_SECRETS=1 but BLOCKFROST_API_KEY_PREPROD is missing",
-  );
-}
-
-describe.skipIf(!hasSecrets)("runBatchedPayout on Cardano preprod", () => {
+describe("runBatchedPayout on Cardano preprod", () => {
   it("funds a throwaway wallet from the faucet, then completes ≥2 chained batched TXs", async () => {
+    console.log(`Using chain provider: ${providerName}`);
+
     const { wallet, address, lovelace } = await createFundedPreprodWallet({
-      blockfrostProjectId: BLOCKFROST_KEY as string,
+      provider,
       minLovelace: 20_000_000,
       balanceTimeoutMs: 300_000,
     });
@@ -53,9 +49,8 @@ describe.skipIf(!hasSecrets)("runBatchedPayout on Cardano preprod", () => {
       batchSize: 2, // 5 recipients → 3 chained batches
       devFee: null,
       confirmTx: async (txHash) => {
-        await confirmTxOnBlockfrost(txHash, {
-          projectId: BLOCKFROST_KEY as string,
-          network: "preprod",
+        await confirmTxOnChain(txHash, {
+          fetcher: provider,
           postConfirmDelayMs: 8_000,
           pollIntervalMs: 2_000,
           timeoutMs: 180_000,
@@ -74,17 +69,12 @@ describe.skipIf(!hasSecrets)("runBatchedPayout on Cardano preprod", () => {
     expect(result.recipients.every((r) => !!r.txHash)).toBe(true);
 
     const firstHash = result.txHashes[0];
-    const { BlockFrostAPI } = await import("@blockfrost/blockfrost-js");
-    const api = new BlockFrostAPI({
-      projectId: BLOCKFROST_KEY as string,
-      network: "preprod",
-    });
-    const utxos = await api.txsUtxos(firstHash);
-    const payoutOutputs = utxos.outputs.filter((o) =>
+    const outputs = await provider.fetchUTxOs(firstHash);
+    const payoutOutputs = outputs.filter(({ output }) =>
       recipients.some(
         (r) =>
-          r.address === o.address &&
-          o.amount.some(
+          r.address === output.address &&
+          output.amount.some(
             (a) => a.unit === "lovelace" && a.quantity === "1500000",
           ),
       ),

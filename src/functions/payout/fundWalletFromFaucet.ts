@@ -1,5 +1,6 @@
-import { BlockfrostProvider, MeshWallet } from '@meshsdk/core'
+import { MeshWallet } from '@meshsdk/core'
 import { sleep } from '@/functions/sleep'
+import type { ChainProvider } from './preprodProvider'
 
 /** Public community preprod faucet key (also used by SPO tooling); override via env if rotated. */
 export const DEFAULT_PREPROD_FAUCET_API_KEY = 'ooseiteiquo7Wie9oochooyiequi4ooc'
@@ -14,7 +15,8 @@ export type FundedTestnetWallet = {
 }
 
 export type CreateFundedPreprodWalletOptions = {
-  blockfrostProjectId: string
+  /** Chain provider used to read the balance and submit transactions (see createPreprodProvider). */
+  provider: ChainProvider
   /** Minimum lovelace required before continuing (default 20 ADA). */
   minLovelace?: number
   faucetApiKey?: string
@@ -24,13 +26,13 @@ export type CreateFundedPreprodWalletOptions = {
 
 /**
  * Brew a one-off MeshWallet, request tADA from the preprod faucet, and wait until
- * Blockfrost reports a sufficient balance.
+ * the chain provider reports a sufficient balance.
  */
 export const createFundedPreprodWallet = async (
   options: CreateFundedPreprodWalletOptions
 ): Promise<FundedTestnetWallet> => {
   const {
-    blockfrostProjectId,
+    provider,
     minLovelace = 20_000_000,
     faucetApiKey = process.env.CARDANO_PREPROD_FAUCET_API_KEY || DEFAULT_PREPROD_FAUCET_API_KEY,
     balancePollIntervalMs = 5_000,
@@ -38,7 +40,6 @@ export const createFundedPreprodWallet = async (
   } = options
 
   const mnemonic = MeshWallet.brew() as string[]
-  const provider = new BlockfrostProvider(blockfrostProjectId)
   const wallet = new MeshWallet({
     networkId: 0,
     fetcher: provider,

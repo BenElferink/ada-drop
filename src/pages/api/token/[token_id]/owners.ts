@@ -1,6 +1,16 @@
 import type { NextApiRequest, NextApiResponse } from 'next'
 import blockfrost from '@/utils/blockfrost'
 import type { Owner, TokenOwners } from '@/@types'
+import { decodeShelleyAddress, type DecodedShelleyAddress } from '@/functions/backend/decodeShelleyAddress'
+
+const lookupAddress = async (address: string): Promise<DecodedShelleyAddress> => {
+  const wallet = await blockfrost.addresses(address)
+
+  return {
+    stakeAddress: wallet.stake_address || '',
+    isScript: wallet.script,
+  }
+}
 
 export const config = {
   maxDuration: 300,
@@ -29,16 +39,17 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<TokenOwners>) =
         const payload: Owner[] = []
 
         for await (const { address, quantity } of assetAddresses) {
-          const wallet = await blockfrost.addresses(address)
-          const stakeKey = wallet.stake_address || ''
+          // Base/enterprise addresses carry the stake key and script flag; only look up the rest
+          const decoded = decodeShelleyAddress(address)
+          const { stakeAddress, isScript } = decoded || (await lookupAddress(address))
 
           const owner: Owner = {
             quantity: Number(quantity),
-            stakeKey,
+            stakeKey: stakeAddress,
             addresses: [
               {
-                address: wallet.address,
-                isScript: wallet.script,
+                address,
+                isScript,
               },
             ],
           }
