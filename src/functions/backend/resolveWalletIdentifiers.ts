@@ -44,7 +44,7 @@ const resolveWalletIdentifiers = async (
     stakeKey = stake_address || ''
   }
 
-  const addresses = stakeKey ? (await blockfrost.accountsAddressesAll(stakeKey)).map((obj) => obj.address) : [walletAddress]
+  const addresses = stakeKey ? (await blockfrost.accountsAddressesAll(stakeKey, { batchSize: 1 })).map((obj) => obj.address) : [walletAddress]
 
   return {
     stakeKey,

@@ -5,6 +5,7 @@ import { ERROR_TYPES, POLICY_IDS } from '@/constants'
 import populateToken from '@/functions/backend/populateToken'
 import { formatTokenAmountFromChain, splitTokenId } from '@/functions'
 import resolveWalletIdentifiers from '@/functions/backend/resolveWalletIdentifiers'
+import { decodeShelleyAddress } from '@/functions/backend/decodeShelleyAddress'
 import resolveTokenRegisteredMetadata from '@/functions/backend/resolveTokenRegisteredMetadata'
 
 export const config = {
@@ -31,16 +32,28 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<Wallet>) => {
         const populatedAddresses = []
         const ownedUnitsByAddress = []
 
+        // Address balances are only needed for tokens of wallets without a stake key
+        const needsAddressAmounts = withTokens && !stakeKey
+
         for (let idx = 0; idx < addresses.length; idx++) {
           const addr = addresses[idx]
-          const { script, amount } = await blockfrost.addresses(addr)
+          const decoded = needsAddressAmounts ? null : decodeShelleyAddress(addr)
 
-          populatedAddresses.push({
-            address: addr,
-            isScript: script,
-          })
+          if (decoded) {
+            populatedAddresses.push({
+              address: addr,
+              isScript: decoded.isScript,
+            })
+          } else {
+            const { script, amount } = await blockfrost.addresses(addr)
 
-          ownedUnitsByAddress.push(...amount)
+            populatedAddresses.push({
+              address: addr,
+              isScript: script,
+            })
+
+            ownedUnitsByAddress.push(...amount)
+          }
 
           if (!allAddresses) break
         }
@@ -61,7 +74,7 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<Wallet>) => {
           const units = []
 
           if (stakeKey) {
-            const ownedUnitsByStake = await blockfrost.accountsAddressesAssetsAll(stakeKey)
+            const ownedUnitsByStake = await blockfrost.accountsAddressesAssetsAll(stakeKey, { batchSize: 1 })
 
             units.push(...ownedUnitsByStake)
           } else {

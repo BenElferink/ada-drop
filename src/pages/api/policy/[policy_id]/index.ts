@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next'
 import blockfrost from '@/utils/blockfrost'
+import { BLOCKFROST_RATE_LIMIT_RPS } from '@/constants'
 import type { BaseToken, PolicyInfo, RankedToken } from '@/@types'
 import cnftTools, { type CnftToolsPolicy } from '@/utils/cnft-tools'
 import { formatTokenAmountFromChain, splitTokenId } from '@/functions'
@@ -34,7 +35,7 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<PolicyInfo>) =>
           rankedAssets = fetched
         }
 
-        const fetchedTokens = allTokens ? await blockfrost.assetsPolicyByIdAll(policyId) : await blockfrost.assetsPolicyById(policyId)
+        const fetchedTokens = allTokens ? await blockfrost.assetsPolicyByIdAll(policyId, { batchSize: BLOCKFROST_RATE_LIMIT_RPS }) : await blockfrost.assetsPolicyById(policyId)
         const tokens = []
 
         for await (const item of fetchedTokens) {
