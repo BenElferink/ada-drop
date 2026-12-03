@@ -1,5 +1,6 @@
 import { defineConfig } from "vitest/config";
 import path from "node:path";
+import { readTestnetEnv } from "./scripts/testnetEnv";
 
 export default defineConfig({
   test: {
@@ -8,6 +9,8 @@ export default defineConfig({
     testTimeout: 900_000,
     hookTimeout: 120_000,
     fileParallelism: false,
+    // .env / .env.local from the main checkout and this dir (shell env wins), e.g. PREPROD_TEST_WALLET_MNEMONIC
+    env: readTestnetEnv(__dirname),
   },
   resolve: {
     alias: {

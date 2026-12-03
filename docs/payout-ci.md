@@ -6,30 +6,58 @@ Live regression coverage for the batched TX builder used by ADA Drop payouts.
 
 | Workflow | Trigger | What it proves |
 |---|---|---|
-| `.github/workflows/ci.yml` | PR / push to `main` | Batching, size-retry (`0.decimals`), duplicate-pay guard, `ended` — no chain |
-| `.github/workflows/payout-testnet.yml` | Monthly (1st) + manual | Brews a throwaway wallet, faucets tADA, then ≥2 chained signed+submitted+confirmed TXs on **preprod** |
+| `.github/workflows/ci.yml` | PR / push to `main` | Batching, size-retry (`0.decimals`), duplicate-pay guard, `ended`, preprod-only wallet guard — no chain |
+| `.github/workflows/payout-testnet.yml` | Monthly (1st) + manual | ≥2 chained signed+submitted+confirmed TXs on **preprod** from a pre-funded test wallet |
 
-## Chain provider
+## Funding: the reusable preprod test wallet
 
-The live test needs **no secret**: it uses [Koios](https://koios.rest) public preprod by default.
-Optional GitHub secrets:
+The preprod faucet API no longer accepts a shared key (keys are issued individually), so the
+live test pays from a **pre-funded, reusable preprod wallet** whose mnemonic lives in
+`PREPROD_TEST_WALLET_MNEMONIC`. Each run:
+
+1. Loads the wallet (account 0, key 0) and checks it holds ≥ 20 tADA
+2. Pays 1.5 tADA to 5 addresses derived from the **same mnemonic** (key indexes 1–5), `batchSize: 2` → **3 chained TXs**
+3. Asserts every recipient's output is on chain in the TX that paid it
+4. Sweeps all UTxOs at those 5 addresses back to the payer in one TX (also on failure, and it picks up leftovers of earlier failed runs)
+
+A run spends only fees (~1 tADA), so one faucet top-up lasts for thousands of runs.
+
+Every wallet is built with `networkId: 0`, every address is checked to be a testnet
+(network id 0) address, and the chain provider is preprod only, so this path can't reach mainnet.
+
+### One-time setup (local)
+
+```bash
+npx tsx scripts/new-preprod-test-wallet.ts
+```
+
+The script writes a fresh 24-word mnemonic as `PREPROD_TEST_WALLET_MNEMONIC` into `.env.local`
+of the **main checkout** (git worktrees share it; mode 0600, never printed) and prints the preprod
+address. Fund that address at the [testnet faucet](https://docs.cardano.org/cardano-testnets/tools/faucet/)
+(network **Preprod**). If the mnemonic is already set in the shell or any env file the test reads,
+the script writes nothing and prints that wallet's address again so you can top it up. `--env-file <path>` writes elsewhere.
+
+`npm run test:payout:testnet` reads `.env` and `.env.local` from the main checkout and the current
+directory (later wins; variables already set in the shell win over both). Only the test's own keys
+are passed through (`PREPROD_TEST_WALLET_MNEMONIC`, `CARDANO_PREPROD_FAUCET_API_KEY`,
+`BLOCKFROST_API_KEY_PREPROD`, `KOIOS_API_KEY`, `REQUIRE_TESTNET_SECRETS`).
+
+### CI secrets
 
 | Secret | Description |
 |---|---|
-| `BLOCKFROST_API_KEY_PREPROD` | Key of a [Demeter](https://demeter.run/docs/blockfrost) Blockfrost **preprod** port; switches the test to Demeter |
-| `KOIOS_API_KEY` | Koios token for a higher rate limit than the public tier |
-| `CARDANO_PREPROD_FAUCET_API_KEY` | Override if the public community faucet key rotates |
+| `PREPROD_TEST_WALLET_MNEMONIC` | Mnemonic of the funded test wallet (same value as in `.env.local`) |
+| `CARDANO_PREPROD_FAUCET_API_KEY` | Optional fallback: an individually issued faucet API key; used only when no mnemonic is set, to fund a throwaway wallet |
+| `BLOCKFROST_API_KEY_PREPROD` | Optional: key of a [Demeter](https://demeter.run/docs/blockfrost) Blockfrost **preprod** port; switches the test to Demeter |
+| `KOIOS_API_KEY` | Optional: Koios token for a higher rate limit than the public tier |
 
-No long-lived test mnemonic is required. Each run:
+The workflow sets `REQUIRE_TESTNET_SECRETS=1`, so it fails instead of skipping when no funding
+secret is set. Run it from **Actions → Payout testnet → Run workflow**.
 
-1. `MeshWallet.brew()` → fresh wallet
-2. POST preprod faucet `/send-money/<address>`
-3. Poll the chain provider until balance ≥ 20 ADA
-4. Run chained payout assertions (confirmation via the provider's `fetchTxInfo`)
+## Chain provider
 
-Run it from **Actions → Payout testnet → Run workflow**.
-
-Faucet docs: https://docs.cardano.org/cardano-testnets/tools/faucet/
+Chain access needs no secret: [Koios](https://koios.rest) public preprod by default,
+Demeter when `BLOCKFROST_API_KEY_PREPROD` is set.
 
 ## Local commands
 
@@ -37,13 +65,12 @@ Faucet docs: https://docs.cardano.org/cardano-testnets/tools/faucet/
 # Unit only (no secrets)
 npm test
 
-# Live preprod (Koios public preprod; set BLOCKFROST_API_KEY_PREPROD to use Demeter)
+# Live preprod; skips with a message when no funding is configured
 npm run test:payout:testnet
 ```
 
 ## Notes
 
-- The live test forces `batchSize: 2` with 5 recipients → **3 chained TXs**.
-- Service fee (`devFee`) is disabled in CI so mainnet DEV addresses are never used on preprod.
-- Faucet rate limits exist — monthly schedule keeps load light; manual re-runs may need to wait if limited.
+- Don't run two live runs with the same wallet at once (local + CI): they compete for the same UTxOs.
+- Service fee (`devFee`) is disabled in the test so mainnet DEV addresses are never used on preprod.
 - Production UI and CI share [`src/functions/payout/runBatchedPayout.ts`](../src/functions/payout/runBatchedPayout.ts).
