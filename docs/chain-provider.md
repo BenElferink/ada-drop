@@ -12,6 +12,8 @@ port** (TxPipe, served by the open-source [Dolos](https://docs.txpipe.io/dolos/a
 | `BLOCKFROST_API_URL` | `https://cardano-mainnet.blockfrost-m1.dmtr.host/api/v0` | Base URL of any Blockfrost-compatible API, including `/api/v0` |
 | `BLOCKFROST_API_KEY` | — | Key of the port behind `BLOCKFROST_API_URL` (sent as `project_id`) |
 | `BLOCKFROST_RATE_LIMIT_RPS` | `5` | Requests/second the port allows (Demeter: Free 5, Flexible 20, Pro I 100) |
+| `KUPO_API_URL` | `https://cardano-mainnet-v2.kupo-m1.dmtr.host` | Kupo-compatible API used for token holder lists |
+| `KUPO_API_KEY` | — | Key of the Kupo port (sent as `dmtr-api-key`). Unset: holder lists use the Blockfrost API |
 | `NEXT_PUBLIC_IPFS_GATEWAY_URL` | `https://ipfs.filebase.io/ipfs/` | Gateway used to render `ipfs://` images |
 
 ## Setting up Demeter
@@ -24,6 +26,21 @@ port** (TxPipe, served by the open-source [Dolos](https://docs.txpipe.io/dolos/a
 
 The Free tier allows 5 requests/second and about 430,000/day. Over the limit Demeter answers `429`
 with an empty body; the client paces itself to `BLOCKFROST_RATE_LIMIT_RPS` and backs off on `429`.
+
+## Token holders via Kupo
+
+With `KUPO_API_KEY` set, `/api/token/{id}/owners` reads all of a token's unspent outputs from
+Demeter's [Kupo port](https://demeter.run/docs/kupo) in one `/matches/{policy}.{asset}?unspent`
+call, then sums them per address and orders the addresses the way the Blockfrost API does: by each
+address's earliest such output (slot, then output index). The snapshot pays a holder at the first of
+its addresses in that order, so payout addresses are the same either way. One scan serves every
+page of a snapshot, cached per server instance for 10 minutes (`X-Holders-Source: kupo` /
+`kupo-cache` on the response). Tokens with an empty asset name keep using the Blockfrost API.
+
+A Kupo scan has the same 120 s deadline as other Demeter calls and its response holds every output's
+full value, so a token held in hundreds of thousands of outputs can still fail ("Too many holders
+to list"). Add a **Kupo** port on **cardano-mainnet** (Free tier) in the same Demeter project and put
+its key in `KUPO_API_KEY`.
 
 ## Known differences from blockfrost.io
 
