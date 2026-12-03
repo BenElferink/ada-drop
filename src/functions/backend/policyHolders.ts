@@ -58,6 +58,7 @@ export const scanPolicyHoldings = async (policyId: PolicyId): Promise<PolicyHold
 /** A snapshot pages through holders one request at a time; one scan per policy serves all its pages. */
 const CACHE_IDLE_MS = 10 * 60 * 1000
 const CACHE_MAX_AGE_MS = 30 * 60 * 1000
+/** Least recently read policies go first (see the token-holder cache). */
 const CACHE_MAX_POLICIES = 3
 
 const cache = new Map<PolicyId, { scannedAt: number; expiresAt: number; holdings: Promise<PolicyHoldings> }>()
@@ -71,6 +72,8 @@ export const getPolicyHoldings = async (
   const hit = cache.get(policyId)
   if (hit && hit.expiresAt > now) {
     hit.expiresAt = Math.min(now + CACHE_IDLE_MS, hit.scannedAt + CACHE_MAX_AGE_MS)
+    cache.delete(policyId)
+    cache.set(policyId, hit)
     return { holdings: await hit.holdings, cached: true }
   }
 
