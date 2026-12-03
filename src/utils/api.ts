@@ -1,5 +1,4 @@
-import axios from 'axios'
-import { getQueryStringFromQueryOptions, retryAsync } from '@/functions'
+import { getQueryStringFromQueryOptions, getWithRetry } from '@/functions'
 import type { PolicyInfo, PoolInfo, PoolDelegators, PopulatedToken, TokenOwners, Transaction, Wallet, EpochInfo } from '@/@types'
 
 class Api {
@@ -13,15 +12,7 @@ class Api {
     getData: (): Promise<EpochInfo> => {
       const uri = `${this.baseUrl}/epoch`
 
-      return new Promise(async (resolve, reject) => {
-        try {
-          const { data } = await axios.get<EpochInfo>(uri)
-
-          return resolve(data)
-        } catch (error) {
-          return await retryAsync(error, async () => await this.epoch.getData(), reject)
-        }
-      })
+      return getWithRetry<EpochInfo>(uri)
     },
   }
 
@@ -36,15 +27,7 @@ class Api {
     ): Promise<Wallet> => {
       const uri = `${this.baseUrl}/wallet/${walletId}` + getQueryStringFromQueryOptions(queryOptions)
 
-      return new Promise(async (resolve, reject) => {
-        try {
-          const { data } = await axios.get<Wallet>(uri)
-
-          return resolve(data)
-        } catch (error) {
-          return await retryAsync(error, async () => await this.wallet.getData(walletId, queryOptions), reject)
-        }
-      })
+      return getWithRetry<Wallet>(uri)
     },
   }
 
@@ -59,15 +42,7 @@ class Api {
     ): Promise<PolicyInfo> => {
       const uri = `${this.baseUrl}/policy/${policyId}` + getQueryStringFromQueryOptions(queryOptions)
 
-      return new Promise(async (resolve, reject) => {
-        try {
-          const { data } = await axios.get<PolicyInfo>(uri)
-
-          return resolve(data)
-        } catch (error) {
-          return await retryAsync(error, async () => await this.policy.getData(policyId, queryOptions), reject)
-        }
-      })
+      return getWithRetry<PolicyInfo>(uri)
     },
   }
 
@@ -80,15 +55,7 @@ class Api {
     ): Promise<PopulatedToken> => {
       const uri = `${this.baseUrl}/token/${tokenId}` + getQueryStringFromQueryOptions(queryOptions)
 
-      return new Promise(async (resolve, reject) => {
-        try {
-          const { data } = await axios.get<PopulatedToken>(uri)
-
-          return resolve(data)
-        } catch (error) {
-          return await retryAsync(error, async () => await this.token.getData(tokenId, queryOptions), reject)
-        }
-      })
+      return getWithRetry<PopulatedToken>(uri)
     },
     getOwners: (
       tokenId: string,
@@ -98,15 +65,7 @@ class Api {
     ): Promise<TokenOwners> => {
       const uri = `${this.baseUrl}/token/${tokenId}/owners` + getQueryStringFromQueryOptions(queryOptions)
 
-      return new Promise(async (resolve, reject) => {
-        try {
-          const { data } = await axios.get<TokenOwners>(uri)
-
-          return resolve(data)
-        } catch (error) {
-          return await retryAsync(error, async () => await this.token.getOwners(tokenId, queryOptions), reject)
-        }
-      })
+      return getWithRetry<TokenOwners>(uri)
     },
   }
 
@@ -114,15 +73,7 @@ class Api {
     getData: (poolId: string): Promise<PoolInfo> => {
       const uri = `${this.baseUrl}/pool/${poolId}`
 
-      return new Promise(async (resolve, reject) => {
-        try {
-          const { data } = await axios.get<PoolInfo>(uri)
-
-          return resolve(data)
-        } catch (error) {
-          return await retryAsync(error, async () => await this.stakePool.getData(poolId), reject)
-        }
-      })
+      return getWithRetry<PoolInfo>(uri)
     },
     getDelegators: (
       poolId: string,
@@ -132,15 +83,7 @@ class Api {
     ): Promise<PoolDelegators> => {
       const uri = `${this.baseUrl}/pool/${poolId}/delegators` + getQueryStringFromQueryOptions(queryOptions)
 
-      return new Promise(async (resolve, reject) => {
-        try {
-          const { data } = await axios.get<PoolDelegators>(uri)
-
-          return resolve(data)
-        } catch (error) {
-          return await retryAsync(error, async () => await this.stakePool.getDelegators(poolId, queryOptions), reject)
-        }
-      })
+      return getWithRetry<PoolDelegators>(uri)
     },
   }
 
@@ -153,15 +96,7 @@ class Api {
     ): Promise<Transaction> => {
       const uri = `${this.baseUrl}/transaction/${transactionId}` + getQueryStringFromQueryOptions(queryOptions)
 
-      return new Promise(async (resolve, reject) => {
-        try {
-          const { data } = await axios.get<Transaction>(uri)
-
-          return resolve(data)
-        } catch (error) {
-          return await retryAsync(error, async () => await this.transaction.getData(transactionId), reject)
-        }
-      })
+      return getWithRetry<Transaction>(uri)
     },
   }
 }
