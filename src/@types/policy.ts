@@ -27,12 +27,14 @@ export interface PolicyHoldersExcluded {
 
 export interface PolicyHolders {
   policyId: PolicyId
-  page: number
   /** Tokens of the policy held right now, minus excluded ones. */
   tokenCount: number
   fungibleTokenCount: number
   /** Stake keys across all pages. */
   holderCount: number
   excluded: PolicyHoldersExcluded
+  /** This page's holders, in stake-key order. */
   holders: PolicyHolder[]
+  /** Pass as `after` for the next page; null on the last page. */
+  next: string | null
 }

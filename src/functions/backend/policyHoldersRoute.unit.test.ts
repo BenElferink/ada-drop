@@ -64,9 +64,9 @@ describe('policy holders route', () => {
     expect(getPolicyHoldings).not.toHaveBeenCalled()
   })
 
-  it('validates the policy id and page', async () => {
+  it('validates the policy id and cursor', async () => {
     expect((await call({ policy_id: 'x' })).status).toBe(400)
-    expect((await call({ policy_id: POLICY, page: '0' })).status).toBe(400)
+    expect((await call({ policy_id: POLICY, after: '<b>' })).status).toBe(400)
   })
 
   it('returns per-stake-key totals with decimals from the token route, and passes exclusions of this policy only', async () => {
@@ -80,21 +80,21 @@ describe('policy holders route', () => {
     })
     populateToken.mockResolvedValue({ tokenAmount: { decimals: 2 } })
 
-    const out = await call({ policy_id: POLICY.toUpperCase(), page: '1', exclude_tokens: `${POLICY}02,${'cd'.repeat(28)}01` })
+    const out = await call({ policy_id: POLICY.toUpperCase(), exclude_tokens: `${POLICY}02,${'cd'.repeat(28)}01` })
 
     expect(out.status).toBe(200)
     expect(out.headers['x-holders-source']).toBe('kupo-cache')
     expect(populateToken).toHaveBeenCalledWith(`${POLICY}ff`)
-    expect(out.body).toMatchObject({ policyId: POLICY, tokenCount: 2, fungibleTokenCount: 1, holderCount: 1, excluded: { excludedTokens: 1 } })
+    expect(out.body).toMatchObject({ policyId: POLICY, tokenCount: 2, fungibleTokenCount: 1, holderCount: 1, excluded: { excludedTokens: 1 }, next: null })
     expect(out.body.holders).toEqual([{ stakeKey: expect.stringMatching(/^stake1/), address: BASE, nfts: 1, fungibleAmount: 123 }])
   })
 
-  it(`pages by ${POLICY_HOLDERS_PAGE_SIZE} stake keys`, async () => {
-    const many: PolicyHoldings = { tokens: [{ id: `${POLICY}01`, supply: 1n }], addresses: new Map(), outputs: 0 }
-    // the same address can't repeat, so page over a page past the end
-    many.addresses.set(BASE, { slot: 1, outputIndex: 0, holdings: new Map([[0, 1n]]) })
-    getPolicyHoldings.mockResolvedValue({ holdings: many, cached: false })
-    expect((await call({ policy_id: POLICY, page: '2' })).body.holders).toEqual([])
+  it(`pages by ${POLICY_HOLDERS_PAGE_SIZE} stake keys, after the given stake key`, async () => {
+    getPolicyHoldings.mockResolvedValue({ holdings: holdings([{ id: `${POLICY}01`, supply: 1n }]), cached: false })
+    const first = await call({ policy_id: POLICY })
+    expect([first.body.holders.length, first.body.next]).toEqual([1, null])
+    const past = await call({ policy_id: POLICY, after: first.body.holders[0].stakeKey })
+    expect([past.status, past.body.holders, past.body.next]).toEqual([200, [], null])
   })
 
   it.each([

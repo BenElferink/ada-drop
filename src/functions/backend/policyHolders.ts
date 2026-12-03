@@ -180,3 +180,19 @@ export const summarizePolicyHolders = async (holdings: PolicyHoldings, options: 
     excluded,
   }
 }
+
+/**
+ * The holders after stake key `after`, in stake-key order, at most `size` of them; `next` is the
+ * `after` of the following page (null on the last). The pages of one snapshot may come from different
+ * scans (another server instance, or a rescan once the cache expires). Numbered pages would then shift
+ * by every holder that came or went, repeating one holder (paid twice) or skipping another; pages by
+ * stake key list each stake key once.
+ */
+export const pageByStakeKey = (holders: PolicyHolder[], after: string | undefined, size: number): { holders: PolicyHolder[]; next: string | null } => {
+  const sorted = [...holders].sort((a, b) => (a.stakeKey < b.stakeKey ? -1 : a.stakeKey > b.stakeKey ? 1 : 0))
+  const start = after === undefined ? 0 : sorted.findIndex(({ stakeKey }) => stakeKey > after)
+  if (start === -1) return { holders: [], next: null }
+
+  const page = sorted.slice(start, start + size)
+  return { holders: page, next: start + size < sorted.length ? page[page.length - 1].stakeKey : null }
+}

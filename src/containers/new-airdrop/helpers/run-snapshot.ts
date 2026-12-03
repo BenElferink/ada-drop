@@ -1,7 +1,7 @@
 import { type Dispatch, type SetStateAction } from 'react'
 import api from '@/utils/api'
 import cswap from '@/utils/cswap'
-import { ADA, CHAIN_API_CONCURRENCY, POLICY_HOLDERS_PAGE_SIZE, POLICY_SCAN_UNAVAILABLE } from '@/constants'
+import { ADA, CHAIN_API_CONCURRENCY, POLICY_SCAN_UNAVAILABLE } from '@/constants'
 import knownWallets from '@/data/known-wallets.json'
 import { chunk, eachLimit, formatTokenAmountFromChain, formatTokenAmountToChain, isCip68ReferenceToken } from '@/functions'
 import type {
@@ -99,20 +99,23 @@ export const runSnapshot = async (
    */
   const addHoldersFromPolicyScan = async (policyId: PolicyId): Promise<boolean> => {
     const excludeTokens = blacklistTokens.filter((tokenId) => tokenId.startsWith(policyId))
+    let after: string | undefined
+    let listed = 0
 
-    for (let page = 1; ; page++) {
+    for (;;) {
       let fetched: PolicyHolders
       try {
-        fetched = await api.policy.getHolders(policyId, { page, excludeTokens })
+        fetched = await api.policy.getHolders(policyId, { after, excludeTokens })
       } catch (error) {
-        if (page === 1 && error === POLICY_SCAN_UNAVAILABLE) return false
+        if (after === undefined && error === POLICY_SCAN_UNAVAILABLE) return false
         throw error
       }
+      listed += fetched.holders.length
 
       setProgress((prev) => ({
         ...prev,
         token: { ...prev.token, current: fetched.tokenCount, max: fetched.tokenCount },
-        holder: { ...prev.holder, current: Math.min(page * POLICY_HOLDERS_PAGE_SIZE, fetched.holderCount), max: fetched.holderCount },
+        holder: { ...prev.holder, current: listed, max: Math.max(listed, fetched.holderCount) },
       }))
 
       for (const { stakeKey, address, nfts, fungibleAmount } of fetched.holders) {
@@ -134,7 +137,9 @@ export const runSnapshot = async (
         includedTokenCounts[policyId] += nfts + fungibleAmount
       }
 
-      if (fetched.holders.length < POLICY_HOLDERS_PAGE_SIZE) return true
+      // pages run in stake-key order; a cursor that doesn't move forward would never end
+      if (!fetched.next || (after !== undefined && fetched.next <= after)) return true
+      after = fetched.next
     }
   }
 

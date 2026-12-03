@@ -47,8 +47,10 @@ its key in `KUPO_API_KEY`.
 A holder snapshot of a policy with 20 or more tokens (and no trait or rank options) reads every
 holder from one Kupo `/matches/{policy}.*?unspent` scan through `/api/policy/{id}/holders`, instead
 of listing the policy and calling two routes per token. The scan is streamed and summed per stake key
-(NFT count and whole fungible amount), cached like the token-holder scans, and paged by 5,000 stake
-keys. HOSKYCashGrab (420,420 NFTs, 20k holder addresses) scans in about 75–90 s; SpaceBudz (10k) in
+(NFT count and whole fungible amount), cached like the token-holder scans, and paged in stake-key order
+(5,000 a page, each page starting after the previous page's last stake key). Pages of one snapshot can
+come from different scans (another server instance, or a rescan after 30 minutes); paging by stake key
+still lists each stake key exactly once. HOSKYCashGrab (420,420 NFTs, 20k holder addresses) scans in about 75–90 s; SpaceBudz (10k) in
 about 16 s.
 
 Policies with fewer than 20 tokens stay token by token: one Kupo scan per asset is far lighter than a

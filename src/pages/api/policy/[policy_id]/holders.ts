@@ -3,7 +3,7 @@ import blockfrost from '@/utils/blockfrost'
 import { isKupoEnabled, KupoError } from '@/utils/kupo'
 import { POLICY_HOLDERS_PAGE_SIZE, POLICY_SCAN_MIN_TOKENS, POLICY_SCAN_UNAVAILABLE } from '@/constants'
 import populateToken from '@/functions/backend/populateToken'
-import { getPolicyHoldings, summarizePolicyHolders } from '@/functions/backend/policyHolders'
+import { getPolicyHoldings, pageByStakeKey, summarizePolicyHolders } from '@/functions/backend/policyHolders'
 import type { DecodedShelleyAddress } from '@/functions/backend/decodeShelleyAddress'
 import { CHAIN_BUSY_MESSAGE, CHAIN_BUSY_RETRY_AFTER_SECONDS, isChainNotFoundOrInvalid, isChainRateLimited } from '@/functions/backend/chainError'
 import type { PolicyHolders, TokenId } from '@/@types'
@@ -49,6 +49,7 @@ const lookupAddress = async (address: string): Promise<DecodedShelleyAddress> =>
  * snapshot). Replaces listing the policy and calling /token/{id} and /token/{id}/owners per token,
  * which can't finish for collections of hundreds of thousands of tokens.
  * `exclude_tokens`: comma-separated token ids to leave out (the airdrop's token blacklist).
+ * `after`: the previous page's `next` (pages run in stake-key order; see pageByStakeKey).
  */
 const handler = async (req: NextApiRequest, res: NextApiResponse<PolicyHolders>) => {
   // Error bodies echo the requested id as plain text: never let a browser render them as HTML.
@@ -59,7 +60,7 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<PolicyHolders>)
   const { method, query } = req
 
   const policyId = query.policy_id?.toString().toLowerCase() || ''
-  const page = Number(query.page || 1)
+  const after = query.after?.toString() || undefined
   const excludeTokens = new Set(
     (query.exclude_tokens?.toString() || '')
       .split(',')
@@ -68,7 +69,7 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<PolicyHolders>)
   )
 
   if (!/^[0-9a-f]{56}$/.test(policyId)) return res.status(400).end('Invalid policy id')
-  if (!Number.isInteger(page) || page < 1) return res.status(400).end('Invalid page')
+  if (after !== undefined && !/^stake(_test)?1[0-9a-z]{1,120}$/.test(after)) return res.status(400).end('Invalid cursor')
 
   if (method !== 'GET') {
     res.setHeader('Allow', 'GET')
@@ -98,12 +99,11 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<PolicyHolders>)
 
     return res.status(200).json({
       policyId,
-      page,
       tokenCount,
       fungibleTokenCount,
       holderCount: holders.length,
       excluded,
-      holders: holders.slice((page - 1) * POLICY_HOLDERS_PAGE_SIZE, page * POLICY_HOLDERS_PAGE_SIZE),
+      ...pageByStakeKey(holders, after, POLICY_HOLDERS_PAGE_SIZE),
     })
   } catch (error: any) {
     console.error(error)

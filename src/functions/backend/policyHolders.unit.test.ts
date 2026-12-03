@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { bech32 } from 'bech32'
 import type { KupoMatch } from '@/utils/kupo'
-import { addMatch, clearPolicyHoldingsCache, getPolicyHoldings, summarizePolicyHolders, type PolicyHoldings } from './policyHolders'
+import { addMatch, clearPolicyHoldingsCache, getPolicyHoldings, pageByStakeKey, summarizePolicyHolders, type PolicyHoldings } from './policyHolders'
+import type { PolicyHolder } from '@/@types'
 
 const POLICY = 'cd'.repeat(28)
 const cred = (n: number) => Array.from({ length: 28 }, (_, i) => (n * 11 + i) % 256)
@@ -79,6 +80,28 @@ describe('summarizePolicyHolders', () => {
     const holdings = holdingsOf([match(base(6, 6), 1, 0, { [`${POLICY}.ff`]: 50 }), match(base(7, 7), 1, 1, { [`${POLICY}.ff`]: 500 })])
     const { holders } = await summarizePolicyHolders(holdings, { ...options, decimals: new Map([[`${POLICY}ff`, 2]]) })
     expect(holders.map((h) => h.fungibleAmount)).toEqual([0, 5])
+  })
+})
+
+describe('pageByStakeKey', () => {
+  const holder = (stakeKey: string): PolicyHolder => ({ stakeKey, address: `addr1${stakeKey}`, nfts: 1, fungibleAmount: 0 })
+  const keys = (page: { holders: PolicyHolder[] }) => page.holders.map((h) => h.stakeKey)
+
+  it('pages in stake-key order and ends with next: null', () => {
+    const holders = ['stake1e', 'stake1a', 'stake1d', 'stake1b', 'stake1c'].map(holder)
+    const pages = [pageByStakeKey(holders, undefined, 2)]
+    while (pages[pages.length - 1].next) pages.push(pageByStakeKey(holders, pages[pages.length - 1].next!, 2))
+    expect(pages.map(keys)).toEqual([['stake1a', 'stake1b'], ['stake1c', 'stake1d'], ['stake1e']])
+    expect(pageByStakeKey(holders, undefined, 5).next).toBeNull()
+    expect(pageByStakeKey(holders, 'stake1z', 2)).toEqual({ holders: [], next: null })
+  })
+
+  it('lists every stake key once when the next page comes from a newer scan', () => {
+    const first = pageByStakeKey(['stake1a', 'stake1b', 'stake1c', 'stake1d'].map(holder), undefined, 2)
+    // before page 2: stake1a sold out and stake1bb bought in (numbered pages would repeat stake1c)
+    const second = pageByStakeKey(['stake1b', 'stake1bb', 'stake1c', 'stake1d'].map(holder), first.next!, 2)
+    expect([...keys(first), ...keys(second)]).toEqual(['stake1a', 'stake1b', 'stake1bb', 'stake1c'])
+    expect(pageByStakeKey(['stake1b', 'stake1bb', 'stake1c', 'stake1d'].map(holder), second.next!, 2).holders.map((h) => h.stakeKey)).toEqual(['stake1d'])
   })
 })
 

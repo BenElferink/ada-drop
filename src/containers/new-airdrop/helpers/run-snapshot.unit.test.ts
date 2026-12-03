@@ -13,9 +13,9 @@ vi.mock('@/utils/api', () => ({ default: api }))
 vi.mock('@/utils/cswap', () => ({ default: { getFarmers: vi.fn() } }))
 
 import { runSnapshot } from './run-snapshot'
-import { addMatch, summarizePolicyHolders, type PolicyHoldings } from '@/functions/backend/policyHolders'
+import { addMatch, pageByStakeKey, summarizePolicyHolders, type PolicyHoldings } from '@/functions/backend/policyHolders'
 import { decodeShelleyAddress } from '@/functions/backend/decodeShelleyAddress'
-import { INIT_AIRDROP_SETTINGS, INIT_POLICY_SETTINGS, POLICY_HOLDERS_PAGE_SIZE, POLICY_SCAN_UNAVAILABLE } from '@/constants'
+import { INIT_AIRDROP_SETTINGS, INIT_POLICY_SETTINGS, POLICY_SCAN_UNAVAILABLE } from '@/constants'
 import { AirdropMethodType } from '@/@types'
 
 const POLICY = 'ab'.repeat(28)
@@ -96,13 +96,13 @@ const perTokenApi = () => {
   })
 }
 
-/** The one-scan route, built with the server's own aggregation. */
+/** The one-scan route, built with the server's own aggregation and paging (one stake key a page, to page several times). */
 const scanApi = () => {
   const holdings: PolicyHoldings = { tokens: [], addresses: new Map(), outputs: matches.length }
   const index = new Map<string, number>()
   matches.forEach((m) => addMatch(holdings, index, POLICY, m))
 
-  api.policy.getHolders.mockImplementation(async (policyId: string, { page, excludeTokens = [] }: { page: number; excludeTokens?: string[] }) => {
+  api.policy.getHolders.mockImplementation(async (policyId: string, { after, excludeTokens = [] }: { after?: string; excludeTokens?: string[] }) => {
     const summary = await summarizePolicyHolders(holdings, {
       excludeTokens: new Set(excludeTokens),
       decimals: new Map([[FUNGIBLE, 2]]),
@@ -110,12 +110,11 @@ const scanApi = () => {
     })
     const result: PolicyHolders = {
       policyId,
-      page,
       tokenCount: summary.tokenCount,
       fungibleTokenCount: summary.fungibleTokenCount,
       holderCount: summary.holders.length,
       excluded: summary.excluded,
-      holders: summary.holders.slice((page - 1) * POLICY_HOLDERS_PAGE_SIZE, page * POLICY_HOLDERS_PAGE_SIZE),
+      ...pageByStakeKey(summary.holders, after, 1),
     }
     return result
   })
@@ -152,6 +151,8 @@ describe('runSnapshot: one policy scan vs token by token', () => {
     const scanned = await run(settings(policy))
     expect(api.policy.getData).not.toHaveBeenCalled()
     expect(api.token.getOwners).not.toHaveBeenCalled()
+    // one stake key a page: A, B, C (blacklisted) and D (dust)
+    expect(api.policy.getHolders.mock.calls.map(([, { after }]) => after)).toEqual([undefined, ...Array(3).fill(expect.stringMatching(/^stake1/))])
 
     expect(scanned).toEqual(tokenByToken)
     // A: 2 NFTs + 2 whole coins (250 → 2); B: 1 NFT + 11 coins (1000 + 150 → 10 + 1, floored per address)
@@ -165,7 +166,7 @@ describe('runSnapshot: one policy scan vs token by token', () => {
   it('asks the scan to leave out blacklisted tokens of the policy only', async () => {
     scanApi()
     await run({ ...settings(), blacklistTokens: [BLACKLISTED_TOKEN, 'cd'.repeat(28) + '00'] })
-    expect(api.policy.getHolders).toHaveBeenCalledWith(POLICY, { page: 1, excludeTokens: [BLACKLISTED_TOKEN] })
+    expect(api.policy.getHolders).toHaveBeenCalledWith(POLICY, { after: undefined, excludeTokens: [BLACKLISTED_TOKEN] })
   })
 
   it('lists tokens one by one when traits or ranks are on', async () => {

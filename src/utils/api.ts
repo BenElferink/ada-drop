@@ -48,14 +48,15 @@ class Api {
     getHolders: (
       policyId: string,
       queryOptions: {
-        page: number
+        /** The previous page's `next`; omit for the first page. */
+        after?: string
         excludeTokens?: string[]
       }
     ): Promise<PolicyHolders> => {
-      const { page, excludeTokens } = queryOptions
+      const { after, excludeTokens } = queryOptions
       const uri =
         `${this.baseUrl}/policy/${policyId}/holders` +
-        getQueryStringFromQueryOptions({ page, excludeTokens: excludeTokens?.length ? excludeTokens.join(',') : undefined })
+        getQueryStringFromQueryOptions({ after, excludeTokens: excludeTokens?.length ? excludeTokens.join(',') : undefined })
 
       return getWithRetry<PolicyHolders>(uri)
     },
