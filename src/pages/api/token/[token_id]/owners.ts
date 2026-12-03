@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next'
 import blockfrost from '@/utils/blockfrost'
+import { isChainNotFoundOrInvalid } from '@/functions/backend/chainError'
 import type { Owner, TokenOwners } from '@/@types'
 import { decodeShelleyAddress, type DecodedShelleyAddress } from '@/functions/backend/decodeShelleyAddress'
 
@@ -72,7 +73,7 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<TokenOwners>) =
   } catch (error: any) {
     console.error(error)
 
-    if (['The requested component has not been found.', 'Invalid or malformed asset format.'].includes(error?.message)) {
+    if (isChainNotFoundOrInvalid(error)) {
       return res.status(404).end(`Token not found: ${tokenId}`)
     }
 

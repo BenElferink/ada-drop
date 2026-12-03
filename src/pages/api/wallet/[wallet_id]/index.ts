@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next'
 import blockfrost from '@/utils/blockfrost'
+import { isChainNotFoundOrInvalid } from '@/functions/backend/chainError'
 import type { BaseToken, Wallet } from '@/@types'
 import { ERROR_TYPES, POLICY_IDS } from '@/constants'
 import populateToken from '@/functions/backend/populateToken'
@@ -145,13 +146,7 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<Wallet>) => {
       return res.status(400).end('Please provide a valid wallet identifer: $handle / addr1... / stake1...')
     }
 
-    if (
-      [
-        'The requested component has not been found.',
-        'Invalid address for this network or malformed address format.',
-        'Invalid or malformed stake address format.',
-      ].includes(error?.message)
-    ) {
+    if (isChainNotFoundOrInvalid(error)) {
       return res.status(404).end(`Wallet not found: ${walletId}`)
     }
 

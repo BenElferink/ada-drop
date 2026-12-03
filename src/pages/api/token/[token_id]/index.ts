@@ -1,6 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from 'next'
 import type { PopulatedToken } from '@/@types'
 import populateToken from '@/functions/backend/populateToken'
+import { isChainNotFoundOrInvalid } from '@/functions/backend/chainError'
 
 export const config = {
   maxDuration: 300,
@@ -32,7 +33,7 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<PopulatedToken>
   } catch (error: any) {
     console.error(error)
 
-    if (['The requested component has not been found.', 'Invalid or malformed asset format.'].includes(error?.message)) {
+    if (isChainNotFoundOrInvalid(error)) {
       return res.status(404).end(`Token not found: ${tokenId}`)
     }
 

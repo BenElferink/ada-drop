@@ -6,12 +6,16 @@ const RETRY_ERROR_CODES = ['ETIMEDOUT', 'ECONNRESET', 'EADDRINUSE', 'ECONNREFUSE
 
 /**
  * Blockfrost-compatible client (Demeter by default, see docs/chain-provider.md).
- * Demeter answers `429` with an empty body and no `Retry-After`, counted in one-minute windows,
- * so requests are paced client-side and `429`s back off for up to a minute.
+ * - Demeter answers `429` with an empty body and no `Retry-After`, counted in one-minute windows,
+ *   so requests are paced client-side and `429`s back off for up to a minute.
+ * - Heavy queries (holders of a widely held token) can take close to Demeter's 120 s deadline, so a
+ *   request may run 115 s and is retried once; the retry often hits Demeter's response cache.
+ * Worst case stays inside the API routes' 300 s maxDuration.
  */
 const blockfrost = new BlockFrostAPI({
   projectId: BLOCKFROST_API_KEY,
   customBackend: BLOCKFROST_API_URL,
+  requestTimeout: 115_000,
   rateLimiter: {
     size: BLOCKFROST_RATE_LIMIT_RPS,
     increaseInterval: 1000,
@@ -24,8 +28,10 @@ const blockfrost = new BlockFrostAPI({
     errorCodes: RETRY_ERROR_CODES,
     calculateDelay: ({ computedValue, attemptCount, error }) => {
       if (computedValue === 0) return 0
+      // Rate limited: 2, 4, 8, 16, 32, 60 s
       if (error?.response?.statusCode === 429) return Math.min(2_000 * 2 ** (attemptCount - 1), 60_000)
-      return 1_000
+      // Timeouts and 5xx: one retry
+      return attemptCount <= 1 ? 1_000 : 0
     },
     maxRetryAfter: undefined,
   },

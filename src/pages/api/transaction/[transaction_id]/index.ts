@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next'
 import blockfrost from '@/utils/blockfrost'
+import { CHAIN_NOT_FOUND_MESSAGE, isChainNotFound } from '@/functions/backend/chainError'
 import type { Transaction, Utxo } from '@/@types'
 
 export const config = {
@@ -79,8 +80,9 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<Transaction>) =
   } catch (error: any) {
     console.error(error)
 
-    if (['The requested component has not been found.'].includes(error?.message)) {
-      return res.status(404).end(`${error.message} ${transactionId}`)
+    // The client's confirmation polling retries on exactly this 404 text
+    if (isChainNotFound(error)) {
+      return res.status(404).end(`${CHAIN_NOT_FOUND_MESSAGE} ${transactionId}`)
     }
 
     return res.status(500).end()

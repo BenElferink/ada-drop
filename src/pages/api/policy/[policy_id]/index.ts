@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next'
 import blockfrost from '@/utils/blockfrost'
+import { isChainNotFoundOrInvalid } from '@/functions/backend/chainError'
 import { BLOCKFROST_RATE_LIMIT_RPS } from '@/constants'
 import type { BaseToken, PolicyInfo, RankedToken } from '@/@types'
 import cnftTools, { type CnftToolsPolicy } from '@/utils/cnft-tools'
@@ -95,7 +96,7 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<PolicyInfo>) =>
   } catch (error: any) {
     console.error(error)
 
-    if (['The requested component has not been found.', 'Invalid or malformed policy format.'].includes(error?.message)) {
+    if (isChainNotFoundOrInvalid(error)) {
       return res.status(404).end(`Policy not found: ${policyId}`)
     }
 

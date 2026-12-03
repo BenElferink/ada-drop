@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next'
 import blockfrost from '@/utils/blockfrost'
+import { isChainNotFoundOrInvalid } from '@/functions/backend/chainError'
 import type { PoolInfo } from '@/@types'
 
 export const config = {
@@ -39,7 +40,7 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<PoolInfo>) => {
   } catch (error: any) {
     console.error(error)
 
-    if (['The requested component has not been found.', 'Invalid or malformed pool id format.'].includes(error?.message)) {
+    if (isChainNotFoundOrInvalid(error)) {
       return res.status(400).end(`${error.message} ${poolId}`)
     }
 
