@@ -50,7 +50,7 @@ export const kupoAsset = (tokenId: TokenId): { pattern: string; key: string } | 
   return { pattern: `${policyId}.${assetName}`, key: `${policyId}.${assetName}` }
 }
 
-/** A snapshot pages through holders one request at a time; one scan per token serves all its pages. */
+/** A snapshot pages through holders one request at a time; one scan per token serves all its pages (10 minutes after the last page read). */
 const CACHE_TTL_MS = 10 * 60 * 1000
 const CACHE_MAX_TOKENS = 8
 
@@ -62,7 +62,11 @@ export const getAssetHolders = async (tokenId: TokenId, now: number = Date.now()
   if (!asset) throw new Error(`Kupo can't match token ${tokenId}`)
 
   const hit = cache.get(tokenId)
-  if (hit && hit.expiresAt > now) return { holders: await hit.holders, cached: true }
+  if (hit && hit.expiresAt > now) {
+    // Keep a scan alive while a snapshot is still paging through it, so its pages come from one scan
+    hit.expiresAt = now + CACHE_TTL_MS
+    return { holders: await hit.holders, cached: true }
+  }
 
   const holders = fetchUnspentMatches(asset.pattern).then((matches) => aggregateAssetHolders(matches, asset.key))
   cache.delete(tokenId)

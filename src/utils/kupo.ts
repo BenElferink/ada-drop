@@ -26,8 +26,10 @@ export class KupoError extends Error {
 const KUPO_TIMEOUT_MS = 115_000
 /** Busy answers (429, or 503 when every heavy-scan slot is taken) are retried this many times. */
 const KUPO_BUSY_RETRIES = 3
-/** Refuse bodies past this size instead of running the function out of memory. */
-export const KUPO_MAX_RESPONSE_BYTES = 256 * 1024 * 1024
+/** Refuse bodies past this size: parsing needs several times the text's size in memory. */
+export const KUPO_MAX_RESPONSE_BYTES = 96 * 1024 * 1024
+/** Longest Retry-After we honour, so retries plus a scan stay inside the route's 300 s. */
+const KUPO_MAX_RETRY_AFTER_MS = 10_000
 
 export const isKupoEnabled = (): boolean => !!KUPO_API_KEY
 
@@ -80,12 +82,23 @@ export const fetchUnspentMatches = async (pattern: string, options: { maxBytes?:
       throw new KupoError(`Kupo request failed: ${(error as Error)?.message}`, timedOut ? 504 : 502)
     }
 
-    if (res.ok) return parseKupoJson<KupoMatch[]>(await readCapped(res, options.maxBytes ?? KUPO_MAX_RESPONSE_BYTES))
+    if (res.ok) {
+      let text: string
+      try {
+        text = await readCapped(res, options.maxBytes ?? KUPO_MAX_RESPONSE_BYTES)
+      } catch (error) {
+        if (error instanceof KupoError) throw error
+        // The deadline can also hit while the body is still downloading
+        const timedOut = ['TimeoutError', 'AbortError'].includes((error as Error)?.name)
+        throw new KupoError(`Kupo response failed: ${(error as Error)?.message}`, timedOut ? 504 : 502)
+      }
+      return parseKupoJson<KupoMatch[]>(text)
+    }
 
     const busy = res.status === 429 || res.status === 503
     if (busy && attempt < KUPO_BUSY_RETRIES) {
       const retryAfter = Number(res.headers.get('retry-after'))
-      await sleep(retryAfter > 0 ? retryAfter * 1000 : 2_000 * 2 ** attempt)
+      await sleep(Math.min(retryAfter > 0 ? retryAfter * 1000 : 2_000 * 2 ** attempt, KUPO_MAX_RETRY_AFTER_MS))
       continue
     }
 

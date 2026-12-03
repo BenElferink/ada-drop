@@ -77,7 +77,7 @@ describe('getAssetHolders cache', () => {
     fetchUnspentMatches.mockReset()
   })
 
-  it('scans once per token for all pages, then again after 10 minutes', async () => {
+  it('scans once per token for all pages, then again 10 minutes after the last read', async () => {
     fetchUnspentMatches.mockResolvedValue([utxo('addr_a', 1, 1, 0)])
 
     expect(await getAssetHolders(POLICY + NAME, 0)).toEqual({ holders: [{ address: 'addr_a', quantity: '1' }], cached: false })
@@ -85,8 +85,19 @@ describe('getAssetHolders cache', () => {
     expect(fetchUnspentMatches).toHaveBeenCalledTimes(1)
     expect(fetchUnspentMatches).toHaveBeenCalledWith(KEY)
 
-    expect((await getAssetHolders(POLICY + NAME, 10 * 60 * 1000 + 1)).cached).toBe(false)
+    expect((await getAssetHolders(POLICY + NAME, 60_000 + 10 * 60 * 1000 + 1)).cached).toBe(false)
     expect(fetchUnspentMatches).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps a scan alive while pages keep being read', async () => {
+    fetchUnspentMatches.mockResolvedValue([utxo('addr_a', 1, 1, 0)])
+    const MIN = 60_000
+
+    await getAssetHolders(POLICY + NAME, 0)
+    expect((await getAssetHolders(POLICY + NAME, 9 * MIN)).cached).toBe(true)
+    expect((await getAssetHolders(POLICY + NAME, 18 * MIN)).cached).toBe(true) // 9 min after the last read
+    expect(fetchUnspentMatches).toHaveBeenCalledTimes(1)
+    expect((await getAssetHolders(POLICY + NAME, 29 * MIN)).cached).toBe(false) // 11 min idle
   })
 
   it('shares one scan between concurrent requests', async () => {

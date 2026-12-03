@@ -61,6 +61,20 @@ describe('fetchUnspentMatches', () => {
     await expect(fetchUnspentMatches('p.a')).rejects.toMatchObject({ status_code: 504 })
   })
 
+  it('maps a timeout while the body is downloading to 504', async () => {
+    const body = new ReadableStream({
+      pull: (controller) => controller.error(Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })),
+    })
+    fetchMock.mockImplementation(() => Promise.resolve(new Response(body, { status: 200 })))
+    await expect(fetchUnspentMatches('p.a')).rejects.toMatchObject({ name: 'KupoError', status_code: 504 })
+  })
+
+  it('caps a long Retry-After at 10 s', async () => {
+    fetchMock.mockImplementationOnce(() => reply(503, '', { 'retry-after': '120' })).mockImplementationOnce(() => reply(200, '[]'))
+    await fetchUnspentMatches('p.a')
+    expect(sleep).toHaveBeenCalledWith(10_000)
+  })
+
   it('refuses responses past the size cap', async () => {
     fetchMock.mockImplementation(() => reply(200, JSON.stringify([{ address: 'x'.repeat(100) }])))
     const error = await fetchUnspentMatches('p.a', { maxBytes: 50 }).catch((e) => e)
