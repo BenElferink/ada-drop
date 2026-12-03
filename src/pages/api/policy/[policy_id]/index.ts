@@ -1,5 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from 'next'
 import blockfrost from '@/utils/blockfrost'
+import { isChainNotFoundOrInvalid } from '@/functions/backend/chainError'
+import { BLOCKFROST_RATE_LIMIT_RPS } from '@/constants'
 import type { BaseToken, PolicyInfo, RankedToken } from '@/@types'
 import cnftTools, { type CnftToolsPolicy } from '@/utils/cnft-tools'
 import { formatTokenAmountFromChain, splitTokenId } from '@/functions'
@@ -13,6 +15,11 @@ export const config = {
 }
 
 const handler = async (req: NextApiRequest, res: NextApiResponse<PolicyInfo>) => {
+  // Error bodies echo the requested id as plain text: never let a browser render them as HTML.
+  // res.json() sets its own JSON content type for successful responses.
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+
   const { method, query } = req
 
   const policyId = query.policy_id?.toString()
@@ -34,7 +41,7 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<PolicyInfo>) =>
           rankedAssets = fetched
         }
 
-        const fetchedTokens = allTokens ? await blockfrost.assetsPolicyByIdAll(policyId) : await blockfrost.assetsPolicyById(policyId)
+        const fetchedTokens = allTokens ? await blockfrost.assetsPolicyByIdAll(policyId, { batchSize: BLOCKFROST_RATE_LIMIT_RPS }) : await blockfrost.assetsPolicyById(policyId)
         const tokens = []
 
         for await (const item of fetchedTokens) {
@@ -94,7 +101,7 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<PolicyInfo>) =>
   } catch (error: any) {
     console.error(error)
 
-    if (['The requested component has not been found.', 'Invalid or malformed policy format.'].includes(error?.message)) {
+    if (isChainNotFoundOrInvalid(error)) {
       return res.status(404).end(`Policy not found: ${policyId}`)
     }
 

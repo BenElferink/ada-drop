@@ -1,7 +1,7 @@
 import { type Dispatch, type SetStateAction } from 'react'
 import api from '@/utils/api'
 import cswap from '@/utils/cswap'
-import { ADA } from '@/constants'
+import { ADA, CHAIN_API_CONCURRENCY } from '@/constants'
 import knownWallets from '@/data/known-wallets.json'
 import { chunk, eachLimit, formatTokenAmountFromChain, formatTokenAmountToChain } from '@/functions'
 import type {
@@ -233,7 +233,7 @@ export const runSnapshot = async (
       if (!fetched.delegators.length) continueLoop = false
     }
 
-    await eachLimit<typeof allFetched>(chunk<(typeof allFetched)[0]>(allFetched || [], 10), 10, async (items) => {
+    await eachLimit<typeof allFetched>(chunk<(typeof allFetched)[0]>(allFetched || [], 10), CHAIN_API_CONCURRENCY, async (items) => {
       for (let dIdx = 0; dIdx < items.length; dIdx++) {
         const { stakeKey, delegatedLovelaces } = items[dIdx]
         const isBlacklisted = !!blacklistWallets.find((str) => str === stakeKey)

@@ -24,8 +24,15 @@ jobs:
 
       - name: Live preprod payout test
         env:
-          REQUIRE_TESTNET_SECRETS: "1"
-          BLOCKFROST_API_KEY_PREPROD: ${{ secrets.BLOCKFROST_API_KEY_PREPROD }}
-          # Optional override if the public community faucet key rotates
+          # Funding (one is required; REQUIRE_TESTNET_SECRETS fails the job instead of skipping).
+          # Reusable pre-funded preprod wallet; see docs/payout-ci.md
+          PREPROD_TEST_WALLET_MNEMONIC: ${{ secrets.PREPROD_TEST_WALLET_MNEMONIC }}
+          # Fallback: individually issued preprod faucet API key (funds a throwaway wallet)
           CARDANO_PREPROD_FAUCET_API_KEY: ${{ secrets.CARDANO_PREPROD_FAUCET_API_KEY }}
+          REQUIRE_TESTNET_SECRETS: "1"
+          # Chain access, optional: without them the test uses Koios public preprod.
+          # Demeter Blockfrost-compatible preprod port key (switches provider to Demeter)
+          BLOCKFROST_API_KEY_PREPROD: ${{ secrets.BLOCKFROST_API_KEY_PREPROD }}
+          # Koios token for a higher rate limit than the public tier
+          KOIOS_API_KEY: ${{ secrets.KOIOS_API_KEY }}
         run: npm run test:payout:testnet

@@ -1,5 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next'
 import blockfrost from '@/utils/blockfrost'
+import { CHAIN_NOT_FOUND_MESSAGE, isChainNotFound } from '@/functions/backend/chainError'
 import type { Transaction, Utxo } from '@/@types'
 
 export const config = {
@@ -10,6 +11,11 @@ export const config = {
 }
 
 const handler = async (req: NextApiRequest, res: NextApiResponse<Transaction>) => {
+  // Error bodies echo the requested id as plain text: never let a browser render them as HTML.
+  // res.json() sets its own JSON content type for successful responses.
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+
   const { method, query } = req
 
   const transactionId = query.transaction_id?.toString()
@@ -79,8 +85,9 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<Transaction>) =
   } catch (error: any) {
     console.error(error)
 
-    if (['The requested component has not been found.'].includes(error?.message)) {
-      return res.status(404).end(`${error.message} ${transactionId}`)
+    // The client's confirmation polling retries on exactly this 404 text
+    if (isChainNotFound(error)) {
+      return res.status(404).end(`${CHAIN_NOT_FOUND_MESSAGE} ${transactionId}`)
     }
 
     return res.status(500).end()

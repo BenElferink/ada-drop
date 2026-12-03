@@ -22,12 +22,13 @@
     "test:payout:testnet": "vitest run --config vitest.testnet.config.ts"
   },
   "dependencies": {
-    "@blockfrost/blockfrost-js": "^6.1.1",
+    "@blockfrost/blockfrost-js": "^6.2.0",
     "@meshsdk/core": "^1.9.1",
     "@meshsdk/core-csl": "^1.9.1",
     "@meshsdk/react": "^1.9.0-beta.98",
     "@xyflow/react": "^12.11.2",
     "axios": "^1.19.0",
+    "bech32": "^2.0.0",
     "firebase": "^12.17.0",
     "next": "16.3.0",
     "react": "^19.2.8",

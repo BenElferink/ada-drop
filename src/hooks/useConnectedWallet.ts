@@ -4,7 +4,7 @@ import { useWalletStore } from '@/store'
 import type { PopulatedToken } from '@/@types'
 import type { AssetExtended } from '@meshsdk/core'
 import { deepClone } from '@odigos/ui-kit/functions'
-import { ADA, POPULATED_LOVELACE } from '@/constants'
+import { ADA, CHAIN_API_CONCURRENCY, POPULATED_LOVELACE } from '@/constants'
 import { useLovelace, useRewardAddress, useWallet } from '@meshsdk/react'
 import { chunk, eachLimit, formatTokenAmountFromChain } from '@/functions'
 
@@ -20,7 +20,7 @@ const fetchTokens = async (assets?: AssetExtended[]): Promise<PopulatedToken[]> 
   try {
     const tokens: PopulatedToken[] = []
 
-    await eachLimit<AssetExtended[]>(chunk<AssetExtended>(assets || [], 10), 10, async (items) => {
+    await eachLimit<AssetExtended[]>(chunk<AssetExtended>(assets || [], 10), CHAIN_API_CONCURRENCY, async (items) => {
       for await (const { unit, quantity } of items) {
         try {
           const fetchedToken = await api.token.getData(unit)

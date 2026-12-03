@@ -1,6 +1,17 @@
 import type { NextApiRequest, NextApiResponse } from 'next'
 import blockfrost from '@/utils/blockfrost'
+import { isChainNotFoundOrInvalid } from '@/functions/backend/chainError'
 import type { Owner, TokenOwners } from '@/@types'
+import { decodeShelleyAddress, type DecodedShelleyAddress } from '@/functions/backend/decodeShelleyAddress'
+
+const lookupAddress = async (address: string): Promise<DecodedShelleyAddress> => {
+  const wallet = await blockfrost.addresses(address)
+
+  return {
+    stakeAddress: wallet.stake_address || '',
+    isScript: wallet.script,
+  }
+}
 
 export const config = {
   maxDuration: 300,
@@ -10,6 +21,11 @@ export const config = {
 }
 
 const handler = async (req: NextApiRequest, res: NextApiResponse<TokenOwners>) => {
+  // Error bodies echo the requested id as plain text: never let a browser render them as HTML.
+  // res.json() sets its own JSON content type for successful responses.
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+
   const { method, query } = req
 
   const tokenId = query.token_id?.toString()
@@ -29,16 +45,17 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<TokenOwners>) =
         const payload: Owner[] = []
 
         for await (const { address, quantity } of assetAddresses) {
-          const wallet = await blockfrost.addresses(address)
-          const stakeKey = wallet.stake_address || ''
+          // Base/enterprise addresses carry the stake key and script flag; only look up the rest
+          const decoded = decodeShelleyAddress(address)
+          const { stakeAddress, isScript } = decoded || (await lookupAddress(address))
 
           const owner: Owner = {
             quantity: Number(quantity),
-            stakeKey,
+            stakeKey: stakeAddress,
             addresses: [
               {
-                address: wallet.address,
-                isScript: wallet.script,
+                address,
+                isScript,
               },
             ],
           }
@@ -61,7 +78,7 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<TokenOwners>) =
   } catch (error: any) {
     console.error(error)
 
-    if (['The requested component has not been found.', 'Invalid or malformed asset format.'].includes(error?.message)) {
+    if (isChainNotFoundOrInvalid(error)) {
       return res.status(404).end(`Token not found: ${tokenId}`)
     }
 

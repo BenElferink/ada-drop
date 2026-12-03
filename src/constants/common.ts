@@ -4,6 +4,13 @@ export const ADA = {
   THUMB: 'https://adadrop.app/assets/ada.png',
 }
 
+/**
+ * Parallel requests the browser sends to our /api routes during a snapshot or wallet load.
+ * The chain API allows ~5 req/s per port (Demeter free tier) and each API instance paces itself
+ * separately, so more parallel calls only produce 429s.
+ */
+export const CHAIN_API_CONCURRENCY = 3
+
 export const MIN_LOVELACES_PER_WALLET = 1000000
 export const MIN_ADA_PER_WALLET = 1
 export const MIN_LOVELACES_PER_UTXO = 1200000

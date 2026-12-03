@@ -38,24 +38,29 @@ const populateToken = async (tokenId: TokenId, options?: { populateMintTx?: bool
   let tokenAmountDecimals = 0
 
   const tokenNameOnChain = !!asset_name ? fromHex(asset_name) : splitTokenId(tokenId, policyId).tokenName
-  const tokenNameDisplay = onchain_metadata?.name?.toString() || metadata?.name?.toString() || ''
+  let registryName = metadata?.name?.toString() || ''
+  let registryLogo = metadata?.logo || ''
   let tokenNameTicker = ''
 
   const isFungible = tokenAmountOnChain > 1
 
   if (isFungible) {
-    const { decimals, ticker } = await resolveTokenRegisteredMetadata(tokenId, metadata)
+    const { decimals, ticker, name, logo } = await resolveTokenRegisteredMetadata(tokenId, metadata)
 
     tokenAmountDecimals = decimals
     tokenNameTicker = ticker
+    registryName = registryName || name
+    registryLogo = registryLogo || logo
   }
+
+  const tokenNameDisplay = onchain_metadata?.name?.toString() || registryName
 
   const thumb = onchain_metadata?.image
     ? Array.isArray(onchain_metadata.image)
       ? onchain_metadata.image.join('')
       : onchain_metadata.image.toString()
-    : metadata?.logo
-    ? `data:image/png;base64,${metadata?.logo}`
+    : registryLogo
+    ? `data:image/png;base64,${registryLogo}`
     : ''
 
   const image =
