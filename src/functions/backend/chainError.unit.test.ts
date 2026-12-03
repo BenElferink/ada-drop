@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isChainNotFound, isChainNotFoundOrInvalid } from './chainError'
+import { isChainNotFound, isChainNotFoundOrInvalid, isChainRateLimited } from './chainError'
 
 // Shapes as thrown by @blockfrost/blockfrost-js
 const blockfrost404 = { status_code: 404, error: 'Not Found', message: 'The requested component has not been found.' }
@@ -25,6 +25,13 @@ describe('chain error classification', () => {
     for (const error of [timeout, rateLimited, null, undefined, new Error('boom')]) {
       expect(isChainNotFound(error)).toBe(false)
       expect(isChainNotFoundOrInvalid(error)).toBe(false)
+    }
+  })
+
+  it('flags 429s that survived the client retries as rate limited', () => {
+    expect(isChainRateLimited(rateLimited)).toBe(true)
+    for (const error of [blockfrost404, demeterEmpty404, malformed400, timeout, null, undefined]) {
+      expect(isChainRateLimited(error)).toBe(false)
     }
   })
 })

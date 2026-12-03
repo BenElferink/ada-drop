@@ -7,9 +7,9 @@ export const ADA = {
 /**
  * Parallel requests the browser sends to our /api routes during a snapshot or wallet load.
  * The chain API allows ~5 req/s per port (Demeter free tier) and each API instance paces itself
- * separately, so more parallel calls only produce 429s.
+ * separately: 3 parallel calls (~0.5 s each) already exceeded it in production, so keep this at 2.
  */
-export const CHAIN_API_CONCURRENCY = 3
+export const CHAIN_API_CONCURRENCY = 2
 
 export const MIN_LOVELACES_PER_WALLET = 1000000
 export const MIN_ADA_PER_WALLET = 1
