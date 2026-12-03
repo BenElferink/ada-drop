@@ -12,8 +12,9 @@ export const ADA = {
 export const CHAIN_API_CONCURRENCY = 2
 
 /**
- * Body of the 501 that /api/policy/{id}/holders answers when a policy scan doesn't fit: no Kupo key, or
- * a policy with fewer than POLICY_SCAN_MIN_TOKENS tokens. The snapshot then lists tokens one by one.
+ * Body of the 501 that /api/policy/{id}/holders answers when a policy scan doesn't fit: no Kupo key, a
+ * policy with fewer than POLICY_SCAN_MIN_TOKENS tokens, or one with more than 25 fungible tokens. The
+ * snapshot then lists tokens one by one.
  */
 export const POLICY_SCAN_UNAVAILABLE = 'POLICY_SCAN_UNAVAILABLE'
 /**
