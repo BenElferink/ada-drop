@@ -3,7 +3,7 @@ import api from '@/utils/api'
 import cswap from '@/utils/cswap'
 import { ADA, CHAIN_API_CONCURRENCY, POLICY_HOLDERS_PAGE_SIZE, POLICY_SCAN_UNAVAILABLE } from '@/constants'
 import knownWallets from '@/data/known-wallets.json'
-import { chunk, eachLimit, formatTokenAmountFromChain, formatTokenAmountToChain } from '@/functions'
+import { chunk, eachLimit, formatTokenAmountFromChain, formatTokenAmountToChain, isCip68ReferenceToken } from '@/functions'
 import type {
   AirdropSettings,
   Delegator,
@@ -167,7 +167,8 @@ export const runSnapshot = async (
         token: { ...prev.token, current: tIdx, max: policyTokens.length },
       }))
 
-      if (tokenId !== policyId) {
+      // CIP-68 reference tokens carry metadata, not a share of the token
+      if (tokenId !== policyId && !isCip68ReferenceToken(tokenId)) {
         // token not burned & token not blacklisted
         if (tokenAmount.onChain !== 0 && !blacklistTokens.find((str) => str === tokenId)) {
           const fetchedToken = await api.token.getData(tokenId)

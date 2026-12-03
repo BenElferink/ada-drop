@@ -40,6 +40,7 @@ const stakeOf = (addr: string) => decodeShelleyAddress(addr)!.stakeAddress
 const NFTS = ['Nft1', 'Nft2', 'Nft3', 'Nft4', 'Nft5', 'Nft6'].map(token)
 const FUNGIBLE = token('Coin')
 const BLACKLISTED_TOKEN = NFTS[5]
+const REFERENCE = POLICY + '000643b0' + Buffer.from('Coin').toString('hex') // CIP-68 label 100, held by a wallet
 
 // Unspent outputs: [address, slot, output index, { tokenId: quantity }]
 const OUTPUTS: [string, number, number, Record<string, number>][] = [
@@ -52,6 +53,7 @@ const OUTPUTS: [string, number, number, Record<string, number>][] = [
   [D, 50, 0, { [FUNGIBLE]: 99 }],
   [ENTERPRISE, 5, 0, { [FUNGIBLE]: 500 }],
   [SCRIPT, 6, 0, { [NFTS[5]]: 1, [FUNGIBLE]: 400 }],
+  [D, 2, 0, { [REFERENCE]: 1 }],
 ]
 
 const matches: KupoMatch[] = OUTPUTS.map(([addr, slot, outputIndex, assets]) => ({
@@ -69,7 +71,7 @@ const decimals = (tokenId: string) => (tokenId === FUNGIBLE ? 2 : 0)
 const perTokenApi = () => {
   api.policy.getData.mockResolvedValue({
     policyId: POLICY,
-    tokens: [...NFTS, FUNGIBLE].map((tokenId) => ({ tokenId, isFungible: supply(tokenId) > 1, tokenAmount: { onChain: supply(tokenId), decimals: decimals(tokenId), display: 0 } })),
+    tokens: [...NFTS, FUNGIBLE, REFERENCE].map((tokenId) => ({ tokenId, isFungible: supply(tokenId) > 1, tokenAmount: { onChain: supply(tokenId), decimals: decimals(tokenId), display: 0 } })),
   })
   api.token.getData.mockImplementation(async (tokenId: string) => ({ tokenId, tokenAmount: { onChain: supply(tokenId), decimals: decimals(tokenId), display: 0 } }))
   api.token.getOwners.mockImplementation(async (tokenId: string, { page }: { page: number }) => {
@@ -153,7 +155,7 @@ describe('runSnapshot: one policy scan vs token by token', () => {
 
     expect(scanned).toEqual(tokenByToken)
     // A: 2 NFTs + 2 whole coins (250 → 2); B: 1 NFT + 11 coins (1000 + 150 → 10 + 1, floored per address)
-    // C blacklisted, D's 99 floors to 0, enterprise and script holders excluded, token 6 blacklisted
+    // C blacklisted, D's 99 floors to 0 and its CIP-68 reference token doesn't count, enterprise and script holders excluded, token 6 blacklisted
     expect(scanned.map((r) => [r.stakeKey, r.address])).toEqual([
       [stakeOf(B), B],
       [stakeOf(A1), A1],

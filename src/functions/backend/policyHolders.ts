@@ -1,5 +1,6 @@
 import { streamUnspentMatches, type KupoMatch } from '@/utils/kupo'
 import { formatTokenAmountFromChain } from '@/functions/formatTokenAmount'
+import { isCip68ReferenceToken } from '@/functions/isCip68ReferenceToken'
 import { decodeShelleyAddress, type DecodedShelleyAddress } from './decodeShelleyAddress'
 import type { PolicyHolder, PolicyHoldersExcluded, PolicyId, TokenId } from '@/@types'
 
@@ -22,6 +23,8 @@ export const addMatch = (holdings: PolicyHoldings, tokenIndex: Map<TokenId, numb
     if (!key.startsWith(prefix) || key.length === prefix.length) continue
 
     const tokenId = policyId + key.slice(prefix.length)
+    // CIP-68 reference tokens carry metadata, not a share of the token
+    if (isCip68ReferenceToken(tokenId)) continue
     const quantity = BigInt(amount)
     let index = tokenIndex.get(tokenId)
     if (index === undefined) {
