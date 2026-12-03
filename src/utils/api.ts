@@ -1,5 +1,5 @@
 import { getQueryStringFromQueryOptions, getWithRetry } from '@/functions'
-import type { PolicyInfo, PoolInfo, PoolDelegators, PopulatedToken, TokenOwners, Transaction, Wallet, EpochInfo } from '@/@types'
+import type { PolicyInfo, PoolInfo, PoolDelegators, PopulatedToken, TokenOwners, Transaction, Wallet, EpochInfo, PolicyHolders } from '@/@types'
 
 class Api {
   baseUrl: string
@@ -43,6 +43,22 @@ class Api {
       const uri = `${this.baseUrl}/policy/${policyId}` + getQueryStringFromQueryOptions(queryOptions)
 
       return getWithRetry<PolicyInfo>(uri)
+    },
+    /** Every holder of a policy per stake key, from one scan; rejects with POLICY_SCAN_UNAVAILABLE without a Kupo key. */
+    getHolders: (
+      policyId: string,
+      queryOptions: {
+        /** The previous page's `next`; omit for the first page. */
+        after?: string
+        excludeTokens?: string[]
+      }
+    ): Promise<PolicyHolders> => {
+      const { after, excludeTokens } = queryOptions
+      const uri =
+        `${this.baseUrl}/policy/${policyId}/holders` +
+        getQueryStringFromQueryOptions({ after, excludeTokens: excludeTokens?.length ? excludeTokens.join(',') : undefined })
+
+      return getWithRetry<PolicyHolders>(uri)
     },
   }
 

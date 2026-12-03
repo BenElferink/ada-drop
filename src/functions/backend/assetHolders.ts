@@ -57,7 +57,12 @@ export const kupoAsset = (tokenId: TokenId): { pattern: string; key: string } | 
  */
 const CACHE_IDLE_MS = 10 * 60 * 1000
 const CACHE_MAX_AGE_MS = 30 * 60 * 1000
-const CACHE_MAX_TOKENS = 8
+/**
+ * Least recently read lists go first. A token-by-token snapshot touches every token once, so with
+ * eviction by insertion order it pushed out a big token that another snapshot was still paging
+ * through, forcing a full rescan per page. Holder lists are compact once summed.
+ */
+const CACHE_MAX_TOKENS = 32
 
 const cache = new Map<TokenId, { scannedAt: number; expiresAt: number; holders: Promise<AssetHolder[]> }>()
 
@@ -70,6 +75,8 @@ export const getAssetHolders = async (tokenId: TokenId, now: number = Date.now()
   if (hit && hit.expiresAt > now) {
     // Keep a scan alive while a snapshot is still paging through it, up to its maximum age
     hit.expiresAt = Math.min(now + CACHE_IDLE_MS, hit.scannedAt + CACHE_MAX_AGE_MS)
+    cache.delete(tokenId) // most recently read goes last, so eviction drops the least recently read
+    cache.set(tokenId, hit)
     return { holders: await hit.holders, cached: true }
   }
 

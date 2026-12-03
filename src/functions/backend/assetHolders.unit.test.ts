@@ -110,6 +110,19 @@ describe('getAssetHolders cache', () => {
     expect(fetchUnspentMatches).toHaveBeenCalledTimes(2)
   })
 
+  it('keeps a token that is still being read while 40 other tokens pass through', async () => {
+    fetchUnspentMatches.mockResolvedValue([utxo('addr_a', 1, 1, 0)])
+    const other = (i: number) => POLICY + i.toString(16).padStart(4, '0')
+
+    await getAssetHolders(POLICY + NAME, 0)
+    for (let i = 0; i < 40; i++) {
+      await getAssetHolders(other(i), i + 1)
+      if (i % 5 === 0) expect((await getAssetHolders(POLICY + NAME, i + 1)).cached).toBe(true)
+    }
+    expect((await getAssetHolders(POLICY + NAME, 100)).cached).toBe(true)
+    expect(fetchUnspentMatches).toHaveBeenCalledTimes(41)
+  })
+
   it('shares one scan between concurrent requests', async () => {
     let release: (value: KupoMatch[]) => void = () => {}
     fetchUnspentMatches.mockReturnValue(new Promise((resolve) => (release = resolve)))
