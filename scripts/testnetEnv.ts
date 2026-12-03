@@ -6,6 +6,15 @@ import { parseEnv } from 'node:util'
 /** Env files read for the live preprod test, lowest precedence first. */
 export const TESTNET_ENV_FILES = ['.env', '.env.local']
 
+/** Only these keys are passed to the live test; other app secrets in the env files stay out. */
+export const TESTNET_ENV_KEYS = [
+  'PREPROD_TEST_WALLET_MNEMONIC',
+  'CARDANO_PREPROD_FAUCET_API_KEY',
+  'BLOCKFROST_API_KEY_PREPROD',
+  'KOIOS_API_KEY',
+  'REQUIRE_TESTNET_SECRETS',
+]
+
 /**
  * The main checkout of this repo (the parent of the shared `.git` dir), so git worktrees
  * reuse the one `.env.local` that holds the preprod test wallet. Falls back to `cwd`.
@@ -24,7 +33,7 @@ export const mainCheckoutDir = (cwd: string = process.cwd()): string => {
 }
 
 /**
- * Values from `.env` / `.env.local` in the main checkout, then in `cwd` (later wins).
+ * `TESTNET_ENV_KEYS` from `.env` / `.env.local` in the main checkout, then in `cwd` (later wins).
  * Variables already set in the shell are left out, so they keep precedence.
  */
 export const readTestnetEnv = (cwd: string = process.cwd()): Record<string, string> => {
@@ -36,6 +45,9 @@ export const readTestnetEnv = (cwd: string = process.cwd()): Record<string, stri
       if (existsSync(full)) Object.assign(merged, parseEnv(readFileSync(full, 'utf8')))
     }
   }
-  for (const key of Object.keys(merged)) if (process.env[key] !== undefined) delete merged[key]
-  return merged
+  const picked: Record<string, string> = {}
+  for (const key of TESTNET_ENV_KEYS) {
+    if (merged[key] !== undefined && process.env[key] === undefined) picked[key] = merged[key]
+  }
+  return picked
 }

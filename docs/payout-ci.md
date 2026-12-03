@@ -34,11 +34,13 @@ npx tsx scripts/new-preprod-test-wallet.ts
 The script writes a fresh 24-word mnemonic as `PREPROD_TEST_WALLET_MNEMONIC` into `.env.local`
 of the **main checkout** (git worktrees share it; mode 0600, never printed) and prints the preprod
 address. Fund that address at the [testnet faucet](https://docs.cardano.org/cardano-testnets/tools/faucet/)
-(network **Preprod**). Re-running the script never overwrites the mnemonic; it prints the address
-again so you can top it up. `--env-file <path>` writes elsewhere.
+(network **Preprod**). If the mnemonic is already set in the shell or any env file the test reads,
+the script writes nothing and prints that wallet's address again so you can top it up. `--env-file <path>` writes elsewhere.
 
 `npm run test:payout:testnet` reads `.env` and `.env.local` from the main checkout and the current
-directory (later wins; variables already set in the shell win over both).
+directory (later wins; variables already set in the shell win over both). Only the test's own keys
+are passed through (`PREPROD_TEST_WALLET_MNEMONIC`, `CARDANO_PREPROD_FAUCET_API_KEY`,
+`BLOCKFROST_API_KEY_PREPROD`, `KOIOS_API_KEY`, `REQUIRE_TESTNET_SECRETS`).
 
 ### CI secrets
 
