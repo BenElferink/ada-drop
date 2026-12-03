@@ -27,8 +27,14 @@ with an empty body; the client paces itself to `BLOCKFROST_RATE_LIMIT_RPS` and b
 
 ## Known differences from blockfrost.io
 
-From [Dolos's conformance report](https://github.com/txpipe/dolos/blob/main/docs/content/apis/blockfrost-conformance.mdx):
+Measured against Demeter mainnet (2026-12-03) and from [Dolos's conformance report](https://github.com/txpipe/dolos/blob/main/docs/content/apis/blockfrost-conformance.mdx):
 
+- **Holders of widely held fungible tokens are slow.** An uncached `/assets/{asset}/addresses` page took
+  ~40 s for MIN and ~115 s for HOSKY, and some HOSKY pages hit Demeter's 120 s deadline (`504`).
+  NFTs, policy listings, pools, wallets and txs answer in about a second. Repeat pages are served from
+  Demeter's cache for a few minutes. The client allows 115 s per request and retries once.
+- **Some 404s have an empty body** (e.g. an unknown tx), so routes decide by HTTP status, never by error text.
+- Delegator lists also include delegators with 0 live stake; the snapshot already skips them.
 - Pool metadata is fetched live, so a pool whose metadata file changed may show no ticker.
 - Token-registry `metadata` can be `null`; ADA Drop falls back to the Cardano token registry.
 - Responses are cached for up to 20 s (addresses, accounts, epoch) or a few minutes (txs, assets).
