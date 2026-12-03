@@ -22,6 +22,9 @@ live test pays from a **pre-funded, reusable preprod wallet** whose mnemonic liv
 
 A run spends only fees (~1 tADA), so one faucet top-up lasts for thousands of runs.
 
+> **Never use a mnemonic that holds mainnet funds.** The same words control the matching mainnet
+> addresses. Use only the fresh wallet the script below creates.
+
 Every wallet is built with `networkId: 0`, every address is checked to be a testnet
 (network id 0) address, and the chain provider is preprod only, so this path can't reach mainnet.
 

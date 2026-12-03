@@ -5,8 +5,8 @@ export const DEMETER_BLOCKFROST_MAINNET_URL = 'https://cardano-mainnet.blockfros
 export const BLOCKFROST_API_URL = process.env.BLOCKFROST_API_URL || DEMETER_BLOCKFROST_MAINNET_URL
 /** API key for the port behind BLOCKFROST_API_URL (sent as the `project_id` header). */
 export const BLOCKFROST_API_KEY = process.env.BLOCKFROST_API_KEY || ''
-/** Requests per second the port allows (Demeter free tier: 5). */
-export const BLOCKFROST_RATE_LIMIT_RPS = Number(process.env.BLOCKFROST_RATE_LIMIT_RPS) || 5
+/** Requests per second the port allows (Demeter free tier: 5). A whole number ≥ 1; also the page batch size. */
+export const BLOCKFROST_RATE_LIMIT_RPS = Math.max(1, Math.floor(Number(process.env.BLOCKFROST_RATE_LIMIT_RPS) || 5))
 
 /** Public IPFS gateway used to render `ipfs://` references. */
 export const IPFS_GATEWAY_URL = process.env.NEXT_PUBLIC_IPFS_GATEWAY_URL || 'https://ipfs.filebase.io/ipfs/'

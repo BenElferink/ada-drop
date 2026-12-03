@@ -1,4 +1,5 @@
 import blockfrost from '@/utils/blockfrost'
+import { sleep } from '@/functions/sleep'
 import type { components } from '@blockfrost/openapi'
 import cardanoTokenRegistry from '@/utils/cardano-token-registry'
 
@@ -7,6 +8,27 @@ interface TokenMetadata {
   decimals: number
   name: string
   logo: string
+}
+
+type RegistryToken = Awaited<ReturnType<typeof cardanoTokenRegistry.getTokenInformation>>
+
+const REGISTRY_ATTEMPTS = 3
+
+/**
+ * The token's Cardano token registry entry, or null when the registry has none (404).
+ * Any other failure is retried, then thrown: treating it as "unregistered" would turn the
+ * token's decimals into 0 and mis-scale every payout amount.
+ */
+const fetchRegistryToken = async (tokenId: string): Promise<RegistryToken | null> => {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await cardanoTokenRegistry.getTokenInformation(tokenId)
+    } catch (error) {
+      if ((error as { response?: { status?: number } })?.response?.status === 404) return null
+      if (attempt >= REGISTRY_ATTEMPTS) throw error
+      await sleep(1_000 * attempt)
+    }
+  }
 }
 
 /**
@@ -24,14 +46,15 @@ const resolveTokenRegisteredMetadata = async (tokenId: string, metadata?: compon
   if (metadata && metadata.decimals != null) decimals = metadata.decimals
 
   if (ticker == null || decimals == null) {
-    try {
-      const ctrToken = await cardanoTokenRegistry.getTokenInformation(tokenId)
+    const ctrToken = await fetchRegistryToken(tokenId)
 
+    if (ctrToken) {
       ticker = ctrToken.ticker?.value
       decimals = ctrToken.decimals?.value
       name = name || ctrToken.name?.value
       logo = logo || ctrToken.logo?.value
-    } catch (_) {
+    } else {
+      // Not in the registry: whatever the chain API knows (e.g. on-chain decimals), else none
       const bfToken = await blockfrost.assetsById(tokenId)
 
       ticker = bfToken?.metadata?.ticker
