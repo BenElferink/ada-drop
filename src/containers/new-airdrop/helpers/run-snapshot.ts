@@ -116,6 +116,9 @@ export const runSnapshot = async (
         if (tokenAmount.onChain !== 0 && !blacklistTokens.find((str) => str === tokenId)) {
           const fetchedToken = await api.token.getData(tokenId)
           const tokenOwners: TokenOwners['owners'] = []
+          // A paged holder list can repeat a row when its order shifts between pages (the Blockfrost API on
+          // Demeter breaks ties differently per request); count each address once so no one is paid twice
+          const seenOwnerAddresses = new Set<string>()
 
           for (let page = 1; true; page++) {
             const fetched = await api.token.getOwners(tokenId, { page })
@@ -132,7 +135,12 @@ export const runSnapshot = async (
               }))
 
             if (!fetched.owners.length) break
-            tokenOwners.push(...fetched.owners)
+            for (const owner of fetched.owners) {
+              const ownerAddress = owner.addresses[0]?.address
+              if (ownerAddress && seenOwnerAddresses.has(ownerAddress)) continue
+              if (ownerAddress) seenOwnerAddresses.add(ownerAddress)
+              tokenOwners.push(owner)
+            }
 
             if (fetched.owners.length < 100) break
           }

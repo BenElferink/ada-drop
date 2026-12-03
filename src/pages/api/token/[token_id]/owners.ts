@@ -3,6 +3,32 @@ import blockfrost from '@/utils/blockfrost'
 import { isChainNotFoundOrInvalid, isChainRateLimited, CHAIN_BUSY_RETRY_AFTER_SECONDS, CHAIN_BUSY_MESSAGE } from '@/functions/backend/chainError'
 import type { Owner, TokenOwners } from '@/@types'
 import { decodeShelleyAddress, type DecodedShelleyAddress } from '@/functions/backend/decodeShelleyAddress'
+import { getAssetHolders, kupoAsset, type AssetHolder } from '@/functions/backend/assetHolders'
+import { isKupoEnabled, KupoError } from '@/utils/kupo'
+
+/** Holders per page; the browser stops paging at the first page with fewer. */
+const OWNERS_PAGE_SIZE = 100
+
+/**
+ * One page of a token's holders, in the same order from either source.
+ * With a Kupo key, a single Kupo scan per token serves every page (cached per instance), instead of
+ * one slow `/assets/{asset}/addresses` call per page. A token always uses the same source, so the
+ * pages of one snapshot never mix sources.
+ */
+const listHolders = async (tokenId: string, page: number, res: NextApiResponse): Promise<AssetHolder[]> => {
+  if (isKupoEnabled() && kupoAsset(tokenId)) {
+    const { holders, cached } = await getAssetHolders(tokenId)
+    res.setHeader('X-Holders-Source', cached ? 'kupo-cache' : 'kupo')
+    return holders.slice((page - 1) * OWNERS_PAGE_SIZE, page * OWNERS_PAGE_SIZE)
+  }
+
+  res.setHeader('X-Holders-Source', 'blockfrost')
+  return blockfrost.assetsAddresses(tokenId, {
+    count: OWNERS_PAGE_SIZE,
+    page,
+    order: 'asc',
+  })
+}
 
 const lookupAddress = async (address: string): Promise<DecodedShelleyAddress> => {
   const wallet = await blockfrost.addresses(address)
@@ -32,15 +58,12 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<TokenOwners>) =
   const page = Number(query.page || 1)
 
   if (!tokenId) return res.status(400).end()
+  if (!Number.isInteger(page) || page < 1) return res.status(400).end('Invalid page')
 
   try {
     switch (method) {
       case 'GET': {
-        const assetAddresses = await blockfrost.assetsAddresses(tokenId, {
-          count: 100,
-          page,
-          order: 'asc',
-        })
+        const assetAddresses = await listHolders(tokenId, page, res)
 
         const payload: Owner[] = []
 
@@ -80,6 +103,11 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<TokenOwners>) =
 
     if (isChainNotFoundOrInvalid(error)) {
       return res.status(404).end(`Token not found: ${tokenId}`)
+    }
+
+    // Kupo couldn't scan every holder in time (or the list is too large to hold)
+    if (error instanceof KupoError && [413, 504].includes(error.status_code)) {
+      return res.status(500).end(`Too many holders to list for token ${tokenId}`)
     }
 
     // Rate limited even after our paced retries: tell the browser to wait and retry, not abort
