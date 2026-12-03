@@ -427,7 +427,6 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       processedRecipients,
       devFee,
       wallet,
-      stakeKey,
       saveAirdrop,
       seedPaidStateFromRecipients,
     ]);
