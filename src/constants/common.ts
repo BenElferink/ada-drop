@@ -11,6 +11,11 @@ export const ADA = {
  */
 export const CHAIN_API_CONCURRENCY = 2
 
+/** Body of the 501 that /api/policy/{id}/holders answers without a Kupo key: the snapshot then lists tokens one by one. */
+export const POLICY_SCAN_UNAVAILABLE = 'POLICY_SCAN_UNAVAILABLE'
+/** Stake keys per page of /api/policy/{id}/holders. */
+export const POLICY_HOLDERS_PAGE_SIZE = 5000
+
 export const MIN_LOVELACES_PER_WALLET = 1000000
 export const MIN_ADA_PER_WALLET = 1
 export const MIN_LOVELACES_PER_UTXO = 1200000

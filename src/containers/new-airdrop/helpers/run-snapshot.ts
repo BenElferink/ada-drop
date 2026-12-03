@@ -1,7 +1,7 @@
 import { type Dispatch, type SetStateAction } from 'react'
 import api from '@/utils/api'
 import cswap from '@/utils/cswap'
-import { ADA, CHAIN_API_CONCURRENCY } from '@/constants'
+import { ADA, CHAIN_API_CONCURRENCY, POLICY_HOLDERS_PAGE_SIZE, POLICY_SCAN_UNAVAILABLE } from '@/constants'
 import knownWallets from '@/data/known-wallets.json'
 import { chunk, eachLimit, formatTokenAmountFromChain, formatTokenAmountToChain } from '@/functions'
 import type {
@@ -9,6 +9,7 @@ import type {
   Delegator,
   PayoutRecipient,
   PolicyId,
+  PolicyHolders,
   PolicyInfo,
   PopulatedToken,
   RankedToken,
@@ -30,6 +31,12 @@ export const runSnapshot = async (
   const knownWallet = knownWallets.find((w) => w.wallets.includes(stakeKey))
 
   const holders: SnapshotHolder[] = []
+  const holderIndexByStakeKey = new Map<StakeKey, number>()
+  const findHolderIndex = (stakeKey: StakeKey) => holderIndexByStakeKey.get(stakeKey) ?? -1
+  const pushHolder = (holder: SnapshotHolder) => {
+    holderIndexByStakeKey.set(holder.stakeKey, holders.length)
+    holders.push(holder)
+  }
   const fetchedTokens: Record<string, PopulatedToken[]> = {}
   const fetchedRankedTokens: Record<string, PolicyInfo['tokens']> = {}
   const includedTokenCounts: Record<string, number> = {}
@@ -57,10 +64,10 @@ export const runSnapshot = async (
           humanAmount,
         }
 
-        const foundHolderIndex = holders.findIndex((item) => item.stakeKey === stakeAddress)
+        const foundHolderIndex = findHolderIndex(stakeAddress)
 
         if (foundHolderIndex === -1) {
-          holders.push({
+          pushHolder({
             stakeKey: stakeAddress,
             addresses: [walletAddress],
             assets: {
@@ -84,14 +91,63 @@ export const runSnapshot = async (
     })
   }
 
+  /**
+   * Adds a policy's holders from one server-side scan of the policy, which also works for collections
+   * of hundreds of thousands of tokens. Gives totals per stake key, enough for plain and whale options;
+   * traits and ranks need each token, so those policies list tokens one by one.
+   * False when the server can't scan (no Kupo key): the caller lists tokens one by one instead.
+   */
+  const addHoldersFromPolicyScan = async (policyId: PolicyId): Promise<boolean> => {
+    const excludeTokens = blacklistTokens.filter((tokenId) => tokenId.startsWith(policyId))
+
+    for (let page = 1; ; page++) {
+      let fetched: PolicyHolders
+      try {
+        fetched = await api.policy.getHolders(policyId, { page, excludeTokens })
+      } catch (error) {
+        if (page === 1 && error === POLICY_SCAN_UNAVAILABLE) return false
+        throw error
+      }
+
+      setProgress((prev) => ({
+        ...prev,
+        token: { ...prev.token, current: fetched.tokenCount, max: fetched.tokenCount },
+        holder: { ...prev.holder, current: Math.min(page * POLICY_HOLDERS_PAGE_SIZE, fetched.holderCount), max: fetched.holderCount },
+      }))
+
+      for (const { stakeKey, address, nfts, fungibleAmount } of fetched.holders) {
+        if (blacklistWallets.find((str) => str === stakeKey)) continue
+
+        const holderItems: SnapshotHolder['assets'][PolicyId] = []
+        if (nfts) holderItems.push({ tokenId: policyId, isFungible: false, humanAmount: nfts })
+        if (fungibleAmount || !nfts) holderItems.push({ tokenId: policyId, isFungible: true, humanAmount: fungibleAmount })
+
+        const foundHolderIndex = findHolderIndex(stakeKey)
+        if (foundHolderIndex === -1) {
+          pushHolder({ stakeKey, addresses: [address], assets: { [policyId]: holderItems } })
+        } else {
+          const holder = holders[foundHolderIndex]
+          if (!holder.addresses.includes(address)) holder.addresses.push(address)
+          holder.assets[policyId] = [...(holder.assets[policyId] || []), ...holderItems]
+        }
+
+        includedTokenCounts[policyId] += nfts + fungibleAmount
+      }
+
+      if (fetched.holders.length < POLICY_HOLDERS_PAGE_SIZE) return true
+    }
+  }
+
   for (let pIdx = 0; pIdx < policies.length; pIdx++) {
-    const { policyId, withRanks } = policies[pIdx]
+    const { policyId, withRanks, withTraits } = policies[pIdx]
     if (!includedTokenCounts[policyId]) includedTokenCounts[policyId] = 0
 
     setProgress((prev) => ({
       ...prev,
       policy: { ...prev.policy, current: pIdx, max: policies.length },
     }))
+
+    if (!withRanks && !withTraits && (await addHoldersFromPolicyScan(policyId))) continue
 
     const { tokens: policyTokens } = await api.policy.getData(policyId, { allTokens: true, withRanks })
 
@@ -173,10 +229,10 @@ export const runSnapshot = async (
                 humanAmount,
               }
 
-              const foundHolderIndex = holders.findIndex((item) => item.stakeKey === stakeKey)
+              const foundHolderIndex = findHolderIndex(stakeKey)
 
               if (foundHolderIndex === -1) {
-                holders.push({
+                pushHolder({
                   stakeKey,
                   addresses: [address],
                   assets: {

@@ -2,7 +2,7 @@ import axios from 'axios'
 import { sleep } from './sleep'
 
 /** The request is wrong or the server failed for good: give up right away. */
-const FAIL_FAST_STATUSES = [400, 404, 500, 504]
+const FAIL_FAST_STATUSES = [400, 404, 500, 501, 504]
 /** Busy, try again later: our API answers 503 + Retry-After when the chain API rate-limits. */
 const RETRY_LATER_STATUSES = [429, 503]
 const DEFAULT_RETRY_AFTER_SECONDS = 30
