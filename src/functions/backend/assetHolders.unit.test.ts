@@ -100,6 +100,16 @@ describe('getAssetHolders cache', () => {
     expect((await getAssetHolders(POLICY + NAME, 29 * MIN)).cached).toBe(false) // 11 min idle
   })
 
+  it('rescans 30 minutes after a scan even while pages keep being read', async () => {
+    fetchUnspentMatches.mockResolvedValue([utxo('addr_a', 1, 1, 0)])
+    const MIN = 60_000
+
+    await getAssetHolders(POLICY + NAME, 0)
+    for (const at of [8, 16, 24]) expect((await getAssetHolders(POLICY + NAME, at * MIN)).cached).toBe(true)
+    expect((await getAssetHolders(POLICY + NAME, 30 * MIN)).cached).toBe(false)
+    expect(fetchUnspentMatches).toHaveBeenCalledTimes(2)
+  })
+
   it('shares one scan between concurrent requests', async () => {
     let release: (value: KupoMatch[]) => void = () => {}
     fetchUnspentMatches.mockReturnValue(new Promise((resolve) => (release = resolve)))

@@ -50,11 +50,16 @@ export const kupoAsset = (tokenId: TokenId): { pattern: string; key: string } | 
   return { pattern: `${policyId}.${assetName}`, key: `${policyId}.${assetName}` }
 }
 
-/** A snapshot pages through holders one request at a time; one scan per token serves all its pages (10 minutes after the last page read). */
-const CACHE_TTL_MS = 10 * 60 * 1000
+/**
+ * A snapshot pages through holders one request at a time; one scan per token serves all its pages.
+ * A scan stays usable 10 minutes after its last page read, and never longer than 30 minutes after it
+ * started, so a later snapshot doesn't reuse an old holder list.
+ */
+const CACHE_IDLE_MS = 10 * 60 * 1000
+const CACHE_MAX_AGE_MS = 30 * 60 * 1000
 const CACHE_MAX_TOKENS = 8
 
-const cache = new Map<TokenId, { expiresAt: number; holders: Promise<AssetHolder[]> }>()
+const cache = new Map<TokenId, { scannedAt: number; expiresAt: number; holders: Promise<AssetHolder[]> }>()
 
 /** All holders of a token from Kupo, cached per instance for a few minutes. `cached` says whether this call reused a scan. */
 export const getAssetHolders = async (tokenId: TokenId, now: number = Date.now()): Promise<{ holders: AssetHolder[]; cached: boolean }> => {
@@ -63,14 +68,14 @@ export const getAssetHolders = async (tokenId: TokenId, now: number = Date.now()
 
   const hit = cache.get(tokenId)
   if (hit && hit.expiresAt > now) {
-    // Keep a scan alive while a snapshot is still paging through it, so its pages come from one scan
-    hit.expiresAt = now + CACHE_TTL_MS
+    // Keep a scan alive while a snapshot is still paging through it, up to its maximum age
+    hit.expiresAt = Math.min(now + CACHE_IDLE_MS, hit.scannedAt + CACHE_MAX_AGE_MS)
     return { holders: await hit.holders, cached: true }
   }
 
   const holders = fetchUnspentMatches(asset.pattern).then((matches) => aggregateAssetHolders(matches, asset.key))
   cache.delete(tokenId)
-  cache.set(tokenId, { expiresAt: now + CACHE_TTL_MS, holders })
+  cache.set(tokenId, { scannedAt: now, expiresAt: now + CACHE_IDLE_MS, holders })
   while (cache.size > CACHE_MAX_TOKENS) cache.delete(cache.keys().next().value as TokenId)
 
   try {
