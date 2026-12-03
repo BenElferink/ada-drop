@@ -113,9 +113,10 @@ describe('policy holders route', () => {
     expect([out.status, out.headers['retry-after']]).toEqual([503, '30'])
   })
 
-  it('refuses policies with too many fungible tokens to resolve decimals for', async () => {
+  it('sends policies with too many fungible tokens to resolve decimals for back to listing token by token', async () => {
     getPolicyHoldings.mockResolvedValue({ holdings: holdings(Array.from({ length: 26 }, (_, i) => ({ id: `${POLICY}${i.toString(16).padStart(2, '0')}`, supply: 5n }))), cached: false })
     const out = await call({ policy_id: POLICY })
-    expect([out.status, out.body]).toEqual([500, `Too many fungible tokens in policy ${POLICY} to snapshot at once`])
+    expect([out.status, out.body]).toEqual([501, POLICY_SCAN_UNAVAILABLE])
+    expect(populateToken).not.toHaveBeenCalled()
   })
 })

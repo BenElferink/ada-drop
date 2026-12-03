@@ -121,15 +121,20 @@ export const KUPO_MAX_STREAM_BYTES = 1024 * 1024 * 1024
 
 /**
  * Splits a JSON array of objects into the text of each top-level object as chunks arrive.
- * Tracks strings and escapes, so braces inside strings don't count.
+ * Tracks strings and escapes, so braces inside strings don't count. `end()` throws unless the whole
+ * array arrived: a body cut short must fail the scan, never pass as a shorter holder list.
  */
 export const createJsonArraySplitter = (emit: (objectText: string) => void) => {
   let pending = ''
   let depth = 0
   let inString = false
   let escaped = false
+  let opened = false
+  let closed = false
 
-  return (chunk: string) => {
+  const unexpected = (c: number) => new Error(`Unexpected ${JSON.stringify(String.fromCharCode(c))} in Kupo response`)
+
+  const push = (chunk: string) => {
     let start = depth > 0 ? 0 : -1
 
     for (let i = 0; i < chunk.length; i++) {
@@ -142,25 +147,41 @@ export const createJsonArraySplitter = (emit: (objectText: string) => void) => {
         continue
       }
 
-      if (c === 34) {
-        if (depth > 0) inString = true
-      } else if (c === 123) {
-        // {
-        if (depth === 0) start = i
-        depth++
-      } else if (c === 125 && depth > 0) {
-        // }
-        depth--
-        if (depth === 0) {
-          emit(pending + chunk.slice(start, i + 1))
-          pending = ''
-          start = -1
+      if (depth > 0) {
+        if (c === 34) inString = true
+        else if (c === 123) depth++ // {
+        else if (c === 125) {
+          // }
+          depth--
+          if (depth === 0) {
+            emit(pending + chunk.slice(start, i + 1))
+            pending = ''
+            start = -1
+          }
         }
+        continue
       }
+
+      // between objects: only the array's own brackets, commas and whitespace
+      if (c === 32 || c === 10 || c === 13 || c === 9) continue
+      if (c === 91 && !opened) opened = true // [
+      else if (c === 123 && opened && !closed) {
+        // {
+        start = i
+        depth = 1
+      } else if (c === 44 && opened && !closed) continue // ,
+      else if (c === 93 && opened && !closed) closed = true // ]
+      else throw unexpected(c)
     }
 
     if (depth > 0) pending += chunk.slice(start === -1 ? 0 : start)
   }
+
+  const end = () => {
+    if (!opened || !closed || depth > 0 || inString) throw new Error('Kupo response ended before the end of its list')
+  }
+
+  return { push, end }
 }
 
 /**
@@ -182,7 +203,8 @@ export const streamUnspentMatches = async (
 
   try {
     if (!res.body) {
-      split(await res.text())
+      split.push(await res.text())
+      split.end()
       return count
     }
 
@@ -198,9 +220,10 @@ export const streamUnspentMatches = async (
         await reader.cancel()
         throw new KupoError(`Kupo response is larger than ${maxBytes} bytes`, 413)
       }
-      split(decoder.decode(value, { stream: true }))
+      split.push(decoder.decode(value, { stream: true }))
     }
-    split(decoder.decode())
+    split.push(decoder.decode())
+    split.end()
   } catch (error) {
     throw bodyError(error)
   }

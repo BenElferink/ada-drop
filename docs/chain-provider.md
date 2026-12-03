@@ -54,7 +54,8 @@ still lists each stake key exactly once. HOSKYCashGrab (420,420 NFTs, 20k holder
 about 16 s.
 
 Policies with fewer than 20 tokens stay token by token: one Kupo scan per asset is far lighter than a
-policy-wide scan (MIN: 58 s per asset, while its policy scan passes Demeter's 120 s deadline).
+policy-wide scan (MIN: 58 s per asset, while its policy scan passes Demeter's 120 s deadline). So do
+policies with more than 25 fungible tokens, since each needs its own decimals lookup.
 
 Payout address: the stake key's address with the earliest unspent output holding the policy. Token by
 token, it was the address holding the stake key's first token in policy order. Both are addresses of

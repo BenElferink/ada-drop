@@ -18,8 +18,6 @@ export const config = {
 /** Decimals come from the token route's own logic, one call per fungible token; past this, list tokens one by one. */
 const MAX_FUNGIBLE_TOKENS = 25
 
-class TooManyFungibleTokensError extends Error {}
-
 /** Token decimals, pointer-address lookups and whether a policy is large enough to scan; remembered per instance. */
 const decimalsMemo = new Map<TokenId, number>()
 const scanWorthyMemo = new Map<string, boolean>()
@@ -85,7 +83,7 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<PolicyHolders>)
     res.setHeader('X-Holders-Source', cached ? 'kupo-cache' : 'kupo')
 
     const fungible = holdings.tokens.filter(({ id, supply }) => supply > 1n && !excludeTokens.has(id))
-    if (fungible.length > MAX_FUNGIBLE_TOKENS) throw new TooManyFungibleTokensError()
+    if (fungible.length > MAX_FUNGIBLE_TOKENS) return res.status(501).end(POLICY_SCAN_UNAVAILABLE)
 
     for (const { id } of fungible) {
       if (!decimalsMemo.has(id)) decimalsMemo.set(id, (await populateToken(id)).tokenAmount.decimals)
@@ -107,10 +105,6 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<PolicyHolders>)
     })
   } catch (error: any) {
     console.error(error)
-
-    if (error instanceof TooManyFungibleTokensError) {
-      return res.status(500).end(`Too many fungible tokens in policy ${policyId} to snapshot at once`)
-    }
 
     if (error instanceof KupoError) {
       if ([413, 504].includes(error.status_code)) return res.status(500).end(`Too many holders to list for policy ${policyId}`)

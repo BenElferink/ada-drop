@@ -86,8 +86,9 @@ describe('fetchUnspentMatches', () => {
 describe('createJsonArraySplitter', () => {
   const split = (chunks: string[]) => {
     const out: string[] = []
-    const push = createJsonArraySplitter((text) => out.push(text))
-    chunks.forEach(push)
+    const splitter = createJsonArraySplitter((text) => out.push(text))
+    chunks.forEach(splitter.push)
+    splitter.end()
     return out.map((text) => JSON.parse(text))
   }
 
@@ -107,6 +108,18 @@ describe('createJsonArraySplitter', () => {
 
   it('emits nothing for an empty array', () => {
     expect(split(['[', ' ]'])).toEqual([])
+  })
+
+  it.each([
+    ['cut inside an object', ['[{"a":1},{"a":"x', 'y']],
+    ['cut between objects', ['[{"a":1},']],
+    ['cut inside a string', ['[{"a":"}']],
+    ['empty', ['']],
+    ['not a list', ['{"hint":"invalid pattern"}']],
+    ['text after the list', ['[{"a":1}] x']],
+    ['two lists', ['[][]']],
+  ])('throws when the body is %s', (_label, chunks) => {
+    expect(() => split(chunks)).toThrow()
   })
 })
 
@@ -140,6 +153,14 @@ describe('streamUnspentMatches', () => {
   it('refuses a stream past the byte cap', async () => {
     fetchMock.mockImplementation(() => Promise.resolve(new Response(streamOf(['[{"address":"', 'x'.repeat(100), '"}]']), { status: 200 })))
     await expect(streamUnspentMatches('p.*', () => {}, { maxBytes: 50 })).rejects.toMatchObject({ status_code: 413 })
+  })
+
+  it.each([
+    ['cut short', ['[{"address":"a"},{"address":"b","val']],
+    ['empty', []],
+  ])('fails a body that is %s (502), never returns a shorter list', async (_label, parts) => {
+    fetchMock.mockImplementation(() => Promise.resolve(new Response(streamOf(parts), { status: 200 })))
+    await expect(streamUnspentMatches('p.*', () => {})).rejects.toMatchObject({ name: 'KupoError', status_code: 502 })
   })
 
   it('maps a timeout mid-stream to 504', async () => {
