@@ -1,7 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from 'next'
 import blockfrost from '@/utils/blockfrost'
 import { isKupoEnabled, KupoError } from '@/utils/kupo'
-import { POLICY_HOLDERS_PAGE_SIZE, POLICY_SCAN_UNAVAILABLE } from '@/constants'
+import { POLICY_HOLDERS_PAGE_SIZE, POLICY_SCAN_MIN_TOKENS, POLICY_SCAN_UNAVAILABLE } from '@/constants'
 import populateToken from '@/functions/backend/populateToken'
 import { getPolicyHoldings, summarizePolicyHolders } from '@/functions/backend/policyHolders'
 import type { DecodedShelleyAddress } from '@/functions/backend/decodeShelleyAddress'
@@ -20,8 +20,19 @@ const MAX_FUNGIBLE_TOKENS = 25
 
 class TooManyFungibleTokensError extends Error {}
 
-/** Token decimals and pointer-address lookups rarely change; remembered per instance. */
+/** Token decimals, pointer-address lookups and whether a policy is large enough to scan; remembered per instance. */
 const decimalsMemo = new Map<TokenId, number>()
+const scanWorthyMemo = new Map<string, boolean>()
+
+/** One page of the policy listing tells whether it has enough tokens for a policy-wide scan to pay off. */
+const isScanWorthy = async (policyId: string): Promise<boolean> => {
+  const known = scanWorthyMemo.get(policyId)
+  if (known !== undefined) return known
+  const firstTokens = await blockfrost.assetsPolicyById(policyId, { count: POLICY_SCAN_MIN_TOKENS, page: 1 })
+  const worthy = firstTokens.length >= POLICY_SCAN_MIN_TOKENS
+  scanWorthyMemo.set(policyId, worthy)
+  return worthy
+}
 const addressMemo = new Map<string, DecodedShelleyAddress>()
 
 const lookupAddress = async (address: string): Promise<DecodedShelleyAddress> => {
@@ -67,6 +78,8 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<PolicyHolders>)
   if (!isKupoEnabled()) return res.status(501).end(POLICY_SCAN_UNAVAILABLE)
 
   try {
+    if (!(await isScanWorthy(policyId))) return res.status(501).end(POLICY_SCAN_UNAVAILABLE)
+
     const { holdings, cached } = await getPolicyHoldings(policyId)
     res.setHeader('X-Holders-Source', cached ? 'kupo-cache' : 'kupo')
 

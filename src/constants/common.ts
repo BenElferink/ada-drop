@@ -11,8 +11,17 @@ export const ADA = {
  */
 export const CHAIN_API_CONCURRENCY = 2
 
-/** Body of the 501 that /api/policy/{id}/holders answers without a Kupo key: the snapshot then lists tokens one by one. */
+/**
+ * Body of the 501 that /api/policy/{id}/holders answers when a policy scan doesn't fit: no Kupo key, or
+ * a policy with fewer than POLICY_SCAN_MIN_TOKENS tokens. The snapshot then lists tokens one by one.
+ */
 export const POLICY_SCAN_UNAVAILABLE = 'POLICY_SCAN_UNAVAILABLE'
+/**
+ * Below this many tokens a policy is snapshotted token by token: per-asset Kupo scans are much lighter
+ * than a policy-wide one (MIN: 58 s per asset, while its policy scan passes the 120 s deadline), and few
+ * tokens means few calls.
+ */
+export const POLICY_SCAN_MIN_TOKENS = 20
 /** Stake keys per page of /api/policy/{id}/holders. */
 export const POLICY_HOLDERS_PAGE_SIZE = 5000
 

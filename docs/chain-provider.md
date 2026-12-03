@@ -42,6 +42,22 @@ full value, so a token held in hundreds of thousands of outputs can still fail (
 to list"). Add a **Kupo** port on **cardano-mainnet** (Free tier) in the same Demeter project and put
 its key in `KUPO_API_KEY`.
 
+## Policy snapshots via Kupo
+
+A holder snapshot of a policy with 20 or more tokens (and no trait or rank options) reads every
+holder from one Kupo `/matches/{policy}.*?unspent` scan through `/api/policy/{id}/holders`, instead
+of listing the policy and calling two routes per token. The scan is streamed and summed per stake key
+(NFT count and whole fungible amount), cached like the token-holder scans, and paged by 5,000 stake
+keys. HOSKYCashGrab (420,420 NFTs, 20k holder addresses) scans in about 75–90 s; SpaceBudz (10k) in
+about 16 s.
+
+Policies with fewer than 20 tokens stay token by token: one Kupo scan per asset is far lighter than a
+policy-wide scan (MIN: 58 s per asset, while its policy scan passes Demeter's 120 s deadline).
+
+Payout address: the stake key's address with the earliest unspent output holding the policy. Token by
+token, it was the address holding the stake key's first token in policy order. Both are addresses of
+the same stake key.
+
 ## Known differences from blockfrost.io
 
 Measured against Demeter mainnet (2026-12-03) and from [Dolos's conformance report](https://github.com/txpipe/dolos/blob/main/docs/content/apis/blockfrost-conformance.mdx):

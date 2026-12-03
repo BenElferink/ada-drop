@@ -8,7 +8,8 @@ const populateToken = vi.hoisted(() => vi.fn())
 vi.mock('@/utils/kupo', async (orig) => ({ ...(await orig<typeof import('@/utils/kupo')>()), isKupoEnabled: () => kupo.enabled }))
 vi.mock('@/functions/backend/policyHolders', async (orig) => ({ ...(await orig<typeof import('./policyHolders')>()), getPolicyHoldings }))
 vi.mock('@/functions/backend/populateToken', () => ({ default: populateToken }))
-vi.mock('@/utils/blockfrost', () => ({ default: { addresses: vi.fn() } }))
+const assetsPolicyById = vi.hoisted(() => vi.fn())
+vi.mock('@/utils/blockfrost', () => ({ default: { addresses: vi.fn(), assetsPolicyById } }))
 
 import route from '@/pages/api/policy/[policy_id]/holders'
 import { KupoError } from '@/utils/kupo'
@@ -41,6 +42,8 @@ const holdings = (tokens: { id: string; supply: bigint }[]): PolicyHoldings => (
 describe('policy holders route', () => {
   beforeEach(() => {
     kupo.enabled = true
+    assetsPolicyById.mockReset()
+    assetsPolicyById.mockResolvedValue(Array.from({ length: 20 }, (_, i) => ({ asset: `${POLICY}${i}`, quantity: '1' })))
     getPolicyHoldings.mockReset()
     populateToken.mockReset()
     vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -50,6 +53,15 @@ describe('policy holders route', () => {
     kupo.enabled = false
     const out = await call({ policy_id: POLICY })
     expect([out.status, out.body]).toEqual([501, POLICY_SCAN_UNAVAILABLE])
+  })
+
+  it('answers the same 501 for a policy with fewer than 20 tokens, which is cheaper token by token', async () => {
+    const SMALL = 'ef'.repeat(28)
+    assetsPolicyById.mockResolvedValue([{ asset: `${SMALL}01`, quantity: '3000' }])
+    const out = await call({ policy_id: SMALL })
+    expect([out.status, out.body]).toEqual([501, POLICY_SCAN_UNAVAILABLE])
+    expect(assetsPolicyById).toHaveBeenCalledWith(SMALL, { count: 20, page: 1 })
+    expect(getPolicyHoldings).not.toHaveBeenCalled()
   })
 
   it('validates the policy id and page', async () => {
