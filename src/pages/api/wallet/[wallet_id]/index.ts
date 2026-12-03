@@ -17,6 +17,11 @@ export const config = {
 }
 
 const handler = async (req: NextApiRequest, res: NextApiResponse<Wallet>) => {
+  // Error bodies echo the requested id as plain text: never let a browser render them as HTML.
+  // res.json() sets its own JSON content type for successful responses.
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8')
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+
   const { method, query } = req
 
   const walletId = query.wallet_id?.toString()
