@@ -1,6 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next'
 import blockfrost from '@/utils/blockfrost'
-import { isChainNotFoundOrInvalid } from '@/functions/backend/chainError'
+import { isChainNotFoundOrInvalid, isChainRateLimited, CHAIN_BUSY_RETRY_AFTER_SECONDS, CHAIN_BUSY_MESSAGE } from '@/functions/backend/chainError'
 import type { PoolInfo } from '@/@types'
 
 export const config = {
@@ -47,6 +47,12 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<PoolInfo>) => {
 
     if (isChainNotFoundOrInvalid(error)) {
       return res.status(400).end(`${error.message} ${poolId}`)
+    }
+
+    // Rate limited even after our paced retries: tell the browser to wait and retry, not abort
+    if (isChainRateLimited(error)) {
+      res.setHeader('Retry-After', String(CHAIN_BUSY_RETRY_AFTER_SECONDS))
+      return res.status(503).end(CHAIN_BUSY_MESSAGE)
     }
 
     return res.status(500).end()

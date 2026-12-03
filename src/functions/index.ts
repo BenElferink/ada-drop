@@ -12,7 +12,7 @@ export * from "./getQueryStringFromQueryOptions";
 export * from "./numbersFromString";
 export * from "./prettyNumber";
 export * from "./resolveMonthName";
-export * from "./retryAsync";
+export * from "./getWithRetry";
 export * from "./sleep";
 export * from "./splitTokenId";
 export * from "./truncateStringInMiddle";

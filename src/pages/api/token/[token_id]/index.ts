@@ -1,7 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from 'next'
 import type { PopulatedToken } from '@/@types'
 import populateToken from '@/functions/backend/populateToken'
-import { isChainNotFoundOrInvalid } from '@/functions/backend/chainError'
+import { isChainNotFoundOrInvalid, isChainRateLimited, CHAIN_BUSY_RETRY_AFTER_SECONDS, CHAIN_BUSY_MESSAGE } from '@/functions/backend/chainError'
 
 export const config = {
   maxDuration: 300,
@@ -40,6 +40,12 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<PopulatedToken>
 
     if (isChainNotFoundOrInvalid(error)) {
       return res.status(404).end(`Token not found: ${tokenId}`)
+    }
+
+    // Rate limited even after our paced retries: tell the browser to wait and retry, not abort
+    if (isChainRateLimited(error)) {
+      res.setHeader('Retry-After', String(CHAIN_BUSY_RETRY_AFTER_SECONDS))
+      return res.status(503).end(CHAIN_BUSY_MESSAGE)
     }
 
     return res.status(500).end()
