@@ -6,6 +6,8 @@ import { ToastList } from '@odigos/ui-kit/containers/toast-list'
 import { Button, Callout, KbdHint, Segmented, Spinner, Toaster } from '@/ui'
 import { AirdropRow, TableHead, TableSkeleton } from './airdrop-table'
 import { monthLabel, totalCount } from './format'
+import { Inspector } from './inspector'
+import { useUrlSelection } from './inspector/url-state'
 import { MonthNav, MonthSelect } from './month-nav'
 import { useHomeSelection } from './selection'
 import { TopBar } from './top-bar'
@@ -32,7 +34,7 @@ const Home = () => {
   const months = useAirdropMonths(version)
   const list = useAirdropList({ month, q, ready: search.ready }, version)
   const items = scope === 'mine' ? list.items.filter((a) => a.creatorStakeKey === stakeKey) : list.items
-  const { selectedId, select, open, clear } = useHomeSelection()
+  const { selectedId, openId, select, open, close, clear } = useHomeSelection()
 
   const searchRef = useRef<HTMLInputElement>(null)
   const newRef = useRef<HTMLButtonElement>(null)
@@ -40,11 +42,29 @@ const Home = () => {
   const sentinelRef = useRef<HTMLDivElement>(null)
 
   useSyncedTheme()
+  useUrlSelection()
 
+  // Only a real change of filters closes the inspector: on mount it may have just been opened from the URL.
+  const filterKey = JSON.stringify([month, q, scope])
+  const filterRef = useRef(filterKey)
   useEffect(() => {
+    if (filterRef.current === filterKey) return
+    filterRef.current = filterKey
     clear()
     scrollRef.current?.scrollTo({ top: 0 })
-  }, [month, q, scope, clear])
+  }, [filterKey, clear])
+
+  // Closing the inspector puts focus back on its row, unless the user has already moved elsewhere.
+  const openedRef = useRef('')
+  useEffect(() => {
+    const opened = openedRef.current
+    openedRef.current = openId
+    if (openId || !opened) return
+
+    const focused = document.activeElement
+    if (focused && focused !== document.body && !focused.closest('[data-inspector], .inspector-sheet, [data-airdrop-row]')) return
+    scrollRef.current?.querySelector<HTMLElement>(`[data-airdrop-row="${CSS.escape(opened)}"]`)?.focus()
+  }, [openId])
 
   const { hasMore, loadMore, loading, loadingMore, error } = list
 
@@ -78,7 +98,17 @@ const Home = () => {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || document.querySelector(OVERLAYS)) return
+      if (e.defaultPrevented) return
+      const overlays = Array.from(document.querySelectorAll(OVERLAYS))
+      if (overlays.some((o) => !o.matches('.inspector-sheet'))) return
+      // The inspector sheet is modal: only ↑ ↓ act on the page behind it (the dialog handles esc itself).
+      if (overlays.length) {
+        if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.metaKey && !e.ctrlKey && !e.altKey) {
+          e.preventDefault()
+          move(e.key === 'ArrowDown' ? 1 : -1)
+        }
+        return
+      }
 
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
@@ -106,7 +136,8 @@ const Home = () => {
         e.preventDefault()
         open(selectedId)
       } else if (e.key === 'Escape') {
-        clear()
+        if (openId) close()
+        else clear()
       } else if (e.key.toLowerCase() === 'n' && !e.repeat) {
         e.preventDefault()
         newRef.current?.click()
@@ -115,7 +146,7 @@ const Home = () => {
 
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [move, open, clear, selectedId])
+  }, [move, open, close, clear, selectedId, openId])
 
   const filtered = !!(searchInput.trim() || scope === 'mine')
   const monthCount = month ? (months.find((m) => m.month === month)?.count ?? 0) : totalCount(months)
@@ -171,8 +202,7 @@ const Home = () => {
       <div className='console flex min-h-0 flex-1'>
         <MonthNav months={months} value={month} onChange={setMonth} />
 
-        {/* #68 adds the inspector as a sibling of <main>, driven by useHomeSelection().openId */}
-        <main className='flex min-w-0 flex-1 flex-col'>
+        <main className='@container flex min-w-0 flex-1 flex-col'>
           <div className='flex flex-wrap items-center gap-3 border-b! border-line px-4! py-3! md:px-5!'>
             <h1 className='text-base! font-semibold!'>Airdrops</h1>
             <span className='font-mono text-xs text-muted'>{loading || (error && !items.length) ? '' : total}</span>
@@ -199,7 +229,7 @@ const Home = () => {
           <div className='flex gap-4 border-t! border-line px-5! py-2.5! text-xs text-muted max-md:hidden'>
             <KbdHint keys={['↑', '↓']}>navigate</KbdHint>
             <KbdHint keys={['↵']}>open</KbdHint>
-            <KbdHint keys={['esc']}>clear</KbdHint>
+            <KbdHint keys={['esc']}>{openId ? 'close' : 'clear'}</KbdHint>
             <span className='flex-1' />
             {!!items.length && (
               <span className='font-mono'>
@@ -208,6 +238,8 @@ const Home = () => {
             )}
           </div>
         </main>
+
+        <Inspector listItem={items.find((a) => a.id === openId)} version={version} />
       </div>
     </div>
   )
