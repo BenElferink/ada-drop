@@ -40,6 +40,15 @@ describe('export', () => {
     ])
   })
 
+  it('keeps the on-screen order (biggest first, as the API pages them)', () => {
+    const items = [
+      { stakeKey: 'stake1b', txHash: 't2', qty: '20' },
+      { stakeKey: 'stake1a', txHash: 't1', qty: '10' },
+      { stakeKey: 'stake1c', txHash: 't1', qty: '10' },
+    ]
+    expect(exportRows(items, new Map(), 0).slice(1).map((r) => r[0])).toEqual(['stake1b', 'stake1a', 'stake1c'])
+  })
+
   it('builds a safe file name', () => {
     expect(exportName('H/S K', '2026-11-20T00:00:00.000Z', 'abcdef0123456789')).toBe('ada-drop_HSK_2026-11-20_abcdef01')
     expect(exportName('₳', '2026-11-20T00:00:00.000Z', '')).toBe('ada-drop_token_2026-11-20')

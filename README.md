@@ -120,7 +120,7 @@ Response types are exported from [`src/@types/airdrops-api.ts`](./src/@types/air
 | `GET /api/airdrops` | `cursor`, `limit` (1–100, default 50), `month` (`YYYY-MM`), `q` | `{ items: [{ id, createdAt, creatorStakeKey, token: { id, name, ticker, decimals, thumb }, method, totalQty, recipientCount, txCount, legacy }], nextCursor }`, newest first. `legacy`: a summary copied from Firestore with no txs or recipients recorded (counts are 0 = unknown) |
 | `GET /api/airdrops/months` | — | `[{ month: 'YYYY-MM', count }]`, newest first |
 | `GET /api/airdrops/:id` | — | the list item plus `txs: [{ txHash, createdAt, recipientCount, totalQty }]`, oldest first |
-| `GET /api/airdrops/:id/recipients` | `tx`, `cursor`, `limit` (1–1000, default 100) | `{ items: [{ stakeKey, txHash, qty }], nextCursor }`, by `txHash` then `stakeKey` |
+| `GET /api/airdrops/:id/recipients` | `tx`, `cursor`, `limit` (1–1000, default 100) | `{ items: [{ stakeKey, txHash, qty }], nextCursor }`, biggest `qty` first, ties by `txHash` then `stakeKey` |
 
 `q` matches the token name or ticker (case-insensitive substring), the start of the token id (so a policy id
 works), or an exact creator stake key. `method` is `holders`, `delegators`, `custom`, or `null` for airdrops
