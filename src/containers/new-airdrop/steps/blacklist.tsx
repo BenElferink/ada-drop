@@ -3,7 +3,8 @@ import api from '@/utils/api'
 import { debounce } from '@/functions'
 import { Disclosure, ErrorNote, InputList, Loading } from '../components'
 import { deepClone } from '@/functions/deepClone'
-import type { BlacklistSettings, FormRef, StakeKey } from '@/@types'
+import { type BlacklistLookups, resolveBlacklist, resolveEntries } from './blacklist-resolve'
+import type { BlacklistSettings, FormRef } from '@/@types'
 
 // TODO: add support for populating tokens based on block-height
 
@@ -16,54 +17,19 @@ interface BlacklistProps {
   withTokenIds?: boolean | 'advanced'
 }
 
+const lookups: BlacklistLookups = {
+  stakeKey: async (wallet) => (await api.wallet.getData(wallet)).stakeKey,
+  tokenId: async (token) => (await api.token.getData(token)).tokenId,
+}
+
 const resolveStakeKeys = async (wallets: string[]) => {
-  const payload: StakeKey[] = []
-  let hasError = false
-
-  for await (const str of wallets) {
-    try {
-      if (!!str) {
-        const { stakeKey } = await api.wallet.getData(str)
-        if (!stakeKey) throw new Error(`no stake key for: ${str}`)
-
-        if (!payload.find((str) => str === stakeKey)) {
-          payload.push(stakeKey)
-        }
-      } else {
-        payload.push('')
-      }
-    } catch (_) {
-      hasError = true
-      payload.push(str)
-    }
-  }
-
-  return { sKeys: payload, hasError }
+  const { values, hasError } = await resolveEntries(wallets, lookups.stakeKey)
+  return { sKeys: values, hasError }
 }
 
 const resolveTokenIds = async (tokens: string[]) => {
-  const payload: StakeKey[] = []
-  let hasError = false
-
-  for await (const str of tokens) {
-    try {
-      if (!!str) {
-        const { tokenId } = await api.token.getData(str)
-        if (!tokenId) throw new Error(`no token ID for: ${str}`)
-
-        if (!payload.find((str) => str === tokenId)) {
-          payload.push(tokenId)
-        }
-      } else {
-        payload.push('')
-      }
-    } catch (_) {
-      hasError = true
-      payload.push(str)
-    }
-  }
-
-  return { tokenIds: payload, hasError }
+  const { values, hasError } = await resolveEntries(tokens, lookups.tokenId)
+  return { tokenIds: values, hasError }
 }
 
 export const Blacklist = forwardRef<FormRef<Data>, BlacklistProps>(({ defaultData, withWallets, withTokenIds }, ref) => {
@@ -83,29 +49,49 @@ export const Blacklist = forwardRef<FormRef<Data>, BlacklistProps>(({ defaultDat
 
   const [isAdvancedOpen, setIsAdvancedOpen] = useState(!!nonEmptyTokens.length)
 
+  // The blacklist validate() resolved, until an input changes: getData() hands it on even if the inputs
+  // haven't re-rendered with it yet, so a wallet confirmed right after typing goes out as its stake key (#117)
+  const resolvedRef = useRef<Data | null>(null)
+
   useImperativeHandle(ref, () => ({
-    getData: () => ({
-      ...data,
-      blacklistWallets: nonEmptyWallets,
-      blacklistTokens: nonEmptyTokens,
-    }),
+    getData: () =>
+      resolvedRef.current || {
+        ...data,
+        blacklistWallets: nonEmptyWallets,
+        blacklistTokens: nonEmptyTokens,
+      },
     validate: async () => {
+      resolvedRef.current = null
       setIsLoading(true)
       setErrors({ message: '', wallets: '', tokens: '' })
 
       let isOk = true
 
-      const { hasError: e1 } = await resolveStakeKeys(nonEmptyWallets)
-      if (e1) {
+      const { data: resolved, walletsError, tokensError } = await resolveBlacklist(
+        { ...data, blacklistWallets: nonEmptyWallets, blacklistTokens: nonEmptyTokens },
+        lookups
+      )
+
+      if (walletsError) {
         isOk = false
         setErrors((prev) => ({ ...prev, message: 'Invalid values', wallets: 'Contains invalid wallets' }))
       }
 
-      const { hasError: e2 } = await resolveTokenIds(nonEmptyTokens)
-      if (e2) {
+      if (tokensError) {
         isOk = false
         setErrors((prev) => ({ ...prev, message: 'Invalid values', tokens: 'Contains invalid asset IDs' }))
         setIsAdvancedOpen(true)
+      }
+
+      if (isOk) {
+        resolvedRef.current = resolved
+        // a debounced lookup still pending for the old inputs no longer applies. The inputs show the resolved values
+        // because <Loading> replaced them during the check, so InputList remounts seeded from `resolved`.
+        latestWalletsRef.current = resolved.blacklistWallets
+        latestTokensRef.current = resolved.blacklistTokens
+        setIsCheckingWallets(false)
+        setIsCheckingTokens(false)
+        setData(resolved)
       }
 
       setIsLoading(false)
@@ -137,6 +123,7 @@ export const Blacklist = forwardRef<FormRef<Data>, BlacklistProps>(({ defaultDat
               tooltip='Enter the wallets you want to blacklist from the airdrop. These wallets will not get any share of the airdrop.'
               value={data.blacklistWallets}
               onChange={(arr) => {
+                resolvedRef.current = null
                 latestWalletsRef.current = arr
                 setIsCheckingWallets(true)
 
@@ -182,6 +169,7 @@ export const Blacklist = forwardRef<FormRef<Data>, BlacklistProps>(({ defaultDat
               tooltip='Provide the asset IDs you want to blacklist. If a wallet meets other conditions but holds these assets, they will still get their share of the airdrop, minus these assets.'
               value={data.blacklistTokens}
               onChange={(arr) => {
+                resolvedRef.current = null
                 latestTokensRef.current = arr
                 setIsCheckingTokens(true)
 
