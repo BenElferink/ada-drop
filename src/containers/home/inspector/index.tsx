@@ -45,7 +45,7 @@ const Subtitle = ({ airdrop }: { airdrop: AirdropListItem }) => {
   return (
     <span className='flex flex-wrap gap-x-1.5 font-mono text-2xs text-muted'>
       <span>{dateLabel(airdrop.createdAt)} ·</span>
-      <span>{airdrop.method ? methodLabel(airdrop.method) : 'Method unknown'} ·</span>
+      {airdrop.method && <span>{methodLabel(airdrop.method)} ·</span>}
       <span>
         by{' '}
         <a

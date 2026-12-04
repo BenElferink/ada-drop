@@ -3,12 +3,12 @@
   "name": "₳D₳ Drop",
   "description": "Airdrop tool for the Cardano Blockchain",
   "icons": [
-    { "src": "/assets/cardano.svg", "type": "image/svg", "sizes": "16x16" },
-    { "src": "/assets/cardano.svg", "type": "image/svg", "sizes": "24x24" },
-    { "src": "/assets/cardano.svg", "type": "image/svg", "sizes": "32x32" },
-    { "src": "/assets/cardano.svg", "type": "image/svg", "sizes": "64x64" },
-    { "src": "/assets/cardano.svg", "type": "image/svg", "sizes": "192x192" },
-    { "src": "/assets/cardano.svg", "type": "image/svg", "sizes": "512x512" }
+    { "src": "/assets/cardano.svg", "type": "image/svg+xml", "sizes": "16x16" },
+    { "src": "/assets/cardano.svg", "type": "image/svg+xml", "sizes": "24x24" },
+    { "src": "/assets/cardano.svg", "type": "image/svg+xml", "sizes": "32x32" },
+    { "src": "/assets/cardano.svg", "type": "image/svg+xml", "sizes": "64x64" },
+    { "src": "/assets/cardano.svg", "type": "image/svg+xml", "sizes": "192x192" },
+    { "src": "/assets/cardano.svg", "type": "image/svg+xml", "sizes": "512x512" }
   ],
   "theme_color": "#FFFFFF",
   "background_color": "#000000",

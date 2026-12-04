@@ -6,7 +6,8 @@ import { ConnectWallet } from '@/containers/connect-wallet'
 import { NewAirdrop } from '@/containers/new-airdrop'
 import { useChainLoad } from '@/hooks/useChainLoad'
 import { useEpochInfo } from '@/hooks/useEpochInfo'
-import { Button, Input, Kbd, SearchIcon, ThemeToggle, toast } from '@/ui'
+import { CardanoLogo } from '@/icons/cardano-logo'
+import { Button, Input, Kbd, Progress, SearchIcon, ThemeToggle, toast } from '@/ui'
 
 interface Props {
   search: string
@@ -32,8 +33,9 @@ const ChainReadout = () => {
         </span>
       )}
       {!!epochInfo.epoch && (
-        <span title='Cardano epoch progress'>
-          epoch {epochInfo.epoch} <span className='text-fg'>{percent(epochInfo.percent)}%</span>
+        <span className='flex flex-col gap-1' title={`Cardano epoch progress: ${percent(epochInfo.percent)}%`}>
+          epoch {epochInfo.epoch}
+          <Progress label={`Epoch ${epochInfo.epoch} progress: ${percent(epochInfo.percent)}%`} value={epochInfo.percent / 100} className='h-1!' />
         </span>
       )}
     </span>
@@ -47,10 +49,7 @@ export const TopBar = ({ search, onSearch, searchRef, newRef, onAirdropFinished 
     <header className='flex min-h-14 shrink-0 flex-wrap items-center gap-x-3.5 gap-y-2 border-b border-line bg-bg px-4 py-2'>
       <div className='console contents'>
         <span className='flex items-center gap-2 text-sm font-semibold whitespace-nowrap'>
-          <svg width='22' height='22' viewBox='0 0 24 24' aria-hidden='true'>
-            <rect x='1' y='1' width='22' height='22' rx='6' fill='var(--c-accent)' />
-            <path d='M12 5.5c2.6 3.1 4.4 5.6 4.4 7.8a4.4 4.4 0 0 1-8.8 0c0-2.2 1.8-4.7 4.4-7.8z' fill='var(--c-on-accent)' />
-          </svg>
+          <CardanoLogo size={24} />
           ada-drop
         </span>
         <div className='min-w-0 flex-1 md:max-w-[440px] max-md:order-2'>
