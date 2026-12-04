@@ -48,6 +48,7 @@ import {
   Callout,
   IconButton,
   SegmentedProgress,
+  Spinner,
   TD,
   TH,
   THead,
@@ -679,7 +680,14 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
               <Button
                 size="lg"
                 variant="primary"
-                leading={<SendIcon />}
+                // spinner while the preflight checks run
+                leading={
+                  ranPreFlightChecks ? (
+                    <SendIcon />
+                  ) : (
+                    <Spinner className="size-3.5" label="Running preflight checks" />
+                  )
+                }
                 loading={started}
                 disabled={!ranPreFlightChecks || started || ended}
                 onClick={() => {

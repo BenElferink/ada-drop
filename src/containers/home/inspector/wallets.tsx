@@ -9,17 +9,29 @@ import { formatQuantity, shortKey, tickerLabel } from '../format'
 import { exportName, exportRows } from './lib'
 import { lookupHandles, useHandles, useRecipients } from './use-data'
 
+/** Placeholder rows, the height of a wallet row. */
+export const WalletRowsSkeleton = ({ rows }: { rows: number }) => (
+  <div>
+    {Array.from({ length: rows }, (_, i) => (
+      <div key={i} className='flex h-9 items-center justify-between gap-3 border-b! border-line px-4!'>
+        <Skeleton className='h-3 w-40' />
+        <Skeleton className='h-3 w-16' />
+      </div>
+    ))}
+  </div>
+)
+
 /** Wallets of one airdrop, or of one of its txs. Mount with a `key` per airdrop + tx. */
 export const Wallets = ({ airdrop, tx, onShowAll }: { airdrop: AirdropDetailResponse; tx: string; onShowAll: () => void }) => {
   const { items, hasMore, loading, error, loadMore } = useRecipients(airdrop.id, tx)
   const handles = useHandles(items.map((r) => r.stakeKey))
-  const [exporting, setExporting] = useState(false)
+  const [exporting, setExporting] = useState<'' | 'csv' | 'xlsx'>('')
   const { decimals } = airdrop.token
 
   const expected = tx ? airdrop.txs.find((t) => t.txHash === tx)?.recipientCount : airdrop.recipientCount
 
   const download = async (bookType: 'csv' | 'xlsx') => {
-    setExporting(true)
+    setExporting(bookType)
     try {
       // Wait for the lookups still running, so the file has every known handle.
       const known = await lookupHandles(items.map((r) => r.stakeKey))
@@ -27,7 +39,7 @@ export const Wallets = ({ airdrop, tx, onShowAll }: { airdrop: AirdropDetailResp
       utils.book_append_sheet(book, utils.aoa_to_sheet(exportRows(items, known, decimals)), 'Wallets')
       writeFile(book, `${exportName(tickerLabel(airdrop.token), airdrop.createdAt, tx)}.${bookType}`, { bookType })
     } finally {
-      setExporting(false)
+      setExporting('')
     }
   }
 
@@ -47,7 +59,7 @@ export const Wallets = ({ airdrop, tx, onShowAll }: { airdrop: AirdropDetailResp
         <span className='flex-1' />
         <span className='text-2xs text-muted'>Export shown</span>
         {(['csv', 'xlsx'] as const).map((type) => (
-          <Button key={type} size='sm' aria-label={`Export shown wallets as .${type}`} disabled={!items.length || exporting} onClick={() => download(type)}>
+          <Button key={type} size='sm' aria-label={`Export shown wallets as .${type}`} loading={exporting === type && 'overlay'} disabled={!items.length || !!exporting} onClick={() => download(type)}>
             .{type}
           </Button>
         ))}
@@ -70,11 +82,9 @@ export const Wallets = ({ airdrop, tx, onShowAll }: { airdrop: AirdropDetailResp
         ))}
       </ul>
 
-      {loading && (
-        <div role='status' aria-label='Loading wallets' className='flex flex-col gap-4 px-4! py-3!'>
-          {Array.from({ length: items.length ? 2 : 6 }, (_, i) => (
-            <Skeleton key={i} className='h-3 w-full' />
-          ))}
+      {loading && !items.length && (
+        <div role='status' aria-label='Loading wallets'>
+          <WalletRowsSkeleton rows={6} />
         </div>
       )}
       {error && (
@@ -86,9 +96,9 @@ export const Wallets = ({ airdrop, tx, onShowAll }: { airdrop: AirdropDetailResp
         </div>
       )}
       {!loading && !error && !items.length && <p className='px-4! py-6! text-center text-muted'>No wallets.</p>}
-      {!loading && !error && hasMore && (
+      {!error && hasMore && (!loading || !!items.length) && (
         <div className='flex justify-center py-3!'>
-          <Button size='sm' onClick={loadMore}>
+          <Button size='sm' loading={loading && 'overlay'} onClick={loadMore}>
             Load more
           </Button>
         </div>

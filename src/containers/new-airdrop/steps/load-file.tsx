@@ -2,7 +2,7 @@ import React, { type Dispatch, forwardRef, type SetStateAction, useImperativeHan
 import api from '@/utils/api'
 import { read, utils } from 'xlsx'
 import { StatusType } from '@/@types/status'
-import { Callout, FileDrop, Progress, TD, TH, THead, TR, Table, WarnIcon } from '@/ui'
+import { Callout, FileDrop, Progress, Spinner, TD, TH, THead, TR, Table, WarnIcon } from '@/ui'
 import { StepHeading } from '../components'
 import { formatTokenAmountToChain } from '@/functions'
 import type { AirdropSettings, FormRef, PayoutRecipient } from '@/@types'
@@ -214,6 +214,13 @@ export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData,
         disabled={isLoaded}
         onFiles={(files) => handleFile(files[0])}
       />
+
+      {started && !progress.row.max && (
+        <div role='status' className='flex items-center gap-2 text-xs text-muted'>
+          <Spinner className='text-accent' />
+          Reading file…
+        </div>
+      )}
 
       {isLoaded && !!progress.row.max && (
         <div className='flex w-full flex-col gap-2'>

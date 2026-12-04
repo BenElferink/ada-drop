@@ -1,17 +1,17 @@
-import React, { FC, useEffect, useMemo } from 'react'
+import React, { FC, useEffect, useMemo, useState } from 'react'
 import Image from 'next/image'
 import { LINKS } from '@/constants'
 import { useConnectedWallet } from '@/hooks'
 import { extractError, truncateStringInMiddle } from '@/functions'
 import { useAddress, useWallet, useWalletList } from '@meshsdk/react'
-import { Badge, Button, Callout, Dot, Drawer, buttonClass, toast } from '@/ui'
+import { Badge, Button, Callout, Dot, Drawer, Skeleton, Spinner, buttonClass, toast } from '@/ui'
 import { Account } from './account'
 import { useWalletDrawer } from './store'
 
 export { useWalletDrawer } from './store'
 
 const ConnectButton: FC<{ onClick: () => void }> = ({ onClick }) => {
-  const { connected, name } = useWallet()
+  const { connected, connecting, name } = useWallet()
 
   const address = useAddress()
   const installedWallets = useWalletList()
@@ -22,13 +22,15 @@ const ConnectButton: FC<{ onClick: () => void }> = ({ onClick }) => {
       <Button onClick={onClick} className='font-mono text-xs' aria-haspopup='dialog'>
         <Dot tone='ok' label='Connected' className='size-2' />
         {!!walletAppInfo?.icon && <Image src={walletAppInfo.icon} alt='' width={16} height={16} priority unoptimized />}
-        {truncateStringInMiddle(address, 7) || '...'}
+        {truncateStringInMiddle(address, 7) || <Skeleton className='h-3 w-[17ch]' />}
       </Button>
     )
 
   return (
-    <Button onClick={onClick} aria-haspopup='dialog'>
-      Connect wallet
+    // not disabled while connecting: the drawer stays reachable
+    <Button onClick={onClick} aria-haspopup='dialog' aria-busy={connecting || undefined} className='relative'>
+      {connecting && <Spinner className='absolute inset-0 m-auto' label='Connecting wallet' />}
+      <span className={connecting ? 'opacity-0' : undefined}>Connect wallet</span>
     </Button>
   )
 }
@@ -48,7 +50,11 @@ export const ConnectWallet = () => {
   const installedWallets = useWalletList()
   const { isOpen, open, close } = useWalletDrawer()
 
+  // which wallet was clicked, to put the spinner on its row
+  const [pendingId, setPendingId] = useState('')
+
   const handleConnect = async (walletId: string) => {
+    setPendingId(walletId)
     try {
       await connect(walletId)
     } catch (e) {
@@ -123,6 +129,7 @@ export const ConnectWallet = () => {
                         <span className='font-mono text-2xs text-muted'>version: {w.version}</span>
                       </span>
                       {connected && name === w.id && <Badge tone='ok'>Connected</Badge>}
+                      {connecting && pendingId === w.id && <Spinner className='size-4 text-accent' label='Connecting' />}
                     </button>
                   </li>
                 ))}

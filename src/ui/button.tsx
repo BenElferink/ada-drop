@@ -38,8 +38,8 @@ export function buttonClass({ variant = 'secondary', size = 'md', icon, classNam
 export type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   variant?: ButtonVariant
   size?: ButtonSize
-  /** Shows a spinner and disables the button. */
-  loading?: boolean
+  /** Shows a spinner and disables the button. 'overlay' puts it over the label, so the width stays. */
+  loading?: boolean | 'overlay'
   /** Keyboard shortcut hint rendered inside the button, e.g. `↵` or `N`. */
   kbd?: string
   leading?: ReactNode
@@ -52,13 +52,23 @@ export function Button({ variant = 'secondary', size = 'md', icon, loading, kbd,
   return (
     <button
       type={type}
-      disabled={disabled || loading}
-      aria-busy={loading || undefined}
-      className={buttonClass({ variant, size, icon, className })}
+      disabled={disabled || !!loading}
+      aria-busy={!!loading || undefined}
+      className={buttonClass({ variant, size, icon, className: cn(loading === 'overlay' && 'relative', className) })}
       {...rest}
     >
-      {loading ? <Spinner /> : leading}
-      {children}
+      {loading === 'overlay' ? (
+        <>
+          <Spinner className='absolute inset-0 m-auto' />
+          {/* transparent, not hidden: the label still names the button */}
+          <span className='opacity-0'>{children}</span>
+        </>
+      ) : (
+        <>
+          {loading ? <Spinner /> : leading}
+          {children}
+        </>
+      )}
       {kbd && <Kbd tone={variant === 'primary' || variant === 'danger' ? 'inverse' : 'default'}>{kbd}</Kbd>}
     </button>
   )

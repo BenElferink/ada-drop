@@ -7,7 +7,7 @@ import { NewAirdrop } from '@/containers/new-airdrop'
 import { useChainLoad } from '@/hooks/useChainLoad'
 import { useEpochInfo } from '@/hooks/useEpochInfo'
 import { CardanoLogo } from '@/icons/cardano-logo'
-import { Button, Input, Kbd, Progress, SearchIcon, ThemeToggle, toast } from '@/ui'
+import { Button, Input, Kbd, Progress, SearchIcon, Skeleton, ThemeToggle, toast } from '@/ui'
 
 interface Props {
   search: string
@@ -26,13 +26,23 @@ const ChainReadout = () => {
 
   return (
     <span className='flex items-center gap-3 font-mono text-xs whitespace-nowrap text-muted max-xl:hidden'>
-      {!!chainLoad.load5m && (
+      {!chainLoad.load5m ? (
+        <Skeleton className='h-3 w-[26ch]' />
+      ) : (
         <span className='flex items-center gap-1.5' title='Cardano chain load: 5 minutes · 1 hour · 24 hours'>
           <span className={`size-1.5 rounded-full ${chainLoad.load5m <= 50 ? 'bg-ok' : chainLoad.load5m <= 75 ? 'bg-warn' : 'bg-danger'}`} />
           load {percent(chainLoad.load5m)} · {percent(chainLoad.load1h)} · {percent(chainLoad.load24h)}%
         </span>
       )}
-      {!!epochInfo.epoch && (
+      {!epochInfo.epoch ? (
+        // same box as the readout: a line of text, then the bar
+        <span role='status' aria-label='Loading epoch' className='flex w-[9ch] flex-col gap-1'>
+          <span className='flex h-4 items-center'>
+            <Skeleton className='h-3 w-full' />
+          </span>
+          <Skeleton className='h-1' />
+        </span>
+      ) : (
         <span className='flex flex-col gap-1' title={`Cardano epoch progress: ${percent(epochInfo.percent)}%`}>
           epoch {epochInfo.epoch}
           <Progress label={`Epoch ${epochInfo.epoch} progress: ${percent(epochInfo.percent)}%`} value={epochInfo.percent / 100} className='h-1!' />

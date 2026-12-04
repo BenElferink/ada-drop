@@ -1,7 +1,7 @@
 import React, { forwardRef, useImperativeHandle, useMemo, useState } from 'react'
 import { useConnectedWallet } from '@/hooks'
-import { CheckIcon, Segmented, TokenMark, cn } from '@/ui'
-import { ErrorNote, LabeledInput, Loading, StepHeading } from '../components'
+import { CheckIcon, Segmented, Skeleton, TokenMark, cn } from '@/ui'
+import { ErrorNote, LabeledInput, StepHeading } from '../components'
 import { deepClone } from '@/functions/deepClone'
 import type { FormRef, PopulatedToken, TokenSelectionSettings } from '@/@types'
 import { formatTokenAmountFromChain, formatTokenAmountToChain, getTokenName, prettyNumber } from '@/functions'
@@ -54,7 +54,22 @@ export const TokenSelector = forwardRef<FormRef<Data>, TokenSelectorProps>(({ de
   }, [tokens, data])
 
   if (isFetching) {
-    return <Loading label='Loading balances...' />
+    // the heading and rows of the loaded step, so nothing moves when the balances arrive
+    return (
+      <>
+        <StepHeading title='Choose Token to Airdrop' description='You can airdrop ADA or any Fungible Tokens.' />
+        <div role='status' aria-label='Loading balances' className='flex w-full flex-col gap-2'>
+          {Array.from({ length: 5 }, (_, i) => (
+            <div key={i} className='flex h-[50px] w-full items-center gap-3 rounded-[10px] border border-line px-3.5'>
+              <Skeleton className='size-7 shrink-0 rounded-full' />
+              <Skeleton className='h-3 w-32' />
+              <span className='flex-1' />
+              <Skeleton className='h-3 w-16' />
+            </div>
+          ))}
+        </div>
+      </>
+    )
   }
 
   if (!tokens.length) {

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { MeshProvider, useRewardAddress } from '@meshsdk/react'
-import { Button, Callout, KbdHint, Segmented, Spinner, Toaster } from '@/ui'
+import { Button, Callout, KbdHint, Segmented, Skeleton, Spinner, Toaster } from '@/ui'
 import { AirdropRow, TableHead, TableSkeleton } from './airdrop-table'
 import { monthLabel, totalCount } from './format'
 import { Inspector } from './inspector'
@@ -184,7 +184,7 @@ const Home = () => {
         ) : (
           hasMore && (
             <div ref={sentinelRef} className='flex h-11 items-center justify-center text-muted'>
-              <Spinner />
+              <Spinner label='Loading more airdrops' />
             </div>
           )
         )}
@@ -202,7 +202,7 @@ const Home = () => {
         <main className='@container flex min-w-0 flex-1 flex-col'>
           <div className='flex flex-wrap items-center gap-3 border-b! border-line px-4! py-3! md:px-5!'>
             <h1 className='text-base! font-semibold!'>Airdrops</h1>
-            <span className='font-mono text-xs text-muted'>{loading || (error && !items.length) ? '' : total}</span>
+            <span className='font-mono text-xs text-muted'>{search.problem || (error && !items.length) ? '' : loading ? <Skeleton className='h-3 w-6' /> : total}</span>
             {!!stakeKey && (
               <Segmented<Scope>
                 aria-label='Whose airdrops'

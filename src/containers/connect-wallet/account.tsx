@@ -2,7 +2,7 @@ import { useEffect, useState, type FC } from 'react'
 import { useAssets } from '@meshsdk/react'
 import { formatTokenAmountFromChain } from '@/functions/formatTokenAmount'
 import { truncateStringInMiddle } from '@/functions/truncateStringInMiddle'
-import { CheckIcon, IconButton, toast } from '@/ui'
+import { CheckIcon, IconButton, Skeleton, toast } from '@/ui'
 import { resolveAdaHandle } from './handle'
 
 const ADA_DECIMALS = 6
@@ -48,7 +48,7 @@ export const Account: FC<{ stakeKey: string; lovelaces: number }> = ({ stakeKey,
         <Label>Stake key</Label>
         <dd className='flex items-center gap-2'>
           <span className='font-mono' title={stakeKey}>
-            {truncateStringInMiddle(stakeKey, 12) || '…'}
+            {truncateStringInMiddle(stakeKey, 12) || <Skeleton className='h-3 w-[27ch]' />}
           </span>
           <IconButton aria-label={copied ? 'Stake key copied' : 'Copy stake key'} size='sm' variant='ghost' disabled={!stakeKey} onClick={copy}>
             {copied ? <CheckIcon width={14} height={14} className='text-ok' /> : <CopyIcon />}
@@ -58,7 +58,13 @@ export const Account: FC<{ stakeKey: string; lovelaces: number }> = ({ stakeKey,
       <div className='flex flex-col gap-0.5'>
         <Label>Balance</Label>
         <dd className='font-mono text-base font-semibold'>
-          ₳ {formatTokenAmountFromChain(lovelaces, ADA_DECIMALS, false).toLocaleString('en-US', { maximumFractionDigits: ADA_DECIMALS })}
+          {stakeKey ? (
+            `₳ ${formatTokenAmountFromChain(lovelaces, ADA_DECIMALS, false).toLocaleString('en-US', { maximumFractionDigits: ADA_DECIMALS })}`
+          ) : (
+            <span className='flex h-5 items-center'>
+              <Skeleton className='w-28' />
+            </span>
+          )}
         </dd>
       </div>
     </dl>
