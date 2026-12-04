@@ -16,9 +16,14 @@ export interface MigrationReport {
   sharedTxs: { txHash: string; keptIn: string; droppedFrom: string; entries: number; qty: string; sameAsKept: boolean }[]
   /** Tokens whose documents disagree on decimals (the latest document wins). */
   decimalsConflicts: { tokenId: string; decimals: number[] }[]
+  /** Tokens with no valid decimals in any document: stored as 0. */
+  decimalsMissing: string[]
   /** Migrated airdrops whose recorded `tokenAmount.onChain` differs from the sum of their recipients. Informational: total_qty is the sum. */
-  recordedTotalGaps: { airdropId: string; recorded: string; migrated: string }[]
+  recordedTotalGaps: { airdropId: string; recorded: string; migrated: string; kind: RecordedGapKind }[]
 }
+
+/** float: the recorded total is not a whole number · under / over: the recipients add up to less / more than recorded. */
+export type RecordedGapKind = 'float' | 'under' | 'over'
 
 export interface MigrationPlan {
   tokens: NewToken[]
@@ -141,6 +146,7 @@ export const transform = (docs: SourceDoc[]): MigrationPlan => {
     merged: [],
     sharedTxs: [],
     decimalsConflicts: [],
+    decimalsMissing: [],
     recordedTotalGaps: [],
   }
 
@@ -169,7 +175,7 @@ export const transform = (docs: SourceDoc[]): MigrationPlan => {
 
   for (const a of parsed) {
     if (isZeroTotal(a.recordedTotal)) {
-      report.skipped.push({ id: a.id, reason: 'zero-total', detail: `tokenAmount.onChain is ${String(a.recordedTotal)} (hidden on the homepage)` })
+      report.skipped.push({ id: a.id, reason: 'zero-total', detail: `tokenAmount.onChain is ${String(a.recordedTotal)} (hidden on the homepage); ${a.recipients.length} recipients` })
       continue
     }
     if (!a.recipients.length) {
@@ -236,7 +242,11 @@ export const transform = (docs: SourceDoc[]): MigrationPlan => {
     migratedTokenIds.add(a.tokenId)
 
     const recorded = typeof a.recordedTotal === 'bigint' ? a.recordedTotal.toString() : String(a.recordedTotal)
-    if (recorded !== totalQty.toString()) report.recordedTotalGaps.push({ airdropId: a.id, recorded, migrated: totalQty.toString() })
+    if (recorded !== totalQty.toString()) {
+      const kind: RecordedGapKind =
+        typeof a.recordedTotal === 'number' && !Number.isInteger(a.recordedTotal) ? 'float' : totalQty < BigInt(a.recordedTotal) ? 'under' : 'over'
+      report.recordedTotalGaps.push({ airdropId: a.id, recorded, migrated: totalQty.toString(), kind })
+    }
   }
 
   // Token metadata: the latest document for each token wins (every document, migrated or not).
@@ -246,9 +256,10 @@ export const transform = (docs: SourceDoc[]): MigrationPlan => {
     const latest = docsOfToken[docsOfToken.length - 1]
     const decimalsSeen = [...new Set(docsOfToken.map((p) => p.decimals).filter((d): d is number => d !== null))].sort((x, y) => x - y)
     if (decimalsSeen.length > 1) report.decimalsConflicts.push({ tokenId, decimals: decimalsSeen })
-    const decimals = latest.decimals ?? [...docsOfToken].reverse().find((p) => p.decimals !== null)?.decimals ?? 0
+    const decimals = latest.decimals ?? [...docsOfToken].reverse().find((p) => p.decimals !== null)?.decimals ?? null
+    if (decimals === null) report.decimalsMissing.push(tokenId)
 
-    tokens.push({ tokenId, name: latest.name, ticker: latest.ticker, decimals, thumb: latest.thumb, updatedAt: new Date(latest.timestamp) })
+    tokens.push({ tokenId, name: latest.name, ticker: latest.ticker, decimals: decimals ?? 0, thumb: latest.thumb, updatedAt: new Date(latest.timestamp) })
   }
 
   report.migrated = { tokens: tokens.length, airdrops: airdrops.length, txs: txs.length, recipients: recipients.length }

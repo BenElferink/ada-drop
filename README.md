@@ -83,6 +83,14 @@ npm run db:migrate-firestore -- --verify-only                       # compare Po
 ```
 
 A `DATABASE_URL` that is not on localhost (Neon) also needs `--allow-remote`. Without `--from` it reads live Firestore.
+Run it only before the app writes airdrops to Postgres: each run rewrites the airdrops it copied, with their txs and
+recipients, to match Firestore exactly.
+
+Verification recomputes everything from the raw documents and re-checks every skip and dropped tx below. Two kinds of
+diff need `--accept <kind>[,<kind>]` after you have looked at them: `invalid` (a document that could not be parsed is
+left out) and `shared-diff` (a tx recorded by two documents with different recipients keeps only the earlier copy).
+If an airdrop already in Postgres later becomes skipped (its total edited to zero, say), runs fail until that airdrop
+is removed from Postgres by hand.
 What it does with irregular documents, all listed in the printed report and in `--report`:
 
 - Documents with no recipients or a zero `tokenAmount.onChain` are skipped (the airdrop list never showed zero totals,

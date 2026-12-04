@@ -9,7 +9,13 @@
 //   --dry-run         transform, load and verify inside a transaction, then roll back
 //   --verify-only     compare Postgres to the source without writing
 //   --report <file>   write the full report (skips, merges, dropped txs, total gaps) as JSON
+//   --accept <kinds>  comma-separated diff kinds to accept instead of failing: invalid (documents
+//                     that could not be parsed), shared-diff (a tx recorded by two documents with
+//                     different recipients; the earlier one's copy is kept). Review them first.
 //   --allow-remote    required when DATABASE_URL is not on localhost (e.g. Neon)
+//
+// Run it only before the app writes airdrops to Postgres: a run rewrites the airdrops it copied
+// (and their txs and recipients) to match Firestore exactly.
 //
 // Env: DATABASE_URL; NEXT_PUBLIC_FIREBASE_PROJECT_ID and NEXT_PUBLIC_FIREBASE_API_KEY unless --from.
 // .env.local and .env are loaded when present (variables already set win).
@@ -17,12 +23,14 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
 import { getDb, isLocalUrl } from '../src/db/client'
 import {
+  ACCEPTABLE,
   decodeDocuments,
   listCollection,
   runMigration,
   totalChanges,
   transform,
   verify,
+  type Acceptable,
   type FsDocument,
   type MigrationReport,
   type VerifyResult,
@@ -35,11 +43,15 @@ const { values: args } = parseArgs({
     'dry-run': { type: 'boolean', default: false },
     'verify-only': { type: 'boolean', default: false },
     report: { type: 'string' },
+    accept: { type: 'string', default: '' },
     'allow-remote': { type: 'boolean', default: false },
   },
 })
 
 for (const file of ['.env.local', '.env']) if (existsSync(file)) process.loadEnvFile(file)
+
+const accept = args.accept.split(',').filter(Boolean) as Acceptable[]
+for (const kind of accept) if (!ACCEPTABLE.includes(kind)) throw new Error(`--accept: unknown kind ${kind} (known: ${ACCEPTABLE.join(', ')})`)
 
 const readSource = async (): Promise<FsDocument[]> => {
   if (args.from) {
@@ -61,13 +73,18 @@ const printReport = (r: MigrationReport) => {
   console.log(`Merged:   ${r.merged.length} duplicate (tx, stake key) entries summed (${r.merged.filter((m) => !m.sameQty).length} with differing quantities)`)
   console.log(`Dropped:  ${r.sharedTxs.length} txs already recorded by an earlier airdrop`)
   for (const s of r.sharedTxs) console.log(`  ${s.txHash} kept in ${s.keptIn}, dropped from ${s.droppedFrom} (${s.sameAsKept ? 'identical recipients' : 'DIFFERENT recipients'})`)
+  if (r.decimalsMissing.length) console.log(`Decimals: no valid decimals for ${r.decimalsMissing.join(', ')}: stored as 0`)
   if (r.decimalsConflicts.length) console.log(`Decimals: ${r.decimalsConflicts.map((c) => `${c.tokenId} ${c.decimals.join('/')}`).join('; ')}`)
-  console.log(`Info:     ${r.recordedTotalGaps.length} migrated airdrops record a tokenAmount.onChain that differs from their recipients' sum (total_qty uses the sum)`)
+  const gaps = Object.entries(Object.groupBy(r.recordedTotalGaps, (g) => g.kind)).map(([k, v]) => `${k} ${v!.length}`)
+  console.log(`Info:     ${r.recordedTotalGaps.length} migrated airdrops record a tokenAmount.onChain that differs from their recipients' sum (${gaps.join(', ') || 'none'}); total_qty uses the sum`)
 }
 
 const printVerification = (v: VerifyResult) => {
-  console.log(`Verify:   ${v.ok ? 'OK' : `${v.diffs.length} DIFFS`} (checked ${v.checked.airdrops} airdrops, ${v.checked.txs} txs, ${v.checked.recipients} recipients)`)
+  const c = v.checked
+  console.log(`Verify:   ${v.ok ? 'OK' : `${v.diffs.length} DIFFS`} (checked ${c.airdrops} airdrops, ${c.txs} txs, ${c.recipients} recipients, ${c.tokens} tokens)`)
   for (const d of v.diffs.slice(0, 50)) console.log(`  ${d}`)
+  for (const a of v.accepted) console.log(`  accepted: ${a}`)
+  for (const w of v.warnings) console.log(`  warning: ${w}`)
   if (v.diffs.length > 50) console.log(`  … ${v.diffs.length - 50} more (see --report)`)
 }
 
@@ -100,13 +117,13 @@ const main = async () => {
   const db = getDb()!
 
   if (args['verify-only']) {
-    const verification = await verify(db, docs, plan.report)
+    const verification = await verify(db, docs, plan.report, { accept })
     printVerification(verification)
     writeReport({ verification })
     return verification.ok ? 0 : 1
   }
 
-  const run = await runMigration(db, docs, { dryRun: args['dry-run'] })
+  const run = await runMigration(db, docs, { dryRun: args['dry-run'], accept })
   const c = run.counts
   const line = (name: string, t: { inserted: number; updated: number; deleted: number }) =>
     console.log(`  ${name.padEnd(10)} +${t.inserted} inserted, ~${t.updated} updated, -${t.deleted} deleted`)

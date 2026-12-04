@@ -1,70 +1,93 @@
-// Verifies Postgres against the Firestore source, recomputing expectations from the raw documents
-// rather than from the transform's rows. Only differences the report explains (skipped documents,
-// txs kept in an earlier airdrop) are allowed; anything else is a diff.
+// Verifies Postgres against the Firestore source. Expectations are recomputed from the raw
+// documents, not taken from the transform's rows: every skip and every dropped tx the report
+// claims is re-checked against the source and Postgres. Anything not explained is a diff.
 import { inArray } from 'drizzle-orm'
-import { airdropRecipients, airdrops, airdropTxs } from '../schema'
+import { airdropRecipients, airdrops, airdropTxs, tokens } from '../schema'
 import type { Db } from '../types'
 import type { Decoded, SourceDoc } from './firestore-rest'
-import { toWhole, type MigrationReport } from './transform'
+import type { MigrationReport } from './transform'
+
+/** Diff kinds a run may accept explicitly (they are then listed, not failed). */
+export const ACCEPTABLE = ['invalid', 'shared-diff'] as const
+export type Acceptable = (typeof ACCEPTABLE)[number]
 
 export interface VerifyResult {
   ok: boolean
-  checked: { airdrops: number; txs: number; recipients: number }
+  checked: { airdrops: number; txs: number; recipients: number; tokens: number }
   diffs: string[]
+  /** Diffs of a kind passed in `accept`: reported, not failed. */
+  accepted: string[]
+  /** Not wrong, but worth a look (e.g. Postgres airdrops the source no longer has). */
+  warnings: string[]
 }
 
-interface Expected {
-  createdAt: number
-  creatorStakeKey: string
-  tokenId: string
-  totalQty: bigint
-  txs: Map<string, Map<string, bigint>> // tx → stake key → qty (entries summed)
+type Obj = { [key: string]: Decoded }
+type QtyMap = Map<string, bigint> // stake key → qty (entries summed)
+
+const isObj = (v: Decoded | undefined): v is Obj => typeof v === 'object' && v !== null && !Array.isArray(v)
+const str = (v: Decoded | undefined) => (typeof v === 'string' ? v : '')
+const at = (v: Decoded | undefined, k: string) => (isObj(v) ? v[k] : undefined)
+
+// Deliberately not shared with transform.ts, so a parsing bug can't hit both sides.
+const rawWhole = (v: Decoded | undefined): bigint => {
+  if (typeof v === 'bigint' && v >= 0n) return v
+  if (typeof v === 'number' && Number.isSafeInteger(v) && v >= 0) return BigInt(v)
+  throw new Error(`unparseable quantity ${String(v)}`)
 }
 
-const asArray = (v: Decoded | undefined): Decoded[] => (Array.isArray(v) ? v : [])
-const field = (v: Decoded, k: string): Decoded | undefined => (typeof v === 'object' && v !== null && !Array.isArray(v) ? v[k] : undefined)
+const zeroTotal = (doc: SourceDoc) => {
+  const v = at(doc.data.tokenAmount, 'onChain')
+  return typeof v === 'bigint' ? v === 0n : !(typeof v === 'number' && v)
+}
 
-const expectedFromSource = (docs: SourceDoc[], report: MigrationReport) => {
-  const skipped = new Set(report.skipped.map((s) => s.id))
-  const dropped = new Set(report.sharedTxs.map((s) => `${s.droppedFrom}|${s.txHash}`))
-  const expected = new Map<string, Expected>()
+const rawRecipients = (doc: SourceDoc): Decoded[] => (Array.isArray(doc.data.recipients) ? doc.data.recipients : [])
 
-  for (const doc of docs) {
-    if (skipped.has(doc.id)) continue
-    const e: Expected = {
-      createdAt: Number(doc.data.timestamp),
-      creatorStakeKey: String(doc.data.stakeKey),
-      tokenId: String(doc.data.tokenId),
-      totalQty: 0n,
-      txs: new Map(),
-    }
-    for (const r of asArray(doc.data.recipients)) {
-      const txHash = String(field(r, 'txHash'))
-      if (dropped.has(`${doc.id}|${txHash}`)) continue
-      const stakeKey = String(field(r, 'stakeKey'))
-      const qty = toWhole(field(r, 'quantity'))
-      if (qty === null) throw new Error(`${doc.id}: unparseable quantity in a migrated document`)
-      if (!e.txs.has(txHash)) e.txs.set(txHash, new Map())
-      const byStake = e.txs.get(txHash)!
-      byStake.set(stakeKey, (byStake.get(stakeKey) ?? 0n) + qty)
-      e.totalQty += qty
-    }
-    expected.set(doc.id, e)
+/** tx → stake key → summed qty, straight from the raw document. */
+const rawTxs = (doc: SourceDoc) => {
+  const txs = new Map<string, QtyMap>()
+  for (const r of rawRecipients(doc)) {
+    const txHash = str(at(r, 'txHash'))
+    const stakeKey = str(at(r, 'stakeKey'))
+    if (!txs.has(txHash)) txs.set(txHash, new Map())
+    const m = txs.get(txHash)!
+    m.set(stakeKey, (m.get(stakeKey) ?? 0n) + rawWhole(at(r, 'quantity')))
   }
-  return { expected, skipped }
+  return txs
 }
 
-export const verify = async (db: Db, docs: SourceDoc[], report: MigrationReport): Promise<VerifyResult> => {
-  const { expected, skipped } = expectedFromSource(docs, report)
+const sameMap = (a: QtyMap, b: QtyMap) => a.size === b.size && [...a].every(([k, q]) => b.get(k) === q)
+const sumMap = (m: QtyMap) => [...m.values()].reduce((s, q) => s + q, 0n)
+
+const byTimeThenId = (a: SourceDoc, b: SourceDoc) =>
+  Number(a.data.timestamp) - Number(b.data.timestamp) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+
+export const verify = async (
+  db: Db,
+  docs: SourceDoc[],
+  report: MigrationReport,
+  opts: { accept?: readonly Acceptable[] } = {},
+): Promise<VerifyResult> => {
+  const accept = new Set(opts.accept ?? [])
   const diffs: string[] = []
-  const checked = { airdrops: 0, txs: 0, recipients: 0 }
+  const accepted: string[] = []
+  const warnings: string[] = []
+  const flag = (kind: Acceptable, msg: string) => (accept.has(kind) ? accepted : diffs).push(msg)
+  const checked = { airdrops: 0, txs: 0, recipients: 0, tokens: 0 }
 
-  const sourceIds = docs.map((d) => d.id)
-  const ids = [...expected.keys()]
+  const skips = new Map(report.skipped.map((s) => [s.id, s]))
+  const dropped = new Map<string, Set<string>>() // doc → tx hashes the report says were kept elsewhere
+  for (const s of report.sharedTxs) {
+    if (!dropped.has(s.droppedFrom)) dropped.set(s.droppedFrom, new Set())
+    dropped.get(s.droppedFrom)!.add(s.txHash)
+  }
+  const sourceById = new Map(docs.map((d) => [d.id, d]))
 
+  // ---- Postgres rows for every source id ----
+  const sourceIds = [...sourceById.keys()]
   const pgAirdrops = new Map<string, typeof airdrops.$inferSelect>()
   const pgTxs = new Map<string, (typeof airdropTxs.$inferSelect)[]>()
-  const pgRecipients = new Map<string, (typeof airdropRecipients.$inferSelect)[]>()
+  const pgRecipients = new Map<string, Map<string, QtyMap>>() // airdrop → tx → stake → qty
+  const pgRecipientRows = new Map<string, number>() // airdrop → row count
   for (let i = 0; i < sourceIds.length; i += 500) {
     const batch = sourceIds.slice(i, i + 500)
     for (const a of await db.select().from(airdrops).where(inArray(airdrops.id, batch))) pgAirdrops.set(a.id, a)
@@ -73,65 +96,141 @@ export const verify = async (db: Db, docs: SourceDoc[], report: MigrationReport)
       pgTxs.get(t.airdropId)!.push(t)
     }
     for (const r of await db.select().from(airdropRecipients).where(inArray(airdropRecipients.airdropId, batch))) {
-      if (!pgRecipients.has(r.airdropId)) pgRecipients.set(r.airdropId, [])
-      pgRecipients.get(r.airdropId)!.push(r)
+      if (!pgRecipients.has(r.airdropId)) pgRecipients.set(r.airdropId, new Map())
+      const byTx = pgRecipients.get(r.airdropId)!
+      if (!byTx.has(r.txHash)) byTx.set(r.txHash, new Map())
+      byTx.get(r.txHash)!.set(r.stakeKey, BigInt(r.qty))
+      pgRecipientRows.set(r.airdropId, (pgRecipientRows.get(r.airdropId) ?? 0) + 1)
     }
   }
 
-  for (const id of skipped) if (pgAirdrops.has(id)) diffs.push(`${id}: skipped in the source but present in Postgres`)
+  const notInSource = (await db.select({ id: airdrops.id }).from(airdrops)).map((a) => a.id).filter((id) => !sourceById.has(id))
+  if (notInSource.length)
+    warnings.push(`${notInSource.length} Postgres airdrops are not in the source (deleted in Firestore, or written by the app): ${notInSource.slice(0, 10).join(', ')}${notInSource.length > 10 ? ', …' : ''}`)
 
-  for (const id of ids) {
-    const e = expected.get(id)!
+  // ---- Every tx the report says was dropped must exist, identical, under the airdrop that kept it ----
+  for (const s of report.sharedTxs) {
+    const source = sourceById.get(s.droppedFrom)
+    const droppedCopy = source ? rawTxs(source).get(s.txHash) : undefined
+    const keptCopy = pgRecipients.get(s.keptIn)?.get(s.txHash)
+    if (!droppedCopy) diffs.push(`${s.droppedFrom}: report drops tx ${s.txHash}, which the source document does not have`)
+    else if (!keptCopy) diffs.push(`${s.droppedFrom}: tx ${s.txHash} dropped as kept in ${s.keptIn}, but Postgres has no such tx there`)
+    else if (!sameMap(droppedCopy, keptCopy))
+      flag(
+        'shared-diff',
+        `${s.droppedFrom}: tx ${s.txHash} dropped, but its recipients (${droppedCopy.size}, total ${sumMap(droppedCopy)}) differ from the copy kept in ${s.keptIn} (${keptCopy.size}, total ${sumMap(keptCopy)})`,
+      )
+  }
+
+  // ---- Each source document ----
+  const migratedTokenIds = new Set<string>()
+  for (const doc of docs) {
+    const id = doc.id
+    const skip = skips.get(id)
     const a = pgAirdrops.get(id)
+
+    if (skip) {
+      if (a) diffs.push(`${id}: skipped (${skip.reason}) but present in Postgres`)
+      if (skip.reason === 'invalid') flag('invalid', `${id}: not migrated, invalid document: ${skip.detail}`)
+      if (skip.reason === 'zero-total' && !zeroTotal(doc)) diffs.push(`${id}: skipped as zero-total, but tokenAmount.onChain is ${String(at(doc.data.tokenAmount, 'onChain'))}`)
+      if (skip.reason === 'no-recipients' && (zeroTotal(doc) || rawRecipients(doc).length))
+        diffs.push(`${id}: skipped as no-recipients, but it has ${rawRecipients(doc).length} recipients and a total of ${String(at(doc.data.tokenAmount, 'onChain'))}`)
+      if (skip.reason === 'duplicate') {
+        const txs = [...rawTxs(doc).keys()]
+        const keptElsewhere = dropped.get(id) ?? new Set()
+        if (!txs.length || txs.some((t) => !keptElsewhere.has(t))) diffs.push(`${id}: skipped as duplicate, but not every tx is recorded by an earlier airdrop`)
+      }
+      continue
+    }
+
+    if (zeroTotal(doc)) diffs.push(`${id}: migrated, but tokenAmount.onChain is zero`)
+    const txsExpected = rawTxs(doc)
+    for (const t of dropped.get(id) ?? []) txsExpected.delete(t)
+    if (!txsExpected.size) diffs.push(`${id}: migrated without any tx of its own`)
+    migratedTokenIds.add(str(doc.data.tokenId))
+
     if (!a) {
       diffs.push(`${id}: missing in Postgres`)
       continue
     }
     checked.airdrops++
     const txs = pgTxs.get(id) ?? []
-    const recipients = pgRecipients.get(id) ?? []
-    const expectedRecipientCount = [...e.txs.values()].reduce((n, m) => n + m.size, 0)
+    const recipients = pgRecipients.get(id) ?? new Map<string, QtyMap>()
+    const expectedTotal = [...txsExpected.values()].reduce((s, m) => s + sumMap(m), 0n)
+    const expectedCount = [...txsExpected.values()].reduce((n, m) => n + m.size, 0)
+    const rowCount = pgRecipientRows.get(id) ?? 0
+    const rowTotal = [...recipients.values()].reduce((s, m) => s + sumMap(m), 0n)
 
     // Airdrop row vs source
-    if (a.createdAt.getTime() !== e.createdAt) diffs.push(`${id}: created_at ${a.createdAt.toISOString()} ≠ source ${new Date(e.createdAt).toISOString()}`)
-    if (a.creatorStakeKey !== e.creatorStakeKey) diffs.push(`${id}: creator_stake_key ${a.creatorStakeKey} ≠ source ${e.creatorStakeKey}`)
-    if (a.tokenId !== e.tokenId) diffs.push(`${id}: token_id ${a.tokenId} ≠ source ${e.tokenId}`)
-    if (BigInt(a.totalQty) !== e.totalQty) diffs.push(`${id}: total_qty ${a.totalQty} ≠ source ${e.totalQty}`)
-    if (a.recipientCount !== expectedRecipientCount) diffs.push(`${id}: recipient_count ${a.recipientCount} ≠ source ${expectedRecipientCount}`)
-    if (a.txCount !== e.txs.size) diffs.push(`${id}: tx_count ${a.txCount} ≠ source ${e.txs.size}`)
+    if (a.createdAt.getTime() !== Number(doc.data.timestamp)) diffs.push(`${id}: created_at ${a.createdAt.toISOString()} ≠ source ${String(doc.data.timestamp)}`)
+    if (a.creatorStakeKey !== str(doc.data.stakeKey)) diffs.push(`${id}: creator_stake_key ${a.creatorStakeKey} ≠ source ${str(doc.data.stakeKey)}`)
+    if (a.tokenId !== str(doc.data.tokenId)) diffs.push(`${id}: token_id ${a.tokenId} ≠ source ${str(doc.data.tokenId)}`)
+    if (BigInt(a.totalQty) !== expectedTotal) diffs.push(`${id}: total_qty ${a.totalQty} ≠ source ${expectedTotal}`)
+    if (a.recipientCount !== expectedCount) diffs.push(`${id}: recipient_count ${a.recipientCount} ≠ source ${expectedCount}`)
+    if (a.txCount !== txsExpected.size) diffs.push(`${id}: tx_count ${a.txCount} ≠ source ${txsExpected.size}`)
     if (a.status !== 'completed') diffs.push(`${id}: status ${a.status} ≠ completed`)
 
-    // Airdrop row vs its own children (denormalized counts and totals)
-    const childTotal = recipients.reduce((s, r) => s + BigInt(r.qty), 0n)
-    if (BigInt(a.totalQty) !== childTotal) diffs.push(`${id}: total_qty ${a.totalQty} ≠ sum of its recipient rows ${childTotal}`)
-    if (a.recipientCount !== recipients.length) diffs.push(`${id}: recipient_count ${a.recipientCount} ≠ its ${recipients.length} recipient rows`)
+    // Airdrop row vs its own children
+    if (BigInt(a.totalQty) !== rowTotal) diffs.push(`${id}: total_qty ${a.totalQty} ≠ sum of its recipient rows ${rowTotal}`)
+    if (a.recipientCount !== rowCount) diffs.push(`${id}: recipient_count ${a.recipientCount} ≠ its ${rowCount} recipient rows`)
     if (a.txCount !== txs.length) diffs.push(`${id}: tx_count ${a.txCount} ≠ its ${txs.length} tx rows`)
 
     // Txs
     for (const t of txs) {
       checked.txs++
-      const expectedTx = e.txs.get(t.txHash)
-      const rows = recipients.filter((r) => r.txHash === t.txHash)
-      const rowsTotal = rows.reduce((s, r) => s + BigInt(r.qty), 0n)
-      if (!expectedTx) diffs.push(`${id}: tx ${t.txHash} not in the source`)
-      if (t.recipientCount !== rows.length) diffs.push(`${id}: tx ${t.txHash} recipient_count ${t.recipientCount} ≠ its ${rows.length} rows`)
-      if (BigInt(t.totalQty) !== rowsTotal) diffs.push(`${id}: tx ${t.txHash} total_qty ${t.totalQty} ≠ its rows ${rowsTotal}`)
+      const rows = recipients.get(t.txHash) ?? new Map()
+      if (!txsExpected.has(t.txHash)) diffs.push(`${id}: tx ${t.txHash} not in the source`)
+      if (t.createdAt.getTime() !== Number(doc.data.timestamp)) diffs.push(`${id}: tx ${t.txHash} created_at ${t.createdAt.toISOString()} ≠ source ${String(doc.data.timestamp)}`)
+      if (t.recipientCount !== rows.size) diffs.push(`${id}: tx ${t.txHash} recipient_count ${t.recipientCount} ≠ its ${rows.size} rows`)
+      if (BigInt(t.totalQty) !== sumMap(rows)) diffs.push(`${id}: tx ${t.txHash} total_qty ${t.totalQty} ≠ its rows ${sumMap(rows)}`)
     }
-    for (const txHash of e.txs.keys()) if (!txs.some((t) => t.txHash === txHash)) diffs.push(`${id}: tx ${txHash} missing in Postgres`)
+    for (const txHash of txsExpected.keys()) if (!txs.some((t) => t.txHash === txHash)) diffs.push(`${id}: tx ${txHash} missing in Postgres`)
 
     // Recipients, one by one
-    const seen = new Set<string>()
-    for (const r of recipients) {
-      checked.recipients++
-      const key = `${r.txHash}|${r.stakeKey}`
-      seen.add(key)
-      const qty = e.txs.get(r.txHash)?.get(r.stakeKey)
-      if (qty === undefined) diffs.push(`${id}: recipient ${key} not in the source`)
-      else if (qty !== BigInt(r.qty)) diffs.push(`${id}: recipient ${key} qty ${r.qty} ≠ source ${qty}`)
-    }
-    for (const [txHash, byStake] of e.txs)
-      for (const stakeKey of byStake.keys()) if (!seen.has(`${txHash}|${stakeKey}`)) diffs.push(`${id}: recipient ${txHash}|${stakeKey} missing in Postgres`)
+    for (const [txHash, rows] of recipients)
+      for (const [stakeKey, qty] of rows) {
+        checked.recipients++
+        const want = txsExpected.get(txHash)?.get(stakeKey)
+        if (want === undefined) diffs.push(`${id}: recipient ${txHash}|${stakeKey} not in the source`)
+        else if (want !== qty) diffs.push(`${id}: recipient ${txHash}|${stakeKey} qty ${qty} ≠ source ${want}`)
+      }
+    for (const [txHash, want] of txsExpected)
+      for (const stakeKey of want.keys()) if (!recipients.get(txHash)?.has(stakeKey)) diffs.push(`${id}: recipient ${txHash}|${stakeKey} missing in Postgres`)
   }
 
-  return { ok: diffs.length === 0, checked, diffs }
+  // ---- Tokens: each migrated token matches its latest valid source document ----
+  const ids = [...migratedTokenIds]
+  const pgTokens = new Map(
+    (ids.length ? await db.select().from(tokens).where(inArray(tokens.tokenId, ids)) : []).map((t) => [t.tokenId, t]),
+  )
+  const validDecimals = (d: SourceDoc) => {
+    const v = at(d.data.tokenAmount, 'decimals')
+    const n = typeof v === 'bigint' ? Number(v) : v
+    return typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= 255 ? n : null
+  }
+  for (const tokenId of ids) {
+    const ofToken = docs.filter((d) => str(d.data.tokenId) === tokenId && skips.get(d.id)?.reason !== 'invalid').sort(byTimeThenId)
+    const latest = ofToken[ofToken.length - 1]
+    const name = at(latest.data, 'tokenName')
+    const want = {
+      name: str(at(name, 'display')) || str(at(name, 'onChain')) || str(at(name, 'ticker')) || tokenId,
+      ticker: str(at(name, 'ticker')),
+      decimals: validDecimals(latest) ?? [...ofToken].reverse().map(validDecimals).find((d) => d !== null) ?? 0,
+      thumb: str(latest.data.thumb),
+    }
+    const t = pgTokens.get(tokenId)
+    if (!t) {
+      diffs.push(`token ${tokenId}: missing in Postgres`)
+      continue
+    }
+    checked.tokens++
+    if (t.updatedAt.getTime() > Number(latest.data.timestamp)) {
+      warnings.push(`token ${tokenId}: Postgres holds newer metadata (${t.updatedAt.toISOString()}) than the source; left as is`)
+      continue
+    }
+    for (const k of ['name', 'ticker', 'decimals', 'thumb'] as const)
+      if (t[k] !== want[k]) diffs.push(`token ${tokenId}: ${k} ${JSON.stringify(t[k]).slice(0, 80)} ≠ source ${JSON.stringify(want[k]).slice(0, 80)}`)
+  }
+
+  return { ok: diffs.length === 0, checked, diffs, accepted, warnings }
 }

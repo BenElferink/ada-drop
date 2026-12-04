@@ -81,7 +81,8 @@ export const load = async (db: Db, plan: MigrationPlan): Promise<LoadCounts> => 
     }
   }
 
-  // 2. A tx hash already stored under a different airdrop (one not from this source) is never moved: stop.
+  // 2. A tx hash stored under an airdrop other than the one the plan puts it in is never moved: stop.
+  //    (Its owner is outside this plan: written by the app, or an airdrop this run now skips.)
   const owner = new Map(plan.txs.map((t) => [t.txHash, t.airdropId]))
   for (const hashes of chunks([...owner.keys()], 1000)) {
     const existing = await db
