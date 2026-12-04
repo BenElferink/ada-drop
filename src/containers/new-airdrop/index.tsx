@@ -1,6 +1,5 @@
 import React, { Fragment, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import Image from 'next/image'
 import { useWallet } from '@meshsdk/react'
 import { useKeyDown } from '@/hooks/useKeyDown'
 import { INIT_AIRDROP_SETTINGS } from '@/constants'
@@ -16,9 +15,11 @@ import { Button as UiButton, Dialog, IconButton, CloseIcon, Stepper, cn, useThem
 import { createModalHandlers } from '@/ui/use-modal'
 import { FooterSlotProvider, SummaryLayout } from './summary-panel'
 import { UNPICKED_STEPS, flowOf } from './flows'
+import { BeforeYouStart } from './before-you-start'
+import { isUnfrackPromptSkipped } from './helpers/unfrack-reminder'
 
 interface NewAirdropProps {
-  /** The button that opens the flow; `start` opens the Unfrack prompt. The caller checks the wallet. */
+  /** The button that opens the flow; `start` opens the Unfrack prompt, or the flow when that is remembered as ignored. The caller checks the wallet. */
   renderTrigger: (start: () => void) => ReactNode
   /** Called after "Finish". */
   onFinished?: () => void
@@ -38,6 +39,8 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
 
   const [isUnfrackOpen, setIsUnfrackOpen] = useState(false)
   const toggleIsUnfrackOpen = () => setIsUnfrackOpen((prev) => !prev)
+  // "Remember for 30 days" opens the flow directly
+  const start = () => (isUnfrackPromptSkipped() ? setIsOpen(true) : toggleIsUnfrackOpen())
 
   const [step, setStep] = useState(1)
   const incrementStep = () => setStep((prev) => prev + 1)
@@ -134,7 +137,7 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
 
   return (
     <Fragment>
-      {renderTrigger(toggleIsUnfrackOpen)}
+      {renderTrigger(start)}
 
       {/* Not a native <dialog>: the payout step's own popups render into <body> and must stay above this. */}
       {isOpen &&
@@ -256,37 +259,14 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
           <p className='text-muted'>Are you sure you want to cancel this airdrop?</p>
         </Dialog>
 
-        <Dialog
+        <BeforeYouStart
           open={isUnfrackOpen}
           onClose={toggleIsUnfrackOpen}
-          size='sm'
-          title='Before you start'
-          footer={
-            <>
-              <span className='flex-1' />
-              <UiButton size='lg' onClick={() => window.open('https://unfrack.it', '_blank', 'noopener noreferrer')}>
-                Unfrack.it
-              </UiButton>
-              <UiButton
-                size='lg'
-                variant='primary'
-                onClick={() => {
-                  toggleIsUnfrackOpen()
-                  toggleIsOpen()
-                }}
-              >
-                Ignore
-              </UiButton>
-            </>
-          }
-        >
-          <div className='flex flex-col items-center gap-4 text-center'>
-            <div className='w-full rounded-[10px] bg-white p-4'>
-              <Image src='/assets/unfrack.svg' alt='Unfrack.it' width={556.31} height={143.15} className='h-auto w-full' />
-            </div>
-            <p>We recommend unfracking your wallet before running an airdrop.</p>
-          </div>
-        </Dialog>
+          onIgnore={() => {
+            toggleIsUnfrackOpen()
+            toggleIsOpen()
+          }}
+        />
       </div>
     </Fragment>
   )
