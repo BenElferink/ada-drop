@@ -5,6 +5,8 @@ import { StatusType } from '@/@types/status'
 
 interface UseChainLoad {
   chainLoad: ChainLoad
+  /** true until the first fetch settles, whether it worked or not */
+  loading: boolean
   refetch: () => Promise<void>
   resolveChainLoadStatus: (percent: number) => StatusType
 }
@@ -32,7 +34,15 @@ const resolveChainLoadStatus: UseChainLoad['resolveChainLoadStatus'] = (percent)
 
 export const useChainLoad = (): UseChainLoad => {
   const [chainLoad, setChainLoad] = useState<ChainLoad>(EMPTY)
-  const refetch = useCallback(() => fetchChainLoad().then(setChainLoad), [])
+  const [loading, setLoading] = useState(true)
+  const refetch = useCallback(
+    () =>
+      fetchChainLoad().then((load) => {
+        setChainLoad(load)
+        setLoading(false)
+      }),
+    []
+  )
 
   useEffect(() => {
     if (!chainLoad.load5m) refetch()
@@ -45,6 +55,7 @@ export const useChainLoad = (): UseChainLoad => {
 
   return {
     chainLoad,
+    loading,
     refetch,
     resolveChainLoadStatus,
   }

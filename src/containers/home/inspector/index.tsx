@@ -9,7 +9,7 @@ import { dateLabel, formatQuantity, methodLabel, shortKey, tickerLabel } from '.
 import { useHomeSelection } from '../selection'
 import { averageAmount } from './lib'
 import { useAirdropDetail, useHandles } from './use-data'
-import { Wallets } from './wallets'
+import { WalletRowsSkeleton, Wallets } from './wallets'
 
 /** From this width the inspector sits beside the table; below it, it is a modal sheet (full screen on phones). */
 const WIDE = '(min-width: 1024px)'
@@ -27,8 +27,10 @@ const useWide = () =>
     () => true
   )
 
-const Title = ({ airdrop }: { airdrop?: AirdropListItem }) =>
-  airdrop ? (
+const Title = ({ airdrop, loading }: { airdrop?: AirdropListItem; loading: boolean }) =>
+  !airdrop && loading ? (
+    <Skeleton className='w-40' />
+  ) : airdrop ? (
     <span className='flex min-w-0 items-center gap-2'>
       <Mark token={airdrop.token} />
       <span className='truncate font-mono'>{formatQuantity(airdrop.totalQty, airdrop.token.decimals)}</span>
@@ -98,6 +100,36 @@ const Transactions = ({ airdrop, tx, onSelect }: { airdrop: AirdropDetailRespons
   </section>
 )
 
+/** The shape of a loaded airdrop: summary, transactions, wallets. */
+const DetailSkeleton = () => (
+  <div role='status' aria-label='Loading airdrop'>
+    <div className='grid grid-cols-3 gap-3 border-b! border-line px-4! py-3!'>
+      {['Wallets', 'Txs', 'Avg / wallet'].map((label) => (
+        <Stat
+          key={label}
+          label={label}
+          value={
+            <span className='flex h-6 items-center'>
+              <Skeleton className='w-14' />
+            </span>
+          }
+        />
+      ))}
+    </div>
+    <div className='border-b! border-line'>
+      <p className='px-4! py-2! text-2xs tracking-wider text-muted uppercase'>Transactions</p>
+      {Array.from({ length: 2 }, (_, i) => (
+        <div key={i} className='flex h-9 items-center justify-between gap-3 border-t! border-line px-4!'>
+          <Skeleton className='h-3 w-32' />
+          <Skeleton className='h-3 w-24' />
+        </div>
+      ))}
+    </div>
+    <p className='flex h-[45px] items-center border-b! border-line px-4! text-2xs tracking-wider text-muted uppercase'>Wallets</p>
+    <WalletRowsSkeleton rows={6} />
+  </div>
+)
+
 const Body = ({ detail, error, retry, version }: { detail?: AirdropDetailResponse; error: string; retry: () => void; version: number }) => {
   const { tx, setTx } = useHomeSelection()
   const known = !!detail?.txs.some((t) => t.txHash === tx)
@@ -117,14 +149,7 @@ const Body = ({ detail, error, retry, version }: { detail?: AirdropDetailRespons
       </div>
     )
 
-  if (!detail)
-    return (
-      <div role='status' aria-label='Loading airdrop' className='flex flex-col gap-4 px-4! py-4!'>
-        {Array.from({ length: 8 }, (_, i) => (
-          <Skeleton key={i} className='h-3 w-full' />
-        ))}
-      </div>
-    )
+  if (!detail) return <DetailSkeleton />
 
   if (detail.legacy)
     return (
@@ -158,14 +183,15 @@ export const Inspector = ({ listItem, version }: { listItem?: AirdropListItem; v
   const { detail, error, retry } = useAirdropDetail(openId, version)
   const airdrop = detail ?? listItem
 
-  const body = openId && <Body key={openId} detail={detail} error={error} retry={retry} version={version} />
+  const loading = !detail && !error
+  const body = openId &&<Body key={openId} detail={detail} error={error} retry={retry} version={version} />
 
   if (!wide)
     return (
       <Drawer
         open={!!openId}
         onClose={close}
-        title={<Title airdrop={airdrop} />}
+        title={<Title airdrop={airdrop} loading={loading} />}
         description={airdrop && <Subtitle airdrop={airdrop} />}
         width={440}
         className='inspector-sheet max-md:w-screen! max-md:max-w-none! max-md:border-0!'
@@ -181,7 +207,7 @@ export const Inspector = ({ listItem, version }: { listItem?: AirdropListItem; v
       <div className='flex min-h-14 shrink-0 items-center gap-3 border-b! border-line px-4! py-2!'>
         <div className='flex min-w-0 flex-1 flex-col'>
           <h2 className='text-sm! font-semibold!'>
-            <Title airdrop={airdrop} />
+            <Title airdrop={airdrop} loading={loading} />
           </h2>
           {airdrop && <Subtitle airdrop={airdrop} />}
         </div>

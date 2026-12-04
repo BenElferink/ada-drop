@@ -4,7 +4,7 @@ import { debounce } from '@/functions'
 import { deepClone } from '@/functions/deepClone'
 import { getExplorerUrl } from '@/functions/getExplorerUrl'
 import { normalizeDrepId } from '@/functions/normalizeDrepId'
-import { Badge } from '@/ui'
+import { Badge, Skeleton } from '@/ui'
 import { ErrorNote, InputList, Loading, StepHeading } from '../components'
 import type { DrepInfo, DrepSettings, FormRef } from '@/@types'
 
@@ -69,6 +69,9 @@ export const Dreps = forwardRef<FormRef<Data>, DrepsProps>(({ defaultData }, ref
   const [isLoading, setIsLoading] = useState(false)
   const [isFetchingDrepIds, setIsFetchingDrepIds] = useState(false)
   const latestDrepsRef = useRef<string[]>([])
+  const [isChecking, setIsChecking] = useState(false)
+  // placeholders for the list of DReps already chosen, until it is looked up again
+  const [isRestoring, setIsRestoring] = useState(!!defaultData.dreps.length)
 
   const nonEmpties = useMemo(() => data.dreps.filter((str) => !!str), [data.dreps])
   // What the snapshot gets: canonical IDs, each DRep once, even if Next comes before the rows were rewritten
@@ -84,6 +87,7 @@ export const Dreps = forwardRef<FormRef<Data>, DrepsProps>(({ defaultData }, ref
     resolveDrepIds(defaultData.dreps).then(({ infos }) => {
       // the user edited the rows meanwhile: their own lookup owns the list now
       if (!latestDrepsRef.current.length) setInfos(infos)
+      setIsRestoring(false)
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -133,10 +137,12 @@ export const Dreps = forwardRef<FormRef<Data>, DrepsProps>(({ defaultData }, ref
       ) : (
         <InputList
           title='DRep IDs'
+          busy={isChecking}
           tooltip='The drep1… ID (CIP-129 or legacy), or drep_script1…'
           value={data.dreps}
           onChange={(arr) => {
             latestDrepsRef.current = arr
+            setIsChecking(true)
 
             setData((prev) => ({ ...prev, dreps: arr }))
             setErrors({ message: '', dreps: '' })
@@ -148,6 +154,7 @@ export const Dreps = forwardRef<FormRef<Data>, DrepsProps>(({ defaultData }, ref
               // Only apply if input hasn't changed
               if (JSON.stringify(latestDrepsRef.current) === JSON.stringify(arr)) {
                 // This toggle is after the debounce to trigger a re-render of the input list with new values
+                setIsChecking(false)
                 setIsFetchingDrepIds(true)
 
                 setData((prev) => ({ ...prev, dreps: drepIds }))
@@ -160,6 +167,17 @@ export const Dreps = forwardRef<FormRef<Data>, DrepsProps>(({ defaultData }, ref
           }}
           errorMessage={errors.dreps}
         />
+      )}
+
+      {isRestoring && !infos.length && (
+        <div role='status' aria-label='Loading DReps' className='flex w-full flex-col rounded-[10px] border border-line'>
+          {defaultData.dreps.map((id) => (
+            <div key={id} className='flex h-10 items-center justify-between gap-3 border-b border-line px-3 last:border-b-0'>
+              <Skeleton className='h-3 w-48' />
+              <Skeleton className='h-3 w-16' />
+            </div>
+          ))}
+        </div>
       )}
 
       {!!infos.length && (

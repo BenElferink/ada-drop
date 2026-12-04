@@ -4,6 +4,8 @@ import type { EpochInfo } from '@/@types'
 
 interface UseEpochInfo {
   epochInfo: EpochInfo
+  /** true until the first fetch settles, whether it worked or not */
+  loading: boolean
   refetch: () => Promise<void>
 }
 
@@ -22,7 +24,15 @@ const fetchEpoch = async (): Promise<EpochInfo> => {
 
 export const useEpochInfo = (): UseEpochInfo => {
   const [epochInfo, setEpochInfo] = useState(EMPTY)
-  const refetch = useCallback(() => fetchEpoch().then(setEpochInfo), [])
+  const [loading, setLoading] = useState(true)
+  const refetch = useCallback(
+    () =>
+      fetchEpoch().then((info) => {
+        setEpochInfo(info)
+        setLoading(false)
+      }),
+    []
+  )
 
   useEffect(() => {
     if (!epochInfo.epoch) refetch()
@@ -44,6 +54,7 @@ export const useEpochInfo = (): UseEpochInfo => {
 
   return {
     epochInfo,
+    loading,
     refetch,
   }
 }

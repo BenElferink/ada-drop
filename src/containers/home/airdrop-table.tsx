@@ -32,12 +32,16 @@ export const TableSkeleton = ({ rows = 12 }: { rows?: number }) => (
   <div role='status' aria-label='Loading airdrops'>
     {Array.from({ length: rows }, (_, i) => (
       <div key={i} className={cn('flex h-[58px] flex-col justify-center gap-2 border-b border-line px-4 @lg:h-11 @lg:px-5', COLS)}>
-        <Skeleton className='h-3 w-20' />
-        <Skeleton className='h-3 w-40' />
+        <Skeleton className='h-3 w-20 @max-lg:hidden' />
+        <span className='flex items-center gap-2'>
+          <Skeleton className='size-5 shrink-0 rounded-full' />
+          <Skeleton className='h-3 w-32' />
+        </span>
         <Skeleton className='h-3 w-14 @max-lg:hidden' />
         <Skeleton className='h-3 w-32 @max-lg:hidden' />
         <Skeleton className='h-3 w-8 justify-self-end @max-lg:hidden' />
         <Skeleton className='h-3 w-5 justify-self-end @max-lg:hidden' />
+        <Skeleton className='h-2.5 w-44 @lg:hidden' />
       </div>
     ))}
   </div>

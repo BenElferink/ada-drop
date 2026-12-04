@@ -43,6 +43,7 @@ export const StakePools = forwardRef<FormRef<Data>, StakePoolsProps>(({ defaultD
   const [isLoading, setIsLoading] = useState(false)
   const [isFetchingPoolIds, setIsFetchingPoolIds] = useState(false)
   const latestPoolsRef = useRef<string[]>([])
+  const [isChecking, setIsChecking] = useState(false)
 
   const nonEmpties = useMemo(() => data.stakePools.filter((str) => !!str), [data.stakePools])
 
@@ -87,10 +88,12 @@ export const StakePools = forwardRef<FormRef<Data>, StakePoolsProps>(({ defaultD
       ) : (
         <InputList
           title='Pool IDs'
+          busy={isChecking}
           tooltip='ID must begin with pool1...'
           value={data.stakePools}
           onChange={(arr) => {
             latestPoolsRef.current = arr
+            setIsChecking(true)
 
             setData((prev) => ({ ...prev, stakePools: arr }))
             setErrors({ message: '', stakePools: '' })
@@ -102,6 +105,7 @@ export const StakePools = forwardRef<FormRef<Data>, StakePoolsProps>(({ defaultD
               // Only apply if input hasn't changed
               if (JSON.stringify(latestPoolsRef.current) === JSON.stringify(arr)) {
                 // This toggle is after the debounce to trigger a re-render of the input list with new values
+                setIsChecking(false)
                 setIsFetchingPoolIds(true)
 
                 setData((prev) => ({ ...prev, stakePools: poolIds }))

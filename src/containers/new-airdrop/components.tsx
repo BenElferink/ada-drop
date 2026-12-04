@@ -137,13 +137,15 @@ interface InputListProps {
   title: string
   tooltip?: string
   errorMessage?: string
+  /** The rows are being looked up: a spinner beside the title. */
+  busy?: boolean
 }
 
 /**
  * A growable list of text rows. Behaves like the legacy kit's InputList:
  * `value` only seeds the rows, and `onChange` gets the non-empty rows whenever they change.
  */
-export const InputList: FC<InputListProps> = ({ value, onChange, title, tooltip, errorMessage }) => {
+export const InputList: FC<InputListProps> = ({ value, onChange, title, tooltip, errorMessage, busy }) => {
   const [rows, setRows] = useState<string[]>(value)
 
   useEffect(() => {
@@ -181,6 +183,7 @@ export const InputList: FC<InputListProps> = ({ value, onChange, title, tooltip,
       <div className='flex items-center gap-1.5'>
         <span className='text-xs font-medium text-muted'>{title}</span>
         {tooltip && <Hint text={tooltip} />}
+        {busy && <Spinner className='text-accent' label={`Checking ${title}`} />}
       </div>
 
       {rows.map((val, idx) => (

@@ -4,7 +4,7 @@ import { LINKS } from '@/constants'
 import { useConnectedWallet } from '@/hooks'
 import { extractError, truncateStringInMiddle } from '@/functions'
 import { useAddress, useWallet, useWalletList } from '@meshsdk/react'
-import { Badge, Button, Callout, Dot, Drawer, buttonClass, toast } from '@/ui'
+import { Badge, Button, Callout, Dot, Drawer, Skeleton, Spinner, buttonClass, toast } from '@/ui'
 import { Account } from './account'
 import { useWalletDrawer } from './store'
 
@@ -12,6 +12,7 @@ export { useWalletDrawer } from './store'
 
 const ConnectButton: FC<{ onClick: () => void }> = ({ onClick }) => {
   const { connected, name } = useWallet()
+  const connecting = useWalletDrawer((s) => !!s.pendingWalletId)
 
   const address = useAddress()
   const installedWallets = useWalletList()
@@ -22,13 +23,15 @@ const ConnectButton: FC<{ onClick: () => void }> = ({ onClick }) => {
       <Button onClick={onClick} className='font-mono text-xs' aria-haspopup='dialog'>
         <Dot tone='ok' label='Connected' className='size-2' />
         {!!walletAppInfo?.icon && <Image src={walletAppInfo.icon} alt='' width={16} height={16} priority unoptimized />}
-        {truncateStringInMiddle(address, 7) || '...'}
+        {truncateStringInMiddle(address, 7) || <Skeleton className='h-3 w-[17ch]' />}
       </Button>
     )
 
   return (
-    <Button onClick={onClick} aria-haspopup='dialog'>
-      Connect wallet
+    // not disabled while connecting: the drawer stays reachable
+    <Button onClick={onClick} aria-haspopup='dialog' aria-busy={connecting || undefined} className='relative'>
+      {connecting && <Spinner className='absolute inset-0 m-auto' label='Connecting wallet' />}
+      <span className={connecting ? 'opacity-0' : undefined}>Connect wallet</span>
     </Button>
   )
 }
@@ -46,13 +49,16 @@ export const ConnectWallet = () => {
   const { connect, disconnect, connecting, connected, error, name } = useWallet()
   const { stakeKey, lovelaces } = useConnectedWallet()
   const installedWallets = useWalletList()
-  const { isOpen, open, close } = useWalletDrawer()
+  const { isOpen, open, close, pendingWalletId, setPendingWalletId } = useWalletDrawer()
 
   const handleConnect = async (walletId: string) => {
+    setPendingWalletId(walletId)
     try {
       await connect(walletId)
     } catch (e) {
       toast({ unique: true, tone: 'danger', title: extractError(e).message })
+    } finally {
+      setPendingWalletId('')
     }
   }
 
@@ -123,6 +129,7 @@ export const ConnectWallet = () => {
                         <span className='font-mono text-2xs text-muted'>version: {w.version}</span>
                       </span>
                       {connected && name === w.id && <Badge tone='ok'>Connected</Badge>}
+                      {pendingWalletId === w.id && <Spinner className='size-4 text-accent' label='Connecting' />}
                     </button>
                   </li>
                 ))}

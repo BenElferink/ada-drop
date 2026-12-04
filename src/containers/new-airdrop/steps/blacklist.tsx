@@ -75,6 +75,8 @@ export const Blacklist = forwardRef<FormRef<Data>, BlacklistProps>(({ defaultDat
   const [isFetchingTokenIds, setIsFetchingTokenIds] = useState(false)
   const latestWalletsRef = useRef<string[]>([])
   const latestTokensRef = useRef<string[]>([])
+  const [isCheckingWallets, setIsCheckingWallets] = useState(false)
+  const [isCheckingTokens, setIsCheckingTokens] = useState(false)
 
   const nonEmptyWallets = useMemo(() => data.blacklistWallets.filter((str) => !!str), [data.blacklistWallets])
   const nonEmptyTokens = useMemo(() => data.blacklistTokens.filter((str) => !!str), [data.blacklistTokens])
@@ -127,10 +129,12 @@ export const Blacklist = forwardRef<FormRef<Data>, BlacklistProps>(({ defaultDat
           ) : (
             <InputList
               title='Wallets to Blacklist'
+              busy={isCheckingWallets}
               tooltip='Enter the wallets you want to blacklist from the airdrop. These wallets will not get any share of the airdrop.'
               value={data.blacklistWallets}
               onChange={(arr) => {
                 latestWalletsRef.current = arr
+                setIsCheckingWallets(true)
 
                 setData((prev) => ({ ...prev, blacklistWallets: arr }))
                 setErrors((prev) => ({ ...prev, message: '', wallets: '' }))
@@ -142,6 +146,7 @@ export const Blacklist = forwardRef<FormRef<Data>, BlacklistProps>(({ defaultDat
                   // Only apply if input hasn't changed
                   if (JSON.stringify(latestWalletsRef.current) === JSON.stringify(arr)) {
                     // This toggle is after the debounce to trigger a re-render of the input list with new values
+                    setIsCheckingWallets(false)
                     setIsFetchingStakeKeys(true)
 
                     setData((prev) => ({ ...prev, blacklistWallets: sKeys }))
@@ -169,10 +174,12 @@ export const Blacklist = forwardRef<FormRef<Data>, BlacklistProps>(({ defaultDat
           ) : (
             <InputList
               title='Asset IDs to Blacklist'
+              busy={isCheckingTokens}
               tooltip='Provide the asset IDs you want to blacklist. If a wallet meets other conditions but holds these assets, they will still get their share of the airdrop, minus these assets.'
               value={data.blacklistTokens}
               onChange={(arr) => {
                 latestTokensRef.current = arr
+                setIsCheckingTokens(true)
 
                 setData((prev) => ({ ...prev, blacklistTokens: arr }))
                 setErrors((prev) => ({ ...prev, message: '', tokens: '' }))
@@ -184,6 +191,7 @@ export const Blacklist = forwardRef<FormRef<Data>, BlacklistProps>(({ defaultDat
                   // Only apply if input hasn't changed
                   if (JSON.stringify(latestTokensRef.current) === JSON.stringify(arr)) {
                     // This toggle is after the debounce to trigger a re-render of the input list with new values
+                    setIsCheckingTokens(false)
                     setIsFetchingTokenIds(true)
 
                     setData((prev) => ({ ...prev, blacklistTokens: tokenIds }))
