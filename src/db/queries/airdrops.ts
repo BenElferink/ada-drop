@@ -175,7 +175,12 @@ export interface ListRecipientsParams {
   tx?: string
 }
 
-/** Recipients of a listed airdrop (optionally one tx), keyset-paged on (tx_hash, stake_key); null if the airdrop isn't listed. */
+const WHOLE_RE = /^\d+(\.0+)?$/ // a whole qty as numeric::text gives it ('10', or '10.0' if stored with a scale)
+
+/**
+ * Recipients of a listed airdrop (optionally one tx), biggest amount first, ties by (tx_hash, stake_key);
+ * keyset-paged on (qty desc, tx_hash, stake_key). Null if the airdrop isn't listed.
+ */
 export const listAirdropRecipients = async (
   db: Db,
   airdropId: string,
@@ -191,15 +196,19 @@ export const listAirdropRecipients = async (
   const where: SQL[] = [eq(airdropRecipients.airdropId, airdropId)]
   if (tx) where.push(eq(airdropRecipients.txHash, tx))
   if (cursor) {
-    const [txHash, stakeKey] = decodeCursor(cursor, 2)
-    where.push(sql`(${airdropRecipients.txHash}, ${airdropRecipients.stakeKey}) > (${txHash}, ${stakeKey})`)
+    const [qty, txHash, stakeKey] = decodeCursor(cursor, 3)
+    if (!WHOLE_RE.test(qty)) throw new BadRequestError('Invalid cursor')
+    // After (qty, txHash, stakeKey) in (qty desc, tx_hash asc, stake_key asc) order.
+    where.push(
+      sql`(${airdropRecipients.qty} < ${qty}::numeric OR (${airdropRecipients.qty} = ${qty}::numeric AND (${airdropRecipients.txHash}, ${airdropRecipients.stakeKey}) > (${txHash}, ${stakeKey})))`,
+    )
   }
 
   const rows = await db
     .select({ stakeKey: airdropRecipients.stakeKey, txHash: airdropRecipients.txHash, qty: airdropRecipients.qty })
     .from(airdropRecipients)
     .where(and(...where))
-    .orderBy(asc(airdropRecipients.txHash), asc(airdropRecipients.stakeKey))
+    .orderBy(desc(airdropRecipients.qty), asc(airdropRecipients.txHash), asc(airdropRecipients.stakeKey))
     .limit(limit + 1)
 
   const page = rows.slice(0, limit)
@@ -207,6 +216,6 @@ export const listAirdropRecipients = async (
 
   return {
     items: page,
-    nextCursor: rows.length > limit && last ? encodeCursor([last.txHash, last.stakeKey]) : null,
+    nextCursor: rows.length > limit && last ? encodeCursor([last.qty, last.txHash, last.stakeKey]) : null,
   }
 }

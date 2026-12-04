@@ -217,31 +217,102 @@ describe('GET /api/airdrops/:id', () => {
 })
 
 describe('GET /api/airdrops/:id/recipients', () => {
-  const all = SEED.recipients
-    .filter((r) => r.airdropId === 'a-nov-20')
-    .map(({ stakeKey, txHash, qty }) => ({ stakeKey, txHash, qty }))
-    .sort((a, b) => (a.txHash + a.stakeKey < b.txHash + b.stakeKey ? -1 : 1))
+  type Item = AirdropRecipientsResponse['items'][number]
 
-  it('pages all recipients ordered by tx hash then stake key', async () => {
-    const items: AirdropRecipientsResponse['items'] = []
+  // Biggest amount first (numerically, not as text), ties by tx hash then stake key.
+  const bySize = (a: Item, b: Item) => {
+    const d = BigInt(b.qty) - BigInt(a.qty)
+    return d > BigInt(0) ? 1 : d < BigInt(0) ? -1 : a.txHash + a.stakeKey < b.txHash + b.stakeKey ? -1 : 1
+  }
+
+  const pageAll = async (query: Record<string, string>) => {
+    const items: Item[] = []
     let cursor: string | null = null
+    let pages = 0
     do {
       const r: { status: number; body: AirdropRecipientsResponse } = await call<AirdropRecipientsResponse>(recipientsRoute, {
-        airdrop_id: 'a-nov-20',
-        limit: '1',
+        ...query,
         ...(cursor ? { cursor } : {}),
       })
       expect(r.status).toBe(200)
       items.push(...r.body.items)
       cursor = r.body.nextCursor
+      pages += 1
     } while (cursor)
-    expect(items).toEqual(all)
+    return { items, pages }
+  }
+
+  const all = SEED.recipients
+    .filter((r) => r.airdropId === 'a-nov-20')
+    .map(({ stakeKey, txHash, qty }) => ({ stakeKey, txHash, qty }))
+    .sort(bySize)
+
+  it('pages equal amounts by tx hash then stake key', async () => {
+    expect((await pageAll({ airdrop_id: 'a-nov-20', limit: '1' })).items).toEqual(all)
   })
 
   it('filters by tx', async () => {
     const tx = SEED.txs[2].txHash
     const r = await call<AirdropRecipientsResponse>(recipientsRoute, { airdrop_id: 'a-nov-20', tx })
     expect(r.body).toEqual({ items: all.filter((i) => i.txHash === tx), nextCursor: null })
+  })
+
+  describe('biggest amount first', () => {
+    // A listed airdrop of three txs, with ties inside and across txs, amounts past 2^53,
+    // and amounts whose text order differs from their numeric order ('9' < '10').
+    const ID = 'a-by-size'
+    const hash = (n: number) => `e${n.toString(16).padStart(63, '0')}`
+    const key = (n: number) => `stake1uxsize${n.toString().padStart(43, '0')}`
+    const amounts = ['10', '9', '200', '200', '200', '1', '1', '98765432109876543210', '98765432109876543210', '9007199254740993', '9007199254740992', '0', '10', '3']
+    const rows: (Item & { airdropId: string })[] = amounts.map((qty, i) => ({ airdropId: ID, txHash: hash(i % 3), stakeKey: key((i * 5) % amounts.length), qty }))
+    const expected = rows.map(({ stakeKey, txHash, qty }) => ({ stakeKey, txHash, qty })).sort(bySize)
+    const total = (list: { qty: string }[]) => list.reduce((sum, r) => sum + BigInt(r.qty), BigInt(0)).toString()
+
+    beforeAll(async () => {
+      await db.insert(schema.airdrops).values({
+        id: ID, createdAt: new Date('2020-01-01T00:00:00.000Z'), creatorStakeKey: ALICE, tokenId: HOSKY, method: 'custom',
+        totalQty: total(rows), recipientCount: rows.length, txCount: 3, status: 'completed',
+      })
+      await db.insert(schema.airdropTxs).values([0, 1, 2].map((n) => {
+        const own = rows.filter((r) => r.txHash === hash(n))
+        return { txHash: hash(n), airdropId: ID, createdAt: new Date(`2020-01-01T00:0${n}:00.000Z`), recipientCount: own.length, totalQty: total(own) }
+      }))
+      await db.insert(schema.airdropRecipients).values(rows)
+    })
+
+    afterAll(async () => {
+      await db.delete(schema.airdrops).where(eq(schema.airdrops.id, ID)) // cascades to its txs and recipients
+    })
+
+    it('returns every wallet once, biggest first, at any page size', async () => {
+      expect(expected[0].qty).toBe('98765432109876543210')
+      expect(expected.slice(-1)[0].qty).toBe('0')
+      for (const limit of ['1', '2', '5', '13', '14', '1000']) {
+        const { items, pages } = await pageAll({ airdrop_id: ID, limit })
+        expect(items, `limit ${limit}`).toEqual(expected)
+        expect(new Set(items.map((i) => i.txHash + i.stakeKey)).size).toBe(rows.length)
+        expect(pages).toBe(Math.max(1, Math.ceil(rows.length / Number(limit))))
+      }
+    })
+
+    it('orders one tx the same way across pages', async () => {
+      for (const n of [0, 1, 2]) {
+        const { items } = await pageAll({ airdrop_id: ID, tx: hash(n), limit: '2' })
+        expect(items).toEqual(expected.filter((i) => i.txHash === hash(n)))
+      }
+    })
+
+    it('rejects malformed cursors, including the old (tx hash, stake key) shape', async () => {
+      const cursors = [['a', 'b'], ['-1', hash(0), key(0)], ['1.5', hash(0), key(0)], ['ten', hash(0), key(0)]]
+      for (const parts of cursors) {
+        const r = await call<ApiErrorResponse>(recipientsRoute, { airdrop_id: ID, cursor: Buffer.from(JSON.stringify(parts)).toString('base64url') })
+        expect(r.status, JSON.stringify(parts)).toBe(400)
+      }
+      // A whole amount with a scale ('200.0') is still a valid position.
+      const scaled = await call<AirdropRecipientsResponse>(recipientsRoute, { airdrop_id: ID, cursor: Buffer.from(JSON.stringify(['200.0', hash(0), key(0)])).toString('base64url') })
+      expect(scaled.status).toBe(200)
+      expect(scaled.body.items[0]).toEqual(expected[expected.findIndex((i) => i.qty === '200' && i.txHash + i.stakeKey > hash(0) + key(0))])
+    })
   })
 
   it('is 404 for unknown and not-yet-listed airdrops, 400 for a bad limit', async () => {

@@ -53,7 +53,7 @@ export interface AirdropDetailResponse extends AirdropListItem {
   txs: AirdropTxSummary[]
 }
 
-/** GET /api/airdrops/:id/recipients → items[] (ordered by txHash, then stakeKey) */
+/** GET /api/airdrops/:id/recipients → items[] (biggest qty first, ties by txHash, then stakeKey) */
 export interface AirdropRecipientItem {
   stakeKey: string
   txHash: string
