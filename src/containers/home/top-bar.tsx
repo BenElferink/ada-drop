@@ -6,6 +6,7 @@ import { ConnectWallet } from '@/containers/connect-wallet'
 import { NewAirdrop } from '@/containers/new-airdrop'
 import { useChainLoad } from '@/hooks/useChainLoad'
 import { useEpochInfo } from '@/hooks/useEpochInfo'
+import { TITLE } from '@/constants'
 import { CardanoLogo } from '@/icons/cardano-logo'
 import { Button, Input, Kbd, Progress, SearchIcon, Skeleton, ThemeToggle, toast } from '@/ui'
 
@@ -60,7 +61,7 @@ export const TopBar = ({ search, onSearch, searchRef, newRef, onAirdropFinished 
       <div className='console contents'>
         <span className='flex items-center gap-2 text-sm font-semibold whitespace-nowrap'>
           <CardanoLogo size={24} />
-          ada-drop
+          {TITLE}
         </span>
         <div className='min-w-0 flex-1 md:max-w-[440px] max-md:order-2'>
           <Input

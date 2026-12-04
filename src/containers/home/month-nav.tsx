@@ -12,7 +12,7 @@ interface Props {
 }
 
 const SOCIALS = [
-  { label: 'X', Icon: XIcon, href: 'https://x.com/intent/follow?screen_name=CardanoAirdrops' },
+  { label: 'X', Icon: XIcon, href: 'https://x.com/intent/follow?screen_name=BadFoxMC' },
   { label: 'Discord', Icon: DiscordIcon, href: 'https://discord.gg/H72xVv7fHd' },
   { label: 'GitHub', Icon: GitHubIcon, href: 'https://github.com/BenElferink/ada-drop' },
 ]

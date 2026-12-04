@@ -32,11 +32,11 @@ export const BeforeYouStart = ({ open, onClose, onIgnore }: BeforeYouStartProps)
       title='Before you start'
       footer={
         <>
-          <Button size='lg' onClick={() => window.open('https://unfrack.it', '_blank', 'noopener noreferrer')}>
+          <Button size='lg' variant='primary' onClick={() => window.open('https://unfrack.it', '_blank', 'noopener noreferrer')}>
             Unfrack.it ↗
           </Button>
           <Checkbox label={<span className='text-xs text-muted min-[360px]:whitespace-nowrap'>Remember for 30 days</span>} checked={remember} onChange={(e) => setRemember(e.target.checked)} className='ml-auto items-center' />
-          <Button size='lg' variant='primary' onClick={ignore}>
+          <Button size='lg' onClick={ignore}>
             Ignore
           </Button>
         </>
