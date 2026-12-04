@@ -164,9 +164,9 @@ describe('GET /api/airdrops', () => {
   })
 
   it('answers 405 for other methods and 503 without a database', async () => {
-    const post = await call<ApiErrorResponse>(listRoute, {}, 'POST')
-    expect(post.status).toBe(405)
-    expect(post.headers.allow).toBe('GET')
+    const del = await call<ApiErrorResponse>(listRoute, {}, 'DELETE')
+    expect(del.status).toBe(405)
+    expect(del.headers.allow).toBe('GET, POST') // POST creates an airdrop (#54)
 
     currentDb = null
     const r = await call<ApiErrorResponse>(listRoute)
