@@ -106,7 +106,10 @@ export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData,
   const decimals = defaultData.tokenAmount.decimals
   const isLoadedOk = ended && status.type !== StatusType.Error && !fileErrors.length
   const percent = progress.row.max ? Math.round((100 / progress.row.max) * progress.row.current) : 0
-  const total = useMemo(() => payoutRecipients.reduce((sum, { payout }) => sum + payout, 0), [payoutRecipients])
+  // rows of script wallets stay in the list without an address (old rule): counted apart, never as paid wallets
+  const paying = useMemo(() => payoutRecipients.filter(({ address }) => !!address), [payoutRecipients])
+  const noAddress = payoutRecipients.length - paying.length
+  const total = useMemo(() => paying.reduce((sum, { payout }) => sum + payout, 0), [paying])
   const rowsWithProblems = useMemo(() => new Set(fileErrors.map(({ row }) => row)).size, [fileErrors])
   const fmt = (onChain: number) => (onChain / 10 ** decimals).toLocaleString('en-US', { maximumFractionDigits: decimals })
 
@@ -131,7 +134,7 @@ export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData,
 
       {isLoadedOk && (
         <Callout className='w-full' tone='ok' title='File loaded successfully'>
-          {payoutRecipients.length} wallets will receive {fmt(total)} {ticker}. You can proceed to the next step.
+          {paying.length} wallets will receive {fmt(total)} {ticker}.{noAddress ? ` ${noAddress} script wallet ${noAddress === 1 ? 'row has' : 'rows have'} no payout address.` : ''} You can proceed to the next step.
         </Callout>
       )}
       {(!!status.title || !!status.message) && (
@@ -147,7 +150,9 @@ export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData,
       )}
       {isWrongType && (
         <div role='alert' className='w-full'>
-          <Callout className='w-full' tone='danger' title='Only .xlsx or .xls files' />
+          <Callout className='w-full' tone='danger' title='Only .xlsx or .xls files'>
+            {ended && !!payoutRecipients.length ? 'The file loaded before is kept.' : undefined}
+          </Callout>
         </div>
       )}
 
@@ -242,7 +247,8 @@ export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData,
         <SummaryRow label='File' value={fileName || '—'} className='min-w-0 [&>span:last-child]:truncate' />
         <SummaryRow label='Rows read' value={progress.row.max ? `${progress.row.current} / ${progress.row.max}` : '—'} />
         <SummaryRow label='Rows to fix' value={rowsWithProblems ? <span className='text-danger'>{rowsWithProblems}</span> : '—'} />
-        <SummaryRow label='Wallets' value={ended ? payoutRecipients.length : '—'} />
+        <SummaryRow label='Wallets' value={ended ? paying.length : '—'} />
+        {ended && !!noAddress && <SummaryRow label='Script wallets' value={noAddress} />}
         <div className='flex items-baseline justify-between gap-3 pt-1'>
           <span className='font-semibold'>Total</span>
           <span className='text-right font-mono text-[15px] font-medium'>{ended ? `${fmt(total)} ${ticker}` : '—'}</span>

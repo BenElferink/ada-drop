@@ -7,7 +7,7 @@ import { deepClone } from '@/functions/deepClone'
 import { ADA } from '@/constants'
 import type { FormRef, PopulatedToken, TokenSelectionSettings } from '@/@types'
 import { getTokenName, prettyNumber } from '@/functions'
-import { AmountType, cleanAmountText, exactAmount, maxRecipientsFor, percentOf, toTokenAmount } from '../helpers/token-amount'
+import { AmountType, cleanAmountText, exactAmount, hasDecimalComma, maxRecipientsFor, percentOf, toTokenAmount } from '../helpers/token-amount'
 
 type Data = TokenSelectionSettings
 
@@ -26,6 +26,8 @@ const ADA_FEE_ROOM = 5_000_000
 /** A token amount with up to its own decimals (prettyNumber's second argument pads to it). */
 const fmt = (n: number, decimals: number) => n.toLocaleString('en-US', { maximumFractionDigits: decimals })
 
+const numberError = (text: string) => (hasDecimalComma(text) ? 'Use a dot for decimals (1.5), commas only between thousands' : 'Enter a number')
+
 const EMPTY_TOKEN = { thumb: '', tokenId: '', tokenName: { onChain: '', display: '', ticker: '' }, tokenAmount: { onChain: 0, display: 0, decimals: 0 } }
 
 export const TokenSelector = forwardRef<FormRef<Data>, TokenSelectorProps>(({ defaultData, withAmount }, ref) => {
@@ -42,7 +44,8 @@ export const TokenSelector = forwardRef<FormRef<Data>, TokenSelectorProps>(({ de
   const balanceOnChain = balance?.onChain || 0
   const lovelaceBalance = useMemo(() => tokens.find((c) => c.tokenId === 'lovelace')?.tokenAmount.onChain || 0, [tokens])
 
-  const isNumber = !isNaN(Number(cleanAmountText(text)))
+  // a decimal comma counts as not a number: the old rule would read `1,5` as 15
+  const isNumber = !isNaN(Number(cleanAmountText(text))) && !hasDecimalComma(text)
 
   useImperativeHandle(ref, () => ({
     getData: () => data,
@@ -53,7 +56,7 @@ export const TokenSelector = forwardRef<FormRef<Data>, TokenSelectorProps>(({ de
 
       setErrors({
         tokenId: !hasId ? 'Please select a token to airdrop' : '',
-        tokenAmount: !!hasId && !hasAmount ? (isNumber ? 'Enter an amount above 0' : 'Enter a number') : '',
+        tokenAmount: !!hasId && !hasAmount ? (isNumber ? 'Enter an amount above 0' : numberError(text)) : '',
       })
 
       return Promise.resolve(isOk)
@@ -118,7 +121,7 @@ export const TokenSelector = forwardRef<FormRef<Data>, TokenSelectorProps>(({ de
   const applyText = (val: string, type: AmountType) => {
     setText(val)
     setErrors({ tokenId: '', tokenAmount: '' })
-    const next = toTokenAmount(val, type, data.tokenAmount.decimals, balanceOnChain)
+    const next = hasDecimalComma(val) ? null : toTokenAmount(val, type, data.tokenAmount.decimals, balanceOnChain)
     // not a number: the amount stays, and Next asks for a number
     if (next) setData((prev) => ({ ...prev, tokenAmount: next }))
   }
@@ -137,7 +140,7 @@ export const TokenSelector = forwardRef<FormRef<Data>, TokenSelectorProps>(({ de
   const typed = Number(cleanAmountText(text))
   const isCapped = amountType === AmountType.Fixed && isNumber && !!balance && typed > exactAmount(balanceOnChain, decimals)
   const reach = isLovelace ? maxRecipientsFor(onChain, true) : maxRecipientsFor(lovelaceBalance, false)
-  const amountError = errors.tokenAmount || (!isNumber ? 'Enter a number' : '')
+  const amountError = errors.tokenAmount || (!isNumber ? numberError(text) : '')
 
   const visible = tokens.filter((t) => {
     if (!!data.tokenId && withAmount) return t.tokenId === data.tokenId
@@ -209,7 +212,6 @@ export const TokenSelector = forwardRef<FormRef<Data>, TokenSelectorProps>(({ de
           <LabeledInput
             label='Amount'
             mono
-            inputMode='decimal'
             autoFocus={!text}
             placeholder={amountType === AmountType.Fixed ? `e.g. ${prettyNumber(Math.min(1000, exactAmount(balanceOnChain, decimals)))}` : 'e.g. 50'}
             trailing={<span className='text-xs'>{amountType === AmountType.Fixed ? ticker : '%'}</span>}

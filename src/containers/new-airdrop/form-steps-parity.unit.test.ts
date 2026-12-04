@@ -11,7 +11,7 @@ import { StatusType } from '@/@types/status'
 import { formatTokenAmountFromChain, formatTokenAmountToChain } from '@/functions'
 import { deepClone } from '@/functions/deepClone'
 import { INIT_RANK_POINTS, INIT_TRAIT_POINTS, INIT_WHALE_POINTS } from '@/constants'
-import { AmountType, maxRecipientsFor, toTokenAmount } from './helpers/token-amount'
+import { AmountType, hasDecimalComma, maxRecipientsFor, toTokenAmount } from './helpers/token-amount'
 import { verifyMinRequiredAda } from './helpers/verify-min-required-ada'
 import { parseRecipientRows } from './helpers/recipient-rows'
 import { isRankRowComplete, isTraitRowComplete, isWhaleRowComplete, pointsRowsOnToggle, withoutPointsRow } from './helpers/policy-settings'
@@ -81,6 +81,11 @@ describe('Choose Token: the amount sent is the old one for every input', () => {
   it('a decimal amount can now be typed and gives the on-chain amount of that value', () => {
     expect(toTokenAmount('1.5', AmountType.Fixed, 6, 10_000_000)).toEqual({ onChain: 1_500_000, display: 1, decimals: 6 })
   })
+})
+
+describe('Choose Token: a decimal comma is refused, thousands separators pass', () => {
+  it.each(['1,5', '0,25', '1,0000', '12,34', '1,5%', '1,000,5', ','])('%s is refused', (t) => expect(hasDecimalComma(t)).toBe(true))
+  it.each(['1,000', '12,345.67', '1,000,000', '1,000%', '', '7', '1.5', '1e3'])('%s passes, read as before', (t) => expect(hasDecimalComma(t)).toBe(false))
 })
 
 describe('Choose Token: the ADA reach note agrees with the payout check', () => {

@@ -7,6 +7,12 @@ export enum AmountType {
   Percent = 'PERCENT',
 }
 
+/**
+ * A comma that isn't a thousands separator (`1,5`, `0,25`): a decimal comma, which the old rule would read as `15`.
+ * The step asks for a dot instead of sending ten times the amount.
+ */
+export const hasDecimalComma = (text: string) => /,(?!\d{3}(?!\d))/.test(text)
+
 /** What the amount field accepts: commas and a `%` are ignored, as before. */
 export const cleanAmountText = (text: string) => text.replace('%', '').replaceAll(',', '')
 
