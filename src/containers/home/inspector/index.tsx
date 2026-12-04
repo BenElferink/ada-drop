@@ -9,7 +9,7 @@ import { dateLabel, formatQuantity, methodLabel, shortKey, tickerLabel } from '.
 import { useHomeSelection } from '../selection'
 import { averageAmount } from './lib'
 import { useAirdropDetail, useHandles } from './use-data'
-import { WalletRowsSkeleton, Wallets } from './wallets'
+import { useExportAll, WalletRowsSkeleton, Wallets } from './wallets'
 
 /** From this width the inspector sits beside the table; below it, it is a modal sheet (full screen on phones). */
 const WIDE = '(min-width: 1024px)'
@@ -133,6 +133,7 @@ const DetailSkeleton = () => (
 const Body = ({ detail, error, retry, version }: { detail?: AirdropDetailResponse; error: string; retry: () => void; version: number }) => {
   const { tx, setTx } = useHomeSelection()
   const known = !!detail?.txs.some((t) => t.txHash === tx)
+  const exportAll = useExportAll(detail)
 
   // A shared link can name a tx this airdrop doesn't have: drop it.
   useEffect(() => {
@@ -170,7 +171,7 @@ const Body = ({ detail, error, retry, version }: { detail?: AirdropDetailRespons
         <Stat label='Avg / wallet' value={averageAmount(detail.totalQty, detail.recipientCount, detail.token.decimals)} />
       </div>
       <Transactions airdrop={detail} tx={selected} onSelect={setTx} />
-      <Wallets key={`${detail.id}:${selected}:${version}`} airdrop={detail} tx={selected} onShowAll={() => setTx('')} />
+      <Wallets key={`${detail.id}:${selected}:${version}`} airdrop={detail} tx={selected} exportAll={exportAll} onShowAll={() => setTx('')} />
     </>
   )
 }

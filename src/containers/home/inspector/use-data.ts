@@ -4,6 +4,7 @@ import { useCallback, useEffect, useReducer, useRef, useState } from 'react'
 import axios from 'axios'
 import type { AirdropDetailResponse, AirdropRecipientItem, AirdropRecipientsResponse, ApiErrorResponse } from '@/@types'
 import adaHandle from '@/utils/ada-handle'
+import { fetchAllRecipients } from './lib'
 
 const errorMessage = (error: unknown): string =>
   (axios.isAxiosError<ApiErrorResponse>(error) && error.response?.data?.error) || 'Could not reach the server'
@@ -81,6 +82,18 @@ export const useRecipients = (id: string, tx: string) => {
   return { items, hasMore: !!cursor, loading, error, loadMore }
 }
 
+/** Every wallet of the airdrop, whatever the list shows. */
+export const loadAllRecipients = (id: string, expected: number, signal: AbortSignal) =>
+  fetchAllRecipients(
+    async (cursor) => (await axios.get<AirdropRecipientsResponse>(`${url(id)}/recipients`, { params: { limit: 1000, cursor }, signal })).data,
+    expected,
+  ).catch((error) => {
+    throw new Error(axios.isAxiosError(error) ? errorMessage(error) : (error as Error).message)
+  })
+
+/** The handles looked up so far. Export uses only these: a lookup per wallet of a large airdrop would take too long. */
+export const knownHandles = (): ReadonlyMap<string, string> => handleCache
+
 // Stake key → '$handle' ('' when it has none). Shared by every panel; failed lookups stay out so they retry.
 const handleCache = new Map<string, string>()
 
@@ -102,7 +115,6 @@ const resolveHandles = async (stakeKeys: string[], cancelled: () => boolean, onR
   return handleCache as ReadonlyMap<string, string>
 }
 
-export const lookupHandles = (stakeKeys: string[]) => resolveHandles(stakeKeys, () => false)
 
 /** $handles for these wallets, filled in as they resolve. */
 export const useHandles = (stakeKeys: string[]): ReadonlyMap<string, string> => {

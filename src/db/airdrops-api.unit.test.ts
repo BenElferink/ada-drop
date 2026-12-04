@@ -198,7 +198,7 @@ describe('GET /api/airdrops/months', () => {
 })
 
 describe('GET /api/airdrops/:id', () => {
-  it('returns the summary and its txs, oldest first', async () => {
+  it('returns the summary and its txs, biggest payout first', async () => {
     const r = await call<AirdropDetailResponse>(detailRoute, { airdrop_id: 'a-nov-20' })
     expect(r.status).toBe(200)
     expect(r.body).toMatchObject({ id: 'a-nov-20', creatorStakeKey: BOB, totalQty: '600', txCount: 2, token: { id: HOSKY } })
@@ -206,6 +206,23 @@ describe('GET /api/airdrops/:id', () => {
       { txHash: SEED.txs[2].txHash, createdAt: '2026-11-20T00:01:00.000Z', recipientCount: 2, totalQty: '400' },
       { txHash: SEED.txs[3].txHash, createdAt: '2026-11-20T00:02:00.000Z', recipientCount: 1, totalQty: '200' },
     ])
+  })
+
+  it('orders txs by amount as a number, ties by tx hash, whatever their age', async () => {
+    const ID = 'a-tx-order'
+    const hash = (c: string) => c.repeat(64)
+    // Oldest first would be b, c, a, d, e; amounts as text would put '9' first.
+    const txs = [['b', '9'], ['c', '10'], ['a', '10'], ['d', '9007199254740992'], ['e', '9007199254740993']]
+    await db.insert(schema.airdrops).values({
+      id: ID, createdAt: new Date('2020-01-01T00:00:00.000Z'), creatorStakeKey: ALICE, tokenId: HOSKY, method: 'custom',
+      totalQty: '18014398509482014', recipientCount: txs.length, txCount: txs.length, status: 'completed',
+    })
+    await db.insert(schema.airdropTxs).values(
+      txs.map(([c, totalQty], i) => ({ txHash: hash(c), airdropId: ID, createdAt: new Date(`2020-01-01T00:0${i}:00.000Z`), recipientCount: 1, totalQty })),
+    )
+    const r = await call<AirdropDetailResponse>(detailRoute, { airdrop_id: ID })
+    await db.delete(schema.airdrops).where(eq(schema.airdrops.id, ID))
+    expect(r.body.txs.map((t) => t.txHash)).toEqual(['e', 'd', 'a', 'c', 'b'].map(hash))
   })
 
   it('is 404 for unknown and not-yet-listed airdrops', async () => {

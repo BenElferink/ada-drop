@@ -1,4 +1,4 @@
-import type { AirdropRecipientItem } from '@/@types'
+import type { AirdropRecipientItem, AirdropRecipientsResponse } from '@/@types'
 import { formatQuantity } from '../format'
 
 /** Base units → exact decimal string, no grouping or truncation (for exports). */
@@ -32,11 +32,30 @@ export const writeSelection = (search: string, { airdrop, tx }: UrlSelection): s
   return query ? `?${query}` : ''
 }
 
+/**
+ * Every wallet of an airdrop, following the cursor to the last page, in the order served (biggest first).
+ * Throws rather than return fewer than `expected`, so no partial file is written.
+ */
+export const fetchAllRecipients = async (
+  fetchPage: (cursor?: string) => Promise<AirdropRecipientsResponse>,
+  expected: number,
+): Promise<AirdropRecipientItem[]> => {
+  const items: AirdropRecipientItem[] = []
+  let cursor: string | undefined
+  do {
+    const page = await fetchPage(cursor)
+    items.push(...page.items)
+    cursor = page.nextCursor ?? undefined
+  } while (cursor)
+  if (items.length < expected) throw new Error(`Got ${items.length} of ${expected} wallets. Try again in a minute.`)
+  return items
+}
+
 /** Header row plus one row per wallet. Amounts stay text, so no precision is lost. */
 export const exportRows = (items: AirdropRecipientItem[], handles: ReadonlyMap<string, string>, decimals: number): string[][] => [
   ['Stake key', 'Handle', 'Amount', 'Transaction'],
   ...items.map((r) => [r.stakeKey, handles.get(r.stakeKey) ?? '', exactAmount(r.qty, decimals), r.txHash]),
 ]
 
-export const exportName = (ticker: string, createdAt: string, tx: string): string =>
-  ['ada-drop', ticker.replace(/[^\w-]+/g, '') || 'token', createdAt.slice(0, 10), tx.slice(0, 8)].filter(Boolean).join('_')
+export const exportName = (ticker: string, createdAt: string): string =>
+  ['ada-drop', ticker.replace(/[^\w-]+/g, '') || 'token', createdAt.slice(0, 10)].join('_')
