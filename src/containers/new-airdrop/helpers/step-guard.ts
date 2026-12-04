@@ -58,7 +58,8 @@ export const createStepGuard = (): StepGuard => {
 
       let pending: Promise<boolean>
       try {
-        pending = run()
+        // Promise.resolve: a non-promise result can't throw past the try and leave the guard checking
+        pending = Promise.resolve(run())
       } catch (error) {
         state = 'idle'
         return Promise.reject(error)
