@@ -67,6 +67,32 @@ npm run dev
 After changing `src/db/schema.ts`, run `npm run db:generate` and commit the new migration.
 The route tests (`npm test`) run against an in-memory [PGlite](https://pglite.dev) database and need no server.
 
+### Copying airdrops from Firestore
+
+`npm run db:migrate-firestore` copies the Firestore `airdrops` collection into `tokens`, `airdrops`,
+`airdrop_txs` and `airdrop_recipients`, then verifies every airdrop, tx and recipient against the source.
+It only reads Firestore (REST `GET`s with `NEXT_PUBLIC_FIREBASE_PROJECT_ID` / `NEXT_PUBLIC_FIREBASE_API_KEY`).
+Loading and verification run in one transaction: any verification diff rolls the whole run back.
+Re-running is safe and, with no new Firestore writes, changes nothing.
+
+```bash
+npm run db:migrate-firestore -- --export firestore.json             # optional: snapshot the source (keep it out of git)
+npm run db:migrate-firestore -- --from firestore.json --dry-run     # report what would change, then roll back
+npm run db:migrate-firestore -- --from firestore.json --report report.json
+npm run db:migrate-firestore -- --verify-only                       # compare Postgres to live Firestore
+```
+
+A `DATABASE_URL` that is not on localhost (Neon) also needs `--allow-remote`. Without `--from` it reads live Firestore.
+What it does with irregular documents, all listed in the printed report and in `--report`:
+
+- Documents with no recipients or a zero `tokenAmount.onChain` are skipped (the airdrop list never showed zero totals,
+  and the new schema lists only airdrops with a tx).
+- Duplicate entries for one (tx, stake key) in a document are merged by summing their quantities.
+- A tx hash recorded by two documents stays with the earlier one; a document left with no txs is skipped as a duplicate.
+- `total_qty` is the sum of the migrated recipients. Older documents' `tokenAmount.onChain` can differ from it; the report lists those.
+- `method` is null (Firestore never stored it) and `status` is `completed`. Each token's name, ticker, decimals and thumb come
+  from its latest document, and never overwrite a newer `updated_at` already in Postgres.
+
 ## Read API
 
 Public, `GET` only, cached at the CDN (`Cache-Control: public, s-maxage=60, stale-while-revalidate=300`).

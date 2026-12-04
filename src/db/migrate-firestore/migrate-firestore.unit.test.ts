@@ -1,0 +1,310 @@
+import path from 'node:path'
+import { PGlite } from '@electric-sql/pglite'
+import { eq, sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/pglite'
+import { migrate } from 'drizzle-orm/pglite/migrator'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as schema from '../schema'
+import { airdropRecipients, airdrops, airdropTxs, tokens } from '../schema'
+import type { Db } from '../types'
+import { decodeDocuments, listCollection, type FsDocument, type FsValue } from './firestore-rest'
+import { runMigration, totalChanges, transform, verify } from './index'
+
+// ---------- fixtures ----------
+
+const encode = (v: unknown): FsValue => {
+  if (v === null || v === undefined) return { nullValue: null }
+  if (typeof v === 'bigint') return { integerValue: v.toString() }
+  if (typeof v === 'number') return Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v }
+  if (typeof v === 'string') return { stringValue: v }
+  if (typeof v === 'boolean') return { booleanValue: v }
+  if (Array.isArray(v)) return { arrayValue: { values: v.map(encode) } }
+  return { mapValue: { fields: Object.fromEntries(Object.entries(v as object).map(([k, x]) => [k, encode(x)])) } }
+}
+
+const fsDoc = (id: string, data: Record<string, unknown>): FsDocument => ({
+  name: `projects/p/databases/(default)/documents/airdrops/${id}`,
+  fields: encode(data).mapValue!.fields,
+})
+
+const tx = (n: number) => n.toString(16).padStart(64, '0')
+const HOSKY = 'a0028f350aaabe0545fdcb56b039bfb08e4bb4d8c4d7c3c7d481c235484f534b59'
+const ALICE = 'stake1alice'
+const BOB = 'stake1bob'
+const CAROL = 'stake1carol'
+
+type R = { stakeKey: string; txHash: string; quantity: number | bigint }
+
+const airdrop = (
+  id: string,
+  timestamp: number,
+  recipients: R[],
+  over: { tokenId?: string; onChain?: number | bigint; decimals?: number; name?: string; ticker?: string; thumb?: string } = {},
+) =>
+  fsDoc(id, {
+    stakeKey: 'stake1creator',
+    timestamp,
+    tokenId: over.tokenId ?? 'lovelace',
+    tokenName: { onChain: over.name ?? 'ADA', ticker: over.ticker ?? 'ADA', display: over.name ?? 'ADA' },
+    tokenAmount: {
+      onChain: over.onChain ?? recipients.reduce((s, r) => s + BigInt(r.quantity), 0n),
+      decimals: over.decimals ?? 6,
+      display: 0,
+    },
+    thumb: over.thumb ?? 'https://example.com/ada.png',
+    recipients,
+  })
+
+const BIG = 2n ** 60n // beyond 2^53: must survive exactly
+
+const SOURCE: FsDocument[] = [
+  // normal, two txs, a quantity beyond 2^53
+  airdrop('a1', 1_700_000_000_000, [
+    { stakeKey: ALICE, txHash: tx(1), quantity: BIG },
+    { stakeKey: BOB, txHash: tx(1), quantity: 5 },
+    { stakeKey: CAROL, txHash: tx(2), quantity: 7 },
+  ]),
+  // duplicate (tx, stake key) entries: same and different quantities → summed
+  airdrop('a2', 1_700_000_100_000, [
+    { stakeKey: ALICE, txHash: tx(3), quantity: 10 },
+    { stakeKey: ALICE, txHash: tx(3), quantity: 10 },
+    { stakeKey: BOB, txHash: tx(3), quantity: 3 },
+    { stakeKey: BOB, txHash: tx(3), quantity: 4 },
+  ], { onChain: 100 }), // recorded total differs from the sum (27)
+  // double-saved copy of a1's tx(2): dropped here, so a3 is a duplicate
+  airdrop('a3', 1_700_000_200_000, [{ stakeKey: CAROL, txHash: tx(2), quantity: 7 }]),
+  // shares tx(3) with a2 but also has its own tx(4): keeps tx(4) only
+  airdrop('a4', 1_700_000_300_000, [
+    { stakeKey: ALICE, txHash: tx(3), quantity: 20 },
+    { stakeKey: CAROL, txHash: tx(4), quantity: 9 },
+  ], { tokenId: HOSKY, name: 'Hosky old', ticker: 'HOSKY', decimals: 0, thumb: 'ipfs://old' }),
+  // no recipients → skipped
+  airdrop('a5', 1_700_000_400_000, [], { onChain: 406050696.09999996 }),
+  // zero total → skipped
+  airdrop('a6', 1_700_000_500_000, [], { onChain: 0 }),
+  // invalid quantity → skipped whole
+  airdrop('a7', 1_700_000_600_000, [{ stakeKey: ALICE, txHash: tx(7), quantity: 1.5 }], { onChain: 2 }),
+  // latest HOSKY doc: its metadata wins; decimals disagree with a4
+  airdrop('a8', 1_700_000_700_000, [{ stakeKey: BOB, txHash: tx(8), quantity: 1 }], {
+    tokenId: HOSKY,
+    name: 'HOSKY Token',
+    ticker: 'HOSKY',
+    decimals: 2,
+    thumb: 'ipfs://new',
+  }),
+]
+
+const docs = () => decodeDocuments(SOURCE)
+
+// ---------- decode / read ----------
+
+describe('firestore-rest', () => {
+  it('decodes integers exactly and keeps doubles as numbers', () => {
+    const [d] = decodeDocuments([fsDoc('x', { big: BIG, f: 1.5, s: 's', arr: [1, { k: 'v' }] })])
+    expect(d).toEqual({ id: 'x', data: { big: BIG, f: 1.5, s: 's', arr: [1n, { k: 'v' }] } })
+  })
+
+  it('lists every page with GET requests only', async () => {
+    const fetchImpl = vi.fn(async (url: string, init?: RequestInit) => {
+      expect(init?.method).toBe('GET')
+      const page = new URL(url).searchParams.get('pageToken')
+      return new Response(
+        JSON.stringify(page ? { documents: [fsDoc('b', {})] } : { documents: [fsDoc('a', {})], nextPageToken: 'p2' }),
+      )
+    })
+    const out = await listCollection({ projectId: 'p', apiKey: 'k', collection: 'airdrops', fetchImpl: fetchImpl as unknown as typeof fetch })
+    expect(out.map((d) => d.name.split('/').pop())).toEqual(['a', 'b'])
+    expect(fetchImpl).toHaveBeenCalledTimes(2)
+  })
+})
+
+// ---------- transform ----------
+
+describe('transform', () => {
+  const plan = transform(docs())
+  const r = plan.report
+
+  it('skips documents with no recipients, zero totals, invalid data or only duplicate txs', () => {
+    expect(r.skipped.map((s) => [s.id, s.reason])).toEqual([
+      ['a7', 'invalid'],
+      ['a3', 'duplicate'],
+      ['a5', 'no-recipients'],
+      ['a6', 'zero-total'],
+    ])
+    expect(plan.airdrops.map((a) => a.id)).toEqual(['a1', 'a2', 'a4', 'a8'])
+  })
+
+  it('sums duplicate (tx, stake key) entries and reports them', () => {
+    expect(r.merged).toEqual([
+      { airdropId: 'a2', txHash: tx(3), stakeKey: ALICE, entries: 2, qty: '20', sameQty: true },
+      { airdropId: 'a2', txHash: tx(3), stakeKey: BOB, entries: 2, qty: '7', sameQty: false },
+    ])
+    expect(plan.recipients.filter((x) => x.airdropId === 'a2')).toEqual([
+      { txHash: tx(3), stakeKey: ALICE, airdropId: 'a2', qty: '20' },
+      { txHash: tx(3), stakeKey: BOB, airdropId: 'a2', qty: '7' },
+    ])
+  })
+
+  it('keeps a shared tx in the earliest airdrop and reports the drop', () => {
+    expect(r.sharedTxs).toEqual([
+      { txHash: tx(2), keptIn: 'a1', droppedFrom: 'a3', entries: 1, qty: '7', sameAsKept: true },
+      { txHash: tx(3), keptIn: 'a2', droppedFrom: 'a4', entries: 1, qty: '20', sameAsKept: false },
+    ])
+    expect(plan.txs.filter((t) => t.airdropId === 'a4').map((t) => t.txHash)).toEqual([tx(4)])
+  })
+
+  it('builds airdrop rows from the migrated recipients, exact beyond 2^53', () => {
+    const a1 = plan.airdrops.find((a) => a.id === 'a1')!
+    expect(a1).toMatchObject({
+      createdAt: new Date(1_700_000_000_000),
+      creatorStakeKey: 'stake1creator',
+      tokenId: 'lovelace',
+      method: null,
+      totalQty: (BIG + 12n).toString(),
+      recipientCount: 3,
+      txCount: 2,
+      status: 'completed',
+    })
+    expect(plan.txs.find((t) => t.txHash === tx(1))).toMatchObject({ airdropId: 'a1', recipientCount: 2, totalQty: (BIG + 5n).toString() })
+    expect(r.recordedTotalGaps).toEqual([
+      { airdropId: 'a2', recorded: '100', migrated: '27' },
+      { airdropId: 'a4', recorded: '29', migrated: '9' }, // its shared tx(3) was dropped
+    ])
+  })
+
+  it('takes token metadata from the latest document and reports decimals conflicts', () => {
+    expect(plan.tokens).toEqual([
+      { tokenId: HOSKY, name: 'HOSKY Token', ticker: 'HOSKY', decimals: 2, thumb: 'ipfs://new', updatedAt: new Date(1_700_000_700_000) },
+      { tokenId: 'lovelace', name: 'ADA', ticker: 'ADA', decimals: 6, thumb: 'https://example.com/ada.png', updatedAt: new Date(1_700_000_500_000) },
+    ])
+    expect(r.decimalsConflicts).toEqual([{ tokenId: HOSKY, decimals: [0, 2] }])
+  })
+
+  it('counts the source as read', () => {
+    expect(r.source).toEqual({ docs: 8, recipientEntries: 12, txHashes: 6 })
+    expect(r.migrated).toEqual({ tokens: 2, airdrops: 4, txs: 5, recipients: 7 })
+  })
+})
+
+// ---------- load + verify against Postgres (PGlite) ----------
+
+describe('runMigration', () => {
+  let client: PGlite
+  let db: Db
+
+  beforeEach(async () => {
+    client = new PGlite()
+    const d = drizzle({ client, schema })
+    await migrate(d, { migrationsFolder: path.resolve(__dirname, '../migrations') })
+    db = d as unknown as Db
+  })
+
+  afterEach(async () => {
+    await client.close()
+  })
+
+  const count = async (t: typeof airdrops | typeof airdropTxs | typeof airdropRecipients | typeof tokens) =>
+    (await db.select({ n: sql<number>`count(*)::int` }).from(t))[0].n
+
+  it('dry run reports the changes and verification, then rolls back', async () => {
+    const run = await runMigration(db, docs(), { dryRun: true })
+    expect(run.committed).toBe(false)
+    expect(run.verification).toMatchObject({ ok: true, checked: { airdrops: 4, txs: 5, recipients: 7 } })
+    expect(run.counts.recipients).toEqual({ inserted: 7, updated: 0, deleted: 0 })
+    expect(await count(airdrops)).toBe(0)
+  })
+
+  it('loads, verifies with zero diffs, and a re-run changes nothing', async () => {
+    const first = await runMigration(db, docs(), { dryRun: false })
+    expect(first.committed).toBe(true)
+    expect(first.verification).toEqual({ ok: true, checked: { airdrops: 4, txs: 5, recipients: 7 }, diffs: [] })
+    expect(first.counts).toEqual({
+      tokens: { inserted: 2, updated: 0, deleted: 0 },
+      airdrops: { inserted: 4, updated: 0, deleted: 0 },
+      txs: { inserted: 5, updated: 0, deleted: 0 },
+      recipients: { inserted: 7, updated: 0, deleted: 0 },
+    })
+    const [a1] = await db.select().from(airdrops).where(eq(airdrops.id, 'a1'))
+    expect(a1.totalQty).toBe((BIG + 12n).toString())
+
+    const second = await runMigration(db, docs(), { dryRun: false })
+    expect(totalChanges(second.counts)).toBe(0)
+    expect(second.verification.ok).toBe(true)
+  })
+
+  it('picks up new Firestore writes and prunes what the source no longer has', async () => {
+    await runMigration(db, docs(), { dryRun: false })
+
+    const changed = SOURCE.map((d) => {
+      const id = d.name.split('/').pop()
+      // a1: BOB's quantity corrected, CAROL's tx(2) removed, a new tx(9) added
+      if (id === 'a1')
+        return airdrop('a1', 1_700_000_000_000, [
+          { stakeKey: ALICE, txHash: tx(1), quantity: BIG },
+          { stakeKey: BOB, txHash: tx(1), quantity: 6 },
+          { stakeKey: CAROL, txHash: tx(9), quantity: 1 },
+        ])
+      return d
+    })
+    // tx(2) no longer in a1, so the a3 copy now owns it
+    const run = await runMigration(db, decodeDocuments(changed), { dryRun: false })
+    expect(run.verification.diffs).toEqual([])
+    expect(run.counts.recipients).toEqual({ inserted: 2, updated: 1, deleted: 1 })
+    expect(run.counts.txs).toEqual({ inserted: 2, updated: 1, deleted: 1 })
+    expect(run.counts.airdrops).toEqual({ inserted: 1, updated: 1, deleted: 0 })
+    const [owner] = await db.select().from(airdropTxs).where(eq(airdropTxs.txHash, tx(2)))
+    expect(owner.airdropId).toBe('a3')
+
+    expect(totalChanges((await runMigration(db, decodeDocuments(changed), { dryRun: false })).counts)).toBe(0)
+  })
+
+  it('never moves a tx that Postgres holds under an airdrop from elsewhere', async () => {
+    await db.insert(tokens).values({ tokenId: 'lovelace', name: 'ADA' })
+    await db.insert(airdrops).values({ id: 'native', creatorStakeKey: 'x', tokenId: 'lovelace', txCount: 1, status: 'active', totalQty: '1', recipientCount: 0 })
+    await db.insert(airdropTxs).values({ txHash: tx(8), airdropId: 'native', recipientCount: 0, totalQty: '0' })
+
+    await expect(runMigration(db, docs(), { dryRun: false })).rejects.toThrow(/tx already stored under another airdrop/)
+    expect(await count(airdropRecipients)).toBe(0) // rolled back
+  })
+
+  it('does not overwrite token metadata newer than the source', async () => {
+    await db.insert(tokens).values({ tokenId: HOSKY, name: 'Synced name', decimals: 2, updatedAt: new Date(1_800_000_000_000) })
+    await runMigration(db, docs(), { dryRun: false })
+    const [t] = await db.select().from(tokens).where(eq(tokens.tokenId, HOSKY))
+    expect(t.name).toBe('Synced name')
+  })
+
+  it('verification reports drift, and the next run repairs it', async () => {
+    await runMigration(db, docs(), { dryRun: false })
+    await db.update(airdropRecipients).set({ qty: '999' }).where(eq(airdropRecipients.stakeKey, BOB))
+    await db.update(airdrops).set({ recipientCount: 5 }).where(eq(airdrops.id, 'a8'))
+
+    const v = await verify(db, docs(), transform(docs()).report)
+    expect(v.ok).toBe(false)
+    expect(v.diffs).toEqual(
+      expect.arrayContaining([
+        `a1: recipient ${tx(1)}|${BOB} qty 999 ≠ source 5`,
+        `a8: recipient_count 5 ≠ source 1`,
+        `a8: recipient_count 5 ≠ its 1 recipient rows`,
+        `a8: total_qty 1 ≠ sum of its recipient rows 999`,
+      ]),
+    )
+
+    // a run repairs the drift (the airdrops' own rows are rewritten from the source)
+    const repaired = await runMigration(db, docs(), { dryRun: false })
+    expect(repaired.verification.ok).toBe(true)
+  })
+
+  it('rolls the whole run back when verification fails', async () => {
+    await runMigration(db, docs(), { dryRun: false })
+    // a8 gets skipped in a later source (zero total) while Postgres still holds it: an unexplained diff
+    const later = SOURCE.map((d) => (d.name.endsWith('/a8') ? airdrop('a8', 1_700_000_700_000, [], { onChain: 0, tokenId: HOSKY }) : d))
+    const changedA1 = later.map((d) => (d.name.endsWith('/a1') ? airdrop('a1', 1_700_000_000_000, [{ stakeKey: ALICE, txHash: tx(1), quantity: 1 }]) : d))
+
+    const run = await runMigration(db, decodeDocuments(changedA1), { dryRun: false })
+    expect(run.committed).toBe(false)
+    expect(run.verification.diffs).toEqual(['a8: skipped in the source but present in Postgres'])
+    const [a1] = await db.select().from(airdrops).where(eq(airdrops.id, 'a1'))
+    expect(a1.totalQty).toBe((BIG + 12n).toString()) // a1's change was rolled back too
+  })
+})
