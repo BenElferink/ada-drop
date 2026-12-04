@@ -44,6 +44,7 @@ import {
   txConfirmation,
 } from "@/functions";
 import {
+  Badge,
   Button,
   Callout,
   IconButton,
@@ -55,9 +56,10 @@ import {
   TR,
   Table,
   type SegmentState,
+  type Tone,
 } from "@/ui";
 import { StepHeading } from "../components";
-import { Summary, SummaryPanel } from "../summary-panel";
+import { FooterAction, Summary, SummaryPanel } from "../summary-panel";
 import {
   ConfirmPopup,
   DownloadIcon,
@@ -653,6 +655,53 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
             : "pending",
     );
 
+    // Display only: which of the step's states to show, read from the payout's own state.
+    const batchMax = progress.batch?.max || 0;
+    const paidCount = processedRecipients.filter(({ txHash }) => !!txHash).length;
+    const phase: "checking" | "ready" | "running" | "failed" | "done" = ended
+      ? "done"
+      : started
+        ? "running"
+        : !ranPreFlightChecks
+          ? "checking"
+          : // the preflight checks stop for good once a payout has started
+            !allowPreFlightChecks && status.type === StatusType.Error
+            ? "failed"
+            : "ready";
+
+    const badge: Record<typeof phase, { tone: Tone; label: string }> = {
+      checking: { tone: "neutral", label: "Checking" },
+      ready: { tone: "accent", label: "Ready" },
+      running: {
+        tone: "accent",
+        label: batchMax ? `Batch ${Math.min(batchCurrent + 1, batchMax)} / ${batchMax}` : "Building",
+      },
+      failed: { tone: "danger", label: "Stopped" },
+      done: { tone: "ok", label: "Done" },
+    };
+
+    // One line in the footer on what happens next.
+    const nextLine =
+      phase === "checking"
+        ? "Checking that your wallet covers the airdrop and the fees…"
+        : phase === "ready"
+          ? status.type === StatusType.Error
+            ? "Your wallet can't cover this payout yet, see the problem above."
+            : status.title === "Insufficient recipients"
+              ? `${totalUnderMin.wallets} wallet(s) under ${ADA["SYMBOL"]}${MIN_ADA_PER_WALLET} are skipped unless you round them up.`
+              : "Next: Build TXs splits the payout into batches, and your wallet asks you to sign each one."
+          : phase === "running"
+            ? !batchMax
+              ? "Building the transactions… keep this window open."
+              : batchCurrent >= batchMax
+                ? "Every batch is submitted. Saving the airdrop history…"
+                : `Sign batch ${batchCurrent + 1} of ${batchMax} in your wallet, then wait for the network to confirm it. Keep this window open.`
+            : phase === "failed"
+              ? paidCount
+                ? `${paidCount} wallet(s) paid, the rest are not. Build TXs again to continue from where it stopped.`
+                : "Nothing was sent. Build TXs again to retry."
+              : "Every transaction is submitted. Download the receipt, then Finish.";
+
     return (
       <>
         <StepHeading
@@ -667,38 +716,64 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
             </>
           }
           action={
-            ended ? (
-              <Button
-                size="lg"
-                className="text-ok"
-                leading={<DownloadIcon />}
-                onClick={downloadReceipt}
-              >
-                Download Receipt
-              </Button>
-            ) : (
-              <Button
-                size="lg"
-                variant="primary"
-                // spinner while the preflight checks run
-                leading={
-                  ranPreFlightChecks ? (
-                    <SendIcon />
-                  ) : (
-                    <Spinner className="size-3.5" label="Running preflight checks" />
-                  )
-                }
-                loading={started}
-                disabled={!ranPreFlightChecks || started || ended}
-                onClick={() => {
-                  runPayout();
-                }}
-              >
-                {started ? "Building TXs…" : "Build TXs"}
-              </Button>
-            )
+            <Badge tone={badge[phase].tone} dot className="mt-1.5">
+              {badge[phase].label}
+            </Badge>
           }
         />
+
+        {/* The step's one primary action lives in the modal footer, always in view; Finish shows once it's done. */}
+        <FooterAction holdNext={!ended}>
+          <p
+            role="status"
+            className="min-w-48 flex-1 text-xs leading-snug text-muted max-sm:basis-full"
+          >
+            {nextLine}
+          </p>
+          {ended ? (
+            <Button
+              size="lg"
+              className="text-ok"
+              leading={<DownloadIcon />}
+              onClick={downloadReceipt}
+            >
+              Download Receipt
+            </Button>
+          ) : (
+            <Button
+              size="lg"
+              variant="primary"
+              // spinner while the preflight checks run
+              leading={
+                ranPreFlightChecks ? (
+                  <SendIcon />
+                ) : (
+                  <Spinner className="size-3.5" label="Running preflight checks" />
+                )
+              }
+              loading={started}
+              disabled={!ranPreFlightChecks || started || ended}
+              onClick={() => {
+                runPayout();
+              }}
+            >
+              {!started
+                ? "Build TXs"
+                : !batchMax
+                  ? "Building TXs…"
+                  : batchCurrent >= batchMax
+                    ? "Saving…"
+                    : `Signing ${batchCurrent + 1} of ${batchMax}…`}
+            </Button>
+          )}
+        </FooterAction>
+
+        {phase === "ready" && !status.message && (
+          <Callout className="w-full" title="Ready to pay">
+            Check the list below, then click Build TXs at the bottom. Your
+            wallet asks you to sign each batch.
+          </Callout>
+        )}
 
         {started && !ended ? (
           <Callout
@@ -726,7 +801,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
         ) : null}
         {ended && status.type !== StatusType.Error && (
           <Callout className="w-full" tone="ok" title="Airdrop complete">
-            You can download a copy of the receipt
+            Download the receipt, then click Finish
           </Callout>
         )}
         <StatusNote
@@ -825,7 +900,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
             ]}
             total={`${totalAmount} + ${serviceFeeAda}`}
             totalHint="Network fees not included"
-            note="Keep this window open until every batch confirms. Back is locked during payout."
+            note="The list is final on this step, so Back is locked: to change it, cancel and start over. Keep this window open until every batch confirms."
           />
         </Summary>
 

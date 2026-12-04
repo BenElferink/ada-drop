@@ -14,7 +14,7 @@ import { CustomListJourney } from './journeys/custom-list'
 import { AirdropMethodType, type FormRef, type PayoutRecipient, type AirdropSettings } from '@/@types'
 import { Button as UiButton, Dialog, IconButton, CloseIcon, Stepper, cn, useTheme } from '@/ui'
 import { createModalHandlers } from '@/ui/use-modal'
-import { SummaryLayout } from './summary-panel'
+import { FooterSlotProvider, SummaryLayout } from './summary-panel'
 import { UNPICKED_STEPS, flowOf, holderKindOf } from './flows'
 
 interface NewAirdropProps {
@@ -77,9 +77,15 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
     return flow?.steps.map((title, i) => ({ stepNumber: i + 1, title })) || []
   }, [step, flow])
 
-  const backDisabled = step === 1 || !!flow?.backLocked.includes(step)
+  // A locked step hides Back rather than showing a dead button; the step says why.
+  const backLocked = !!flow?.backLocked.includes(step)
 
-  const nextDisabled = false
+  // A step can hold Next / Finish while it has its own action in the footer (the payout, until every tx is submitted).
+  const [footerSlot, setFooterSlot] = useState<HTMLElement | null>(null)
+  const [nextHeld, setNextHeld] = useState(false)
+  const footer = useMemo(() => ({ slot: footerSlot, holdNext: setNextHeld }), [footerSlot])
+
+  const nextDisabled = nextHeld
 
   const nextIsComplete = !!flow && step === flow.steps.length
 
@@ -154,6 +160,7 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
                   </IconButton>
                 </div>
 
+                <FooterSlotProvider value={footer}>
                 <SummaryLayout>
                   <div className='mx-auto flex w-full max-w-[680px] flex-col items-center gap-4'>
                     {step === 1 ? (
@@ -199,14 +206,19 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
                   <UiButton size='lg' variant='ghost' onClick={toggleIsWarningOpen}>
                     Cancel
                   </UiButton>
-                  <span className='flex-1' />
-                  <UiButton size='lg' disabled={backDisabled} onClick={decrementStep}>
-                    Back
-                  </UiButton>
-                  <UiButton size='lg' variant='primary' kbd={String.fromCodePoint(0x21b5)} disabled={nextDisabled} onClick={onNext}>
-                    {nextIsComplete ? 'Finish' : 'Next'}
-                  </UiButton>
+                  <div ref={setFooterSlot} className='flex min-w-0 flex-1 flex-wrap items-center justify-end gap-x-2.5 gap-y-2' />
+                  {!backLocked && (
+                    <UiButton size='lg' disabled={step === 1} onClick={decrementStep}>
+                      Back
+                    </UiButton>
+                  )}
+                  {!nextHeld && (
+                    <UiButton size='lg' variant='primary' kbd={String.fromCodePoint(0x21b5)} onClick={onNext}>
+                      {nextIsComplete ? 'Finish' : 'Next'}
+                    </UiButton>
+                  )}
                 </div>
+                </FooterSlotProvider>
               </div>
             </div>
           </div>,
