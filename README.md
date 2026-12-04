@@ -45,6 +45,7 @@ routes through [Drizzle](https://orm.drizzle.team). The browser never sees the c
 | Variable | Description |
 |---|---|
 | `DATABASE_URL` | Postgres connection string, server-only (never `NEXT_PUBLIC_`). A `*.neon.tech` host uses Neon's serverless driver, any other host `node-postgres`. Unset: the app still builds and runs, and the `/api/airdrops` routes answer `503`. |
+| `CRON_SECRET` | Server-only. Vercel sends it as `Authorization: Bearer …` to the weekly `/api/_cron/sync-tokens` job (`vercel.json`), which refreshes the `tokens` rows from the chain. Unset: the route answers `401` to everyone. |
 
 - Schema: [`src/db/schema.ts`](./src/db/schema.ts); SQL migrations in [`src/db/migrations`](./src/db/migrations).
 - Server code gets the database from `getDb()` in [`src/db/client.ts`](./src/db/client.ts), which imports
@@ -71,7 +72,8 @@ The route tests (`npm test`) run against an in-memory [PGlite](https://pglite.de
 
 `npm run db:migrate-firestore` copies the Firestore `airdrops` collection into `tokens`, `airdrops`,
 `airdrop_txs` and `airdrop_recipients`, then verifies every airdrop, tx and recipient against the source.
-It only reads Firestore (REST `GET`s with `NEXT_PUBLIC_FIREBASE_PROJECT_ID` / `NEXT_PUBLIC_FIREBASE_API_KEY`).
+The app itself no longer uses Firebase; only this one-off script does. It only reads Firestore (REST `GET`s with
+`NEXT_PUBLIC_FIREBASE_PROJECT_ID` / `NEXT_PUBLIC_FIREBASE_API_KEY`, set just for the run).
 Loading and verification run in one transaction: any verification diff rolls the whole run back.
 Re-running is safe and, with no new Firestore writes, changes nothing.
 
