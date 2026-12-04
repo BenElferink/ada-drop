@@ -85,7 +85,8 @@ export const Blacklist = forwardRef<FormRef<Data>, BlacklistProps>(({ defaultDat
 
       if (isOk) {
         resolvedRef.current = resolved
-        // a debounced lookup still pending for the old inputs no longer applies: the inputs now hold the resolved values
+        // a debounced lookup still pending for the old inputs no longer applies. The inputs show the resolved values
+        // because <Loading> replaced them during the check, so InputList remounts seeded from `resolved`.
         latestWalletsRef.current = resolved.blacklistWallets
         latestTokensRef.current = resolved.blacklistTokens
         setIsCheckingWallets(false)

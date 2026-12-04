@@ -40,9 +40,8 @@ describe('resolveBlacklist (#117)', () => {
 
     expect(walletsError).toBe(false)
     expect(tokensError).toBe(false)
+    // before the fix the snapshot got the inputs as typed (the address) and, excluding by stake key, paid this wallet
     expect(snapshotSettings(settings, data).blacklistWallets).toEqual([STAKE_KEY])
-    // before the fix the snapshot got the inputs as typed, and excludes by stake key, so this wallet was paid
-    expect(snapshotSettings(settings, inputs).blacklistWallets).toEqual([ADDRESS])
   })
 
   it('an asset fingerprint confirmed before its debounced lookup ran reaches the snapshot as its asset ID', async () => {
