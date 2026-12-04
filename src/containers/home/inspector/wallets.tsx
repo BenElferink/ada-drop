@@ -1,13 +1,13 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { utils, writeFile } from 'xlsx'
 import type { AirdropDetailResponse } from '@/@types'
 import { getExplorerUrl } from '@/functions/getExplorerUrl'
 import { Button, Skeleton } from '@/ui'
 import { formatQuantity, shortKey, tickerLabel } from '../format'
 import { exportName, exportRows } from './lib'
-import { lookupHandles, useHandles, useRecipients } from './use-data'
+import { knownHandles, loadAllRecipients, useHandles, useRecipients } from './use-data'
 
 /** Placeholder rows, the height of a wallet row. */
 export const WalletRowsSkeleton = ({ rows }: { rows: number }) => (
@@ -21,27 +21,57 @@ export const WalletRowsSkeleton = ({ rows }: { rows: number }) => (
   </div>
 )
 
-/** Wallets of one airdrop, or of one of its txs. Mount with a `key` per airdrop + tx. */
-export const Wallets = ({ airdrop, tx, onShowAll }: { airdrop: AirdropDetailResponse; tx: string; onShowAll: () => void }) => {
-  const { items, hasMore, loading, error, loadMore } = useRecipients(airdrop.id, tx)
-  const handles = useHandles(items.map((r) => r.stakeKey))
-  const [exporting, setExporting] = useState<'' | 'csv' | 'xlsx'>('')
-  const { decimals } = airdrop.token
+type BookType = 'csv' | 'xlsx'
 
-  const expected = tx ? airdrop.txs.find((t) => t.txHash === tx)?.recipientCount : airdrop.recipientCount
+/**
+ * Downloads every wallet of the airdrop. Held above the wallet list, so picking a tx keeps the busy state;
+ * closing or switching the airdrop cancels it.
+ */
+export const useExportAll = (airdrop?: AirdropDetailResponse) => {
+  const [exporting, setExporting] = useState<'' | BookType>('')
+  const [error, setError] = useState('')
+  const abortRef = useRef<AbortController | null>(null)
 
-  const download = async (bookType: 'csv' | 'xlsx') => {
+  useEffect(() => () => abortRef.current?.abort(), [])
+
+  const download = async (bookType: BookType) => {
+    if (!airdrop) return
+    const abort = new AbortController()
+    abortRef.current = abort
     setExporting(bookType)
+    setError('')
     try {
-      // Wait for the lookups still running, so the file has every known handle.
-      const known = await lookupHandles(items.map((r) => r.stakeKey))
+      const items = await loadAllRecipients(airdrop.id, airdrop.recipientCount, abort.signal)
       const book = utils.book_new()
-      utils.book_append_sheet(book, utils.aoa_to_sheet(exportRows(items, known, decimals)), 'Wallets')
-      writeFile(book, `${exportName(tickerLabel(airdrop.token), airdrop.createdAt, tx)}.${bookType}`, { bookType })
+      utils.book_append_sheet(book, utils.aoa_to_sheet(exportRows(items, knownHandles(), airdrop.token.decimals)), 'Wallets')
+      writeFile(book, `${exportName(tickerLabel(airdrop.token), airdrop.createdAt)}.${bookType}`, { bookType })
+    } catch (e) {
+      if (!abort.signal.aborted) setError(`Export failed. ${(e as Error).message}`)
     } finally {
       setExporting('')
     }
   }
+
+  return { exporting, error, download }
+}
+
+/** Wallets of one airdrop, or of one of its txs. Mount with a `key` per airdrop + tx. */
+export const Wallets = ({
+  airdrop,
+  tx,
+  exportAll: { exporting, error: exportError, download },
+  onShowAll,
+}: {
+  airdrop: AirdropDetailResponse
+  tx: string
+  exportAll: ReturnType<typeof useExportAll>
+  onShowAll: () => void
+}) => {
+  const { items, hasMore, loading, error, loadMore } = useRecipients(airdrop.id, tx)
+  const handles = useHandles(items.map((r) => r.stakeKey))
+  const { decimals } = airdrop.token
+
+  const expected = tx ? airdrop.txs.find((t) => t.txHash === tx)?.recipientCount : airdrop.recipientCount
 
   return (
     <section aria-label='Wallets'>
@@ -57,12 +87,17 @@ export const Wallets = ({ airdrop, tx, onShowAll }: { airdrop: AirdropDetailResp
           </Button>
         )}
         <span className='flex-1' />
-        <span className='text-2xs text-muted'>Export shown</span>
+        <span className='text-2xs text-muted'>Export all</span>
         {(['csv', 'xlsx'] as const).map((type) => (
-          <Button key={type} size='sm' aria-label={`Export shown wallets as .${type}`} loading={exporting === type && 'overlay'} disabled={!items.length || !!exporting} onClick={() => download(type)}>
+          <Button key={type} size='sm' aria-label={`Export all wallets as .${type}`} loading={exporting === type && 'overlay'} disabled={!airdrop.recipientCount || !!exporting} onClick={() => download(type)}>
             .{type}
           </Button>
         ))}
+        {exportError && (
+          <p role='alert' className='w-full text-xs text-danger'>
+            {exportError}
+          </p>
+        )}
       </div>
 
       <ul>

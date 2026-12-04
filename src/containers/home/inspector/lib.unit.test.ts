@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { averageAmount, exactAmount, exportName, exportRows, readSelection, writeSelection } from './lib'
+import { averageAmount, exactAmount, exportName, exportRows, fetchAllRecipients, readSelection, writeSelection } from './lib'
 
 describe('amounts', () => {
   it('keeps every digit and drops grouping', () => {
@@ -40,7 +40,7 @@ describe('export', () => {
     ])
   })
 
-  it('keeps the on-screen order (biggest first, as the API pages them)', () => {
+  it('keeps the order given (biggest first, as the API pages them)', () => {
     const items = [
       { stakeKey: 'stake1b', txHash: 't2', qty: '20' },
       { stakeKey: 'stake1a', txHash: 't1', qty: '10' },
@@ -50,7 +50,27 @@ describe('export', () => {
   })
 
   it('builds a safe file name', () => {
-    expect(exportName('H/S K', '2026-11-20T00:00:00.000Z', 'abcdef0123456789')).toBe('ada-drop_HSK_2026-11-20_abcdef01')
-    expect(exportName('₳', '2026-11-20T00:00:00.000Z', '')).toBe('ada-drop_token_2026-11-20')
+    expect(exportName('H/S K', '2026-11-20T00:00:00.000Z')).toBe('ada-drop_HSK_2026-11-20')
+    expect(exportName('₳', '2026-11-20T00:00:00.000Z')).toBe('ada-drop_token_2026-11-20')
+  })
+
+  const item = (stakeKey: string) => ({ stakeKey, txHash: 't', qty: '1' })
+  const pages = new Map([
+    [undefined, { items: [item('a'), item('b')], nextCursor: '2' }],
+    ['2', { items: [item('c')], nextCursor: null }],
+  ])
+
+  it('collects every page in order', async () => {
+    const all = await fetchAllRecipients(async (cursor) => pages.get(cursor)!, 3)
+    expect(all.map((r) => r.stakeKey)).toEqual(['a', 'b', 'c'])
+  })
+
+  it('fails instead of returning part of the wallets', async () => {
+    await expect(fetchAllRecipients(async (cursor) => pages.get(cursor)!, 4)).rejects.toThrow('Got 3 of 4')
+    const broken = async (cursor?: string) => {
+      if (cursor) throw new Error('offline')
+      return pages.get(cursor)!
+    }
+    await expect(fetchAllRecipients(broken, 3)).rejects.toThrow('offline')
   })
 })

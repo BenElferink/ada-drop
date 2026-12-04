@@ -150,7 +150,10 @@ const getListedAirdrop = async (db: Db, id: string): Promise<AirdropListItem | n
   return row ? toListItem(row) : null
 }
 
-/** One listed airdrop and its verified transactions (oldest first), or null. */
+/**
+ * One listed airdrop and its verified transactions, biggest payout first (the order batches are signed in),
+ * ties by tx hash; or null.
+ */
 export const getAirdrop = async (db: Db, id: string): Promise<AirdropDetailResponse | null> => {
   const airdrop = await getListedAirdrop(db, id)
   if (!airdrop) return null
@@ -164,7 +167,7 @@ export const getAirdrop = async (db: Db, id: string): Promise<AirdropDetailRespo
     })
     .from(airdropTxs)
     .where(eq(airdropTxs.airdropId, id))
-    .orderBy(asc(airdropTxs.createdAt), asc(airdropTxs.txHash))
+    .orderBy(desc(airdropTxs.totalQty), asc(airdropTxs.txHash))
 
   return { ...airdrop, txs: txs.map((t) => ({ ...t, createdAt: t.createdAt.toISOString() })) }
 }
