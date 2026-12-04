@@ -71,18 +71,27 @@ export const Dreps = forwardRef<FormRef<Data>, DrepsProps>(({ defaultData }, ref
   const latestDrepsRef = useRef<string[]>([])
 
   const nonEmpties = useMemo(() => data.dreps.filter((str) => !!str), [data.dreps])
+  // What the snapshot gets: canonical IDs, each DRep once, even if Next comes before the rows were rewritten
+  // (the shell reads getData() right after validate(), before React re-renders)
+  const canonicalDreps = useMemo(
+    () => [...new Set(nonEmpties.map((str) => normalizeDrepId(str)).flatMap((r) => (r.ok ? [r.drepId] : [])))],
+    [nonEmpties]
+  )
 
   // Back from a later step: list the DReps already chosen, with their links
   useEffect(() => {
     if (!defaultData.dreps.length) return
-    resolveDrepIds(defaultData.dreps).then(({ infos }) => setInfos(infos))
+    resolveDrepIds(defaultData.dreps).then(({ infos }) => {
+      // the user edited the rows meanwhile: their own lookup owns the list now
+      if (!latestDrepsRef.current.length) setInfos(infos)
+    })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   useImperativeHandle(ref, () => ({
     getData: () => ({
       ...data,
-      dreps: nonEmpties,
+      dreps: canonicalDreps,
     }),
     validate: async () => {
       if (!nonEmpties.length) {
