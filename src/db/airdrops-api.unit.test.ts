@@ -1,5 +1,6 @@
 import path from 'node:path'
 import { PGlite } from '@electric-sql/pglite'
+import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/pglite'
 import { migrate } from 'drizzle-orm/pglite/migrator'
 import type { NextApiRequest, NextApiResponse } from 'next'
@@ -17,7 +18,7 @@ import recipientsRoute from '@/pages/api/airdrops/[airdrop_id]/recipients'
 import monthsRoute from '@/pages/api/airdrops/months'
 import { READ_CACHE_CONTROL } from './api'
 import * as schema from './schema'
-import { ALICE, BOB, HOSKY, SEED, seed } from './seed-data'
+import { ALICE, BOB, CAROL, HOSKY, SEED, seed } from './seed-data'
 import type { Db } from './types'
 
 let currentDb: Db | null = null
@@ -105,6 +106,13 @@ describe('migrations', () => {
     await expect(db.insert(schema.airdrops).values({ ...row, id: 'x-1', status: 'pending', txCount: 1 })).rejects.toThrow()
     await expect(db.insert(schema.airdrops).values({ ...row, id: 'x-2', status: 'completed', txCount: 0 })).rejects.toThrow()
   })
+
+  it('keeps legacy airdrops completed, with no txs or recipients counted', async () => {
+    const row = { createdAt: new Date(), creatorStakeKey: ALICE, tokenId: 'lovelace', legacy: true }
+    await expect(db.insert(schema.airdrops).values({ ...row, id: 'x-3', status: 'pending' })).rejects.toThrow()
+    await expect(db.insert(schema.airdrops).values({ ...row, id: 'x-4', status: 'completed', txCount: 1 })).rejects.toThrow()
+    await expect(db.insert(schema.airdrops).values({ ...row, id: 'x-5', status: 'completed', recipientCount: 2 })).rejects.toThrow()
+  })
 })
 
 describe('GET /api/airdrops', () => {
@@ -124,6 +132,7 @@ describe('GET /api/airdrops', () => {
       totalQty: '123456789012345678901234567890',
       recipientCount: 1,
       txCount: 1,
+      legacy: false,
     })
     expect(r.body.items.find((i) => i.id === 'a-nov-20')?.method).toBeNull()
   })
@@ -246,5 +255,46 @@ describe('schema', () => {
   it('stores quantities beyond 2^53 exactly', async () => {
     const { rows } = await client.query<{ total: string }>("SELECT sum(qty)::text AS total FROM airdrop_recipients WHERE airdrop_id = 'a-oct-05'")
     expect(rows[0].total).toBe('123456789012345678901234567890')
+  })
+})
+
+describe('legacy airdrops (summaries copied from Firestore)', () => {
+  const LEGACY = { id: 'a-legacy', createdAt: new Date('2023-03-28T10:40:41.309Z'), creatorStakeKey: CAROL, tokenId: 'lovelace', method: null, totalQty: '406050696', recipientCount: 0, txCount: 0, status: 'completed' as const, legacy: true }
+
+  beforeAll(async () => {
+    await db.insert(schema.airdrops).values(LEGACY)
+  })
+
+  afterAll(async () => {
+    await db.delete(schema.airdrops).where(eq(schema.airdrops.id, LEGACY.id))
+  })
+
+  it('are listed with their recorded total, flagged legacy', async () => {
+    const r = await call<AirdropListResponse>(listRoute, { month: '2023-03' })
+    expect(r.status).toBe(200)
+    expect(r.body.items).toEqual([
+      {
+        id: 'a-legacy',
+        createdAt: '2023-03-28T10:40:41.309Z',
+        creatorStakeKey: CAROL,
+        token: expect.objectContaining({ id: 'lovelace' }),
+        method: null,
+        totalQty: '406050696',
+        recipientCount: 0,
+        txCount: 0,
+        legacy: true,
+      },
+    ])
+    expect(await call<AirdropMonthsResponse>(monthsRoute)).toMatchObject({ body: expect.arrayContaining([{ month: '2023-03', count: 1 }]) })
+    expect(await listAll({ q: CAROL })).toContain('a-legacy')
+  })
+
+  it('open with no txs, and an empty recipients page', async () => {
+    const detail = await call<AirdropDetailResponse>(detailRoute, { airdrop_id: 'a-legacy' })
+    expect(detail.status).toBe(200)
+    expect(detail.body).toMatchObject({ id: 'a-legacy', legacy: true, totalQty: '406050696', txs: [] })
+    const recipients = await call<AirdropRecipientsResponse>(recipientsRoute, { airdrop_id: 'a-legacy' })
+    expect(recipients.status).toBe(200)
+    expect(recipients.body).toEqual({ items: [], nextCursor: null })
   })
 })

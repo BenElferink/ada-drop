@@ -126,6 +126,15 @@ const Body = ({ detail, error, retry, version }: { detail?: AirdropDetailRespons
       </div>
     )
 
+  if (detail.legacy)
+    return (
+      <div className='px-4! py-4!'>
+        <Callout title='No transaction details were recorded.'>
+          Ada Drop kept only this airdrop's total, so its wallets and transactions can't be listed.
+        </Callout>
+      </div>
+    )
+
   const selected = known ? tx : ''
 
   return (

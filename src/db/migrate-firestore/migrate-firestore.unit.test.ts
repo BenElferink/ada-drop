@@ -8,6 +8,7 @@ import * as schema from '../schema'
 import { airdropRecipients, airdrops, airdropTxs, tokens } from '../schema'
 import type { Db } from '../types'
 import { decodeDocuments, listCollection, type FsDocument, type FsValue } from './firestore-rest'
+import { recordVerifiedTx } from '../queries/airdropWrites'
 import { runMigration, totalChanges, transform, verify } from './index'
 
 // ---------- fixtures ----------
@@ -31,6 +32,7 @@ const tx = (n: number) => n.toString(16).padStart(64, '0')
 const HOSKY = 'a0028f350aaabe0545fdcb56b039bfb08e4bb4d8c4d7c3c7d481c235484f534b59'
 const ALICE = 'stake1alice'
 const BOB = 'stake1bob'
+const OLD_TOKEN = 'cafe0001' // seen only in a legacy document
 const CAROL = 'stake1carol'
 
 type R = { stakeKey: string; txHash: string; quantity: number | bigint }
@@ -78,9 +80,9 @@ const SOURCE: FsDocument[] = [
     { stakeKey: ALICE, txHash: tx(3), quantity: 20 },
     { stakeKey: CAROL, txHash: tx(4), quantity: 9 },
   ], { tokenId: HOSKY, name: 'Hosky old', ticker: 'HOSKY', decimals: 0, thumb: 'ipfs://old' }),
-  // no recipients → skipped
+  // no recipients → legacy, summary only; a float total is rounded
   airdrop('a5', 1_700_000_400_000, [], { onChain: 406050696.09999996 }),
-  // zero total → skipped
+  // no recipients and a zero total → legacy too
   airdrop('a6', 1_700_000_500_000, [], { onChain: 0 }),
   // invalid quantity → skipped whole
   airdrop('a7', 1_700_000_600_000, [{ stakeKey: ALICE, txHash: tx(7), quantity: 1.5 }], { onChain: 2 }),
@@ -92,6 +94,8 @@ const SOURCE: FsDocument[] = [
     decimals: 2,
     thumb: 'ipfs://new',
   }),
+  // legacy, of a token no other document has: its token row is created
+  airdrop('a9', 1_699_000_000_000, [], { onChain: BIG, tokenId: OLD_TOKEN, name: 'Old', ticker: 'OLD', decimals: 0, thumb: '' }),
 ]
 
 const docs = () => decodeDocuments(SOURCE)
@@ -126,14 +130,33 @@ describe('transform', () => {
   const plan = transform(docs())
   const r = plan.report
 
-  it('skips documents with no recipients, zero totals, invalid data or only duplicate txs', () => {
+  it('skips only invalid documents and those whose every tx is a duplicate', () => {
     expect(r.skipped.map((s) => [s.id, s.reason])).toEqual([
       ['a7', 'invalid'],
       ['a3', 'duplicate'],
-      ['a5', 'no-recipients'],
-      ['a6', 'zero-total'],
     ])
-    expect(plan.airdrops.map((a) => a.id)).toEqual(['a1', 'a2', 'a4', 'a8'])
+    expect(plan.airdrops.map((a) => a.id)).toEqual(['a9', 'a1', 'a2', 'a4', 'a5', 'a6', 'a8'])
+  })
+
+  it('copies documents without recipients as legacy, summary-only airdrops', () => {
+    const legacy = plan.airdrops.filter((a) => a.legacy)
+    expect(legacy).toEqual([
+      { id: 'a9', createdAt: new Date(1_699_000_000_000), creatorStakeKey: 'stake1creator', tokenId: OLD_TOKEN, method: null, totalQty: BIG.toString(), recipientCount: 0, txCount: 0, status: 'completed', legacy: true },
+      { id: 'a5', createdAt: new Date(1_700_000_400_000), creatorStakeKey: 'stake1creator', tokenId: 'lovelace', method: null, totalQty: '406050696', recipientCount: 0, txCount: 0, status: 'completed', legacy: true },
+      { id: 'a6', createdAt: new Date(1_700_000_500_000), creatorStakeKey: 'stake1creator', tokenId: 'lovelace', method: null, totalQty: '0', recipientCount: 0, txCount: 0, status: 'completed', legacy: true },
+    ])
+    expect(plan.airdrops.filter((a) => !a.legacy).every((a) => a.legacy === false)).toBe(true)
+    expect(plan.txs.some((t) => ['a5', 'a6', 'a9'].includes(t.airdropId))).toBe(false)
+    expect(r.legacyRounded).toEqual([{ airdropId: 'a5', recorded: '406050696.09999996', migrated: '406050696' }])
+  })
+
+  it('skips a document without recipients whose total is unusable as invalid', () => {
+    const p = transform(decodeDocuments([airdrop('n1', 1, [], { onChain: -5n }), fsDoc('n2', { stakeKey: 's', timestamp: 2, tokenId: 'lovelace', recipients: [] })]))
+    expect(p.report.skipped).toEqual([
+      { id: 'n1', reason: 'invalid', detail: 'no recipients, and tokenAmount.onChain is not a non-negative number (-5)' },
+      { id: 'n2', reason: 'invalid', detail: 'no recipients, and tokenAmount.onChain is not a non-negative number (undefined)' },
+    ])
+    expect(p.airdrops).toEqual([])
   })
 
   it('sums duplicate (tx, stake key) entries and reports them', () => {
@@ -177,6 +200,7 @@ describe('transform', () => {
   it('takes token metadata from the latest document and reports decimals conflicts', () => {
     expect(plan.tokens).toEqual([
       { tokenId: HOSKY, name: 'HOSKY Token', ticker: 'HOSKY', decimals: 2, thumb: 'ipfs://new', updatedAt: new Date(1_700_000_700_000) },
+      { tokenId: OLD_TOKEN, name: 'Old', ticker: 'OLD', decimals: 0, thumb: '', updatedAt: new Date(1_699_000_000_000) },
       { tokenId: 'lovelace', name: 'ADA', ticker: 'ADA', decimals: 6, thumb: 'https://example.com/ada.png', updatedAt: new Date(1_700_000_500_000) },
     ])
     expect(r.decimalsConflicts).toEqual([{ tokenId: HOSKY, decimals: [0, 2] }])
@@ -184,8 +208,8 @@ describe('transform', () => {
   })
 
   it('counts the source as read', () => {
-    expect(r.source).toEqual({ docs: 8, recipientEntries: 12, txHashes: 6 })
-    expect(r.migrated).toEqual({ tokens: 2, airdrops: 4, txs: 5, recipients: 7 })
+    expect(r.source).toEqual({ docs: 9, recipientEntries: 12, txHashes: 6 })
+    expect(r.migrated).toEqual({ tokens: 3, airdrops: 7, legacy: 3, txs: 5, recipients: 7 })
   })
 })
 
@@ -212,7 +236,7 @@ describe('runMigration', () => {
   it('dry run reports the changes and verification, then rolls back', async () => {
     const run = await runMigration(db, docs(), { dryRun: true, accept: ACCEPT })
     expect(run.committed).toBe(false)
-    expect(run.verification).toMatchObject({ ok: true, checked: { airdrops: 4, txs: 5, recipients: 7, tokens: 2 } })
+    expect(run.verification).toMatchObject({ ok: true, checked: { airdrops: 7, legacy: 3, txs: 5, recipients: 7, tokens: 3 } })
     expect(run.counts.recipients).toEqual({ inserted: 7, updated: 0, deleted: 0 })
     expect(await count(airdrops)).toBe(0)
   })
@@ -222,7 +246,7 @@ describe('runMigration', () => {
     expect(first.committed).toBe(true)
     expect(first.verification).toEqual({
       ok: true,
-      checked: { airdrops: 4, txs: 5, recipients: 7, tokens: 2 },
+      checked: { airdrops: 7, legacy: 3, txs: 5, recipients: 7, tokens: 3 },
       diffs: [],
       accepted: [
         `a4: tx ${tx(3)} dropped, but its recipients (1, total 20) differ from the copy kept in a2 (2, total 27)`,
@@ -231,13 +255,16 @@ describe('runMigration', () => {
       warnings: [],
     })
     expect(first.counts).toEqual({
-      tokens: { inserted: 2, updated: 0, deleted: 0 },
-      airdrops: { inserted: 4, updated: 0, deleted: 0 },
+      tokens: { inserted: 3, updated: 0, deleted: 0 },
+      airdrops: { inserted: 7, updated: 0, deleted: 0 },
       txs: { inserted: 5, updated: 0, deleted: 0 },
       recipients: { inserted: 7, updated: 0, deleted: 0 },
     })
     const [a1] = await db.select().from(airdrops).where(eq(airdrops.id, 'a1'))
     expect(a1.totalQty).toBe((BIG + 12n).toString())
+    expect(a1.legacy).toBe(false)
+    const [a5] = await db.select().from(airdrops).where(eq(airdrops.id, 'a5'))
+    expect(a5).toMatchObject({ legacy: true, totalQty: '406050696', txCount: 0, recipientCount: 0, status: 'completed' })
 
     const second = await runMigration(db, docs(), { dryRun: false, accept: ACCEPT })
     expect(totalChanges(second.counts)).toBe(0)
@@ -309,15 +336,49 @@ describe('runMigration', () => {
     expect(repaired.verification.ok).toBe(true)
   })
 
+  it('turns an airdrop legacy, or back, when its recipients disappear or appear in the source', async () => {
+    await runMigration(db, docs(), { dryRun: false, accept: ACCEPT })
+    const emptied = decodeDocuments(SOURCE.map((d) => (d.name.endsWith('/a8') ? airdrop('a8', 1_700_000_700_000, [], { onChain: 0, tokenId: HOSKY }) : d)))
+    const run = await runMigration(db, emptied, { dryRun: false, accept: ACCEPT })
+    expect(run.verification.diffs).toEqual([])
+    expect(run.committed).toBe(true)
+    expect(run.counts.txs.deleted).toBe(1)
+    const [a8] = await db.select().from(airdrops).where(eq(airdrops.id, 'a8'))
+    expect(a8).toMatchObject({ legacy: true, txCount: 0, recipientCount: 0, totalQty: '0' })
+    expect(totalChanges((await runMigration(db, emptied, { dryRun: false, accept: ACCEPT })).counts)).toBe(0)
+
+    const back = await runMigration(db, docs(), { dryRun: false, accept: ACCEPT })
+    expect(back.verification.diffs).toEqual([])
+    const [again] = await db.select().from(airdrops).where(eq(airdrops.id, 'a8'))
+    expect(again).toMatchObject({ legacy: false, txCount: 1, recipientCount: 1 })
+  })
+
+  it('verifies legacy airdrops against the recorded total and flags tx rows under them', async () => {
+    await runMigration(db, docs(), { dryRun: false, accept: ACCEPT })
+    await db.update(airdrops).set({ totalQty: '1' }).where(eq(airdrops.id, 'a5'))
+    await db.insert(airdropTxs).values({ txHash: tx(50), airdropId: 'a6', recipientCount: 0, totalQty: '0' })
+    const v = await verify(db, docs(), transform(docs()).report, { accept: ACCEPT })
+    expect(v.diffs).toEqual(['a5: total_qty 1 ≠ source 406050696 (legacy)', 'a6: legacy, but Postgres holds 1 txs and 0 recipients for it'])
+  })
+
+  it('refuses to record a tx under a legacy airdrop, and stores nothing', async () => {
+    await runMigration(db, docs(), { dryRun: false, accept: ACCEPT })
+    const claim = { txHash: tx(99), recipients: [{ stakeKey: ALICE, qty: '1' }] }
+    await expect(recordVerifiedTx(db, 'a5', claim, '1')).rejects.toThrow()
+    expect(await db.select().from(airdropTxs).where(eq(airdropTxs.txHash, tx(99)))).toEqual([])
+    const [a5] = await db.select().from(airdrops).where(eq(airdrops.id, 'a5'))
+    expect(a5).toMatchObject({ legacy: true, txCount: 0, recipientCount: 0, totalQty: '406050696' })
+  })
+
   it('rolls the whole run back when verification fails', async () => {
     await runMigration(db, docs(), { dryRun: false, accept: ACCEPT })
-    // a8 gets skipped in a later source (zero total) while Postgres still holds it: an unexplained diff
-    const later = SOURCE.map((d) => (d.name.endsWith('/a8') ? airdrop('a8', 1_700_000_700_000, [], { onChain: 0, tokenId: HOSKY }) : d))
+    // a8 turns invalid in a later source while Postgres still holds it: an unexplained diff
+    const later = SOURCE.map((d) => (d.name.endsWith('/a8') ? airdrop('a8', 1_700_000_700_000, [{ stakeKey: BOB, txHash: tx(8), quantity: 1.5 }], { onChain: 2, tokenId: HOSKY }) : d))
     const changedA1 = later.map((d) => (d.name.endsWith('/a1') ? airdrop('a1', 1_700_000_000_000, [{ stakeKey: ALICE, txHash: tx(1), quantity: 1 }]) : d))
 
     const run = await runMigration(db, decodeDocuments(changedA1), { dryRun: false, accept: ACCEPT })
     expect(run.committed).toBe(false)
-    expect(run.verification.diffs).toEqual(['a8: skipped (zero-total) but present in Postgres'])
+    expect(run.verification.diffs).toEqual(['a8: skipped (invalid) but present in Postgres'])
     const [a1] = await db.select().from(airdrops).where(eq(airdrops.id, 'a1'))
     expect(a1.totalQty).toBe((BIG + 12n).toString()) // a1's change was rolled back too
   })
@@ -337,14 +398,14 @@ describe('runMigration', () => {
     const report = transform(docs()).report
     const lying = {
       ...report,
-      skipped: [...report.skipped, { id: 'a1', reason: 'no-recipients' as const, detail: '' }],
+      skipped: [...report.skipped, { id: 'a1', reason: 'duplicate' as const, detail: '' }],
       sharedTxs: [...report.sharedTxs, { txHash: tx(8), keptIn: 'a1', droppedFrom: 'a8', entries: 1, qty: '1', sameAsKept: true }],
     }
     const v = await verify(db, docs(), lying, { accept: ACCEPT })
     expect(v.diffs).toEqual(
       expect.arrayContaining([
-        'a1: skipped (no-recipients) but present in Postgres',
-        'a1: skipped as no-recipients, but it has 3 recipients and a total of ' + (BIG + 12n).toString(),
+        'a1: skipped (duplicate) but present in Postgres',
+        'a1: skipped as duplicate, but not every tx is recorded by an earlier airdrop',
         `a8: tx ${tx(8)} dropped as kept in a1, but Postgres has no such tx there`,
       ]),
     )
@@ -373,18 +434,16 @@ describe('runMigration', () => {
     expect(await snapshot()).toEqual(before)
   })
 
-  it('flags zero-total documents that still record recipients, and unparseable quantities, as diffs', async () => {
+  it('migrates a zero-total document that records recipients by their sum, and flags unparseable quantities', async () => {
     const odd = decodeDocuments([
       ...SOURCE,
       airdrop('z1', 1_700_000_800_000, [{ stakeKey: ALICE, txHash: tx(10), quantity: 4 }], { onChain: 0 }),
     ])
     const plan = transform(odd)
-    expect(plan.report.skipped).toContainEqual({ id: 'z1', reason: 'zero-total', detail: 'tokenAmount.onChain is 0 (hidden on the homepage); 1 recipients' })
+    expect(plan.report.recordedTotalGaps).toContainEqual({ airdropId: 'z1', recorded: '0', migrated: '4', kind: 'over' })
 
-    const failed = await runMigration(db, odd, { dryRun: false, accept: ACCEPT })
-    expect(failed.verification.diffs).toEqual(['z1: skipped as zero-total (tokenAmount.onChain 0), but records 1 recipients'])
-    expect(failed.committed).toBe(false)
-    const ok = await runMigration(db, odd, { dryRun: false, accept: [...ACCEPT, 'zero-total-with-recipients'] })
+    const ok = await runMigration(db, odd, { dryRun: false, accept: ACCEPT })
+    expect(ok.verification.diffs).toEqual([])
     expect(ok.committed).toBe(true)
 
     // a quantity verify can't parse (transform would skip the doc as invalid; here the report is forged to migrate it)

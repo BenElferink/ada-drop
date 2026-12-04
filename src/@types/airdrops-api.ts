@@ -13,7 +13,12 @@ export interface AirdropTokenInfo {
   thumb: string // URL or ipfs:// reference; may be ''
 }
 
-/** GET /api/airdrops → items[] */
+/**
+ * GET /api/airdrops → items[]
+ * `legacy`: a summary copied from Firestore, which recorded no transactions or recipients for it
+ * (2022-12 → 2025-02). `totalQty` is the recorded total; `recipientCount` and `txCount` are 0 because
+ * they were not recorded, so show them as unknown; it has no txs or recipients to list.
+ */
 export interface AirdropListItem {
   id: string
   createdAt: string
@@ -23,6 +28,7 @@ export interface AirdropListItem {
   totalQty: string
   recipientCount: number
   txCount: number
+  legacy: boolean
 }
 
 /** A paged list. `nextCursor` is null on the last page; pass it back as `cursor=` for the next one. */

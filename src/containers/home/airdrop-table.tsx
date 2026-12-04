@@ -54,7 +54,10 @@ export const AirdropRow = ({
   selected: boolean
   onOpen: () => void
 }) => {
-  const { token, createdAt, totalQty, method, creatorStakeKey, recipientCount, txCount } = airdrop
+  const { token, createdAt, totalQty, method, creatorStakeKey, recipientCount, txCount, legacy } = airdrop
+  // Legacy airdrops (copied from Firestore) recorded only their total: their counts are unknown.
+  const count = (n: number) => (legacy ? '—' : n.toLocaleString('en-US'))
+  const unknown = legacy ? 'Not recorded' : undefined
 
   const amount = (
     <span className='flex min-w-0 items-center gap-2'>
@@ -83,15 +86,19 @@ export const AirdropRow = ({
       <span title={creatorStakeKey} className='truncate font-mono text-xs text-muted @max-lg:hidden'>
         {shortKey(creatorStakeKey)}
       </span>
-      <span className='text-right font-mono @max-lg:hidden'>{recipientCount.toLocaleString('en-US')}</span>
-      <span className='text-right font-mono text-muted @max-lg:hidden'>{txCount.toLocaleString('en-US')}</span>
+      <span title={unknown} className='text-right font-mono @max-lg:hidden'>
+        {count(recipientCount)}
+      </span>
+      <span title={unknown} className='text-right font-mono text-muted @max-lg:hidden'>
+        {count(txCount)}
+      </span>
 
       <span className='mt-1 flex justify-between gap-3 font-mono text-2xs text-muted @lg:hidden'>
         <span>
           {dateLabel(createdAt)} · {shortKey(creatorStakeKey)}
         </span>
         <span className='whitespace-nowrap'>
-          {recipientCount.toLocaleString('en-US')} w · {txCount.toLocaleString('en-US')} tx
+          {count(recipientCount)} w · {count(txCount)} tx
         </span>
       </span>
     </button>
