@@ -16,7 +16,7 @@ function Layout({ children }: PropsWithChildren) {
         <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
         <FontLinks />
         <link rel='manifest' href='/manifest.json' />
-        <link rel='icon' href='/assets/cardano.svg' type='image/svg' />
+        <link rel='icon' href='/assets/cardano.svg' type='image/svg+xml' />
         <meta name='viewport' content='width=device-width, initial-scale=1' />
         <meta name='author' content='Ben Elferink' />
         <meta name='keywords' content='cardano, ada, blockchain, airdrop, tool, coin, token, nft, web3' />

@@ -45,7 +45,7 @@ export const HISTORIC_DATA_MESSAGES = {
 }
 
 export const LINKS = {
-  GET_WALLET: 'https://www.cardanocube.com/categories/wallets',
+  GET_WALLET: 'https://www.adastack.io/section/wallets',
 }
 
 export const ERROR_TYPES = {

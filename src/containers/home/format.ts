@@ -28,7 +28,7 @@ export const dateLabel = (iso: string): string => iso.slice(0, 10)
 export const totalCount = (months: AirdropMonthCount[]): number => months.reduce((sum, m) => sum + m.count, 0)
 
 export const methodLabel = (method: AirdropMethodCode | null): string =>
-  method === 'holders' ? 'Holders' : method === 'delegators' ? 'Delegators' : method === 'custom' ? 'Custom' : '—'
+  method === 'holders' ? 'Holders' : method === 'delegators' ? 'Delegators' : method === 'custom' ? 'Custom' : ''
 
 export const tickerLabel = (token: AirdropTokenInfo): string => token.ticker || token.name || `${token.id.slice(0, 8)}…`
 
