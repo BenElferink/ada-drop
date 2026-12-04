@@ -40,7 +40,9 @@ const rawWhole = (v: Decoded | undefined): bigint => {
 const rawLegacyTotal = (doc: SourceDoc): bigint => {
   const v = at(doc.data.tokenAmount, 'onChain')
   if (typeof v === 'bigint' && v >= 0n) return v
-  if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return BigInt(Math.round(v))
+  // Rounded from the decimal text (half up), not with Math.round as transform.ts does.
+  const m = typeof v === 'number' && v >= 0 ? /^(\d+)(?:\.(\d))?\d*$/.exec(String(v)) : null
+  if (m) return BigInt(m[1]) + (m[2] && m[2] >= '5' ? 1n : 0n)
   throw new Error(`unparseable legacy total ${String(v)}`)
 }
 

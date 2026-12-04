@@ -25,6 +25,8 @@ export interface MigrationReport {
   recordedTotalGaps: { airdropId: string; recorded: string; migrated: string; kind: RecordedGapKind }[]
   /** Legacy airdrops whose recorded total is not a whole number: stored rounded to the nearest unit. */
   legacyRounded: { airdropId: string; recorded: string; migrated: string }[]
+  /** Legacy airdrops of the same creator, token and total within an hour: possibly saved twice, but with no txs to tell, both are kept. */
+  legacyLookalikes: { airdropId: string; earlier: string; seconds: number; totalQty: string }[]
 }
 
 /** float: the recorded total is not a whole number · missing: none recorded · under / over: the recipients add up to less / more than recorded. */
@@ -158,6 +160,7 @@ export const transform = (docs: SourceDoc[]): MigrationPlan => {
     decimalsMissing: [],
     recordedTotalGaps: [],
     legacyRounded: [],
+    legacyLookalikes: [],
   }
 
   const parsed: ParsedAirdrop[] = []
@@ -278,6 +281,15 @@ export const transform = (docs: SourceDoc[]): MigrationPlan => {
               : 'over'
       report.recordedTotalGaps.push({ airdropId: a.id, recorded, migrated: totalQty.toString(), kind })
     }
+  }
+
+  const legacyRows = airdrops.filter((a) => a.legacy) // oldest first
+  for (const [i, a] of legacyRows.entries()) {
+    const earlier = legacyRows
+      .slice(0, i)
+      .findLast((b) => b.creatorStakeKey === a.creatorStakeKey && b.tokenId === a.tokenId && b.totalQty === a.totalQty)
+    const seconds = earlier ? (a.createdAt!.getTime() - earlier.createdAt!.getTime()) / 1000 : Infinity
+    if (earlier && seconds <= 3600) report.legacyLookalikes.push({ airdropId: a.id, earlier: earlier.id, seconds, totalQty: a.totalQty! })
   }
 
   // Token metadata: the latest document for each token wins (every document, migrated or not).

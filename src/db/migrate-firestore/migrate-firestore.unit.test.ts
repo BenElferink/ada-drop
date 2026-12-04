@@ -148,6 +148,14 @@ describe('transform', () => {
     expect(plan.airdrops.filter((a) => !a.legacy).every((a) => a.legacy === false)).toBe(true)
     expect(plan.txs.some((t) => ['a5', 'a6', 'a9'].includes(t.airdropId))).toBe(false)
     expect(r.legacyRounded).toEqual([{ airdropId: 'a5', recorded: '406050696.09999996', migrated: '406050696' }])
+    expect(r.legacyLookalikes).toEqual([])
+  })
+
+  it('reports legacy airdrops that look saved twice, and keeps both', () => {
+    const twice = [airdrop('t1', 1_000_000, [], { onChain: 50n }), airdrop('t2', 1_004_000, [], { onChain: 50n }), airdrop('t3', 9_000_000, [], { onChain: 50n })]
+    const p = transform(decodeDocuments(twice))
+    expect(p.airdrops.map((a) => a.id)).toEqual(['t1', 't2', 't3'])
+    expect(p.report.legacyLookalikes).toEqual([{ airdropId: 't2', earlier: 't1', seconds: 4, totalQty: '50' }])
   })
 
   it('skips a document without recipients whose total is unusable as invalid', () => {

@@ -79,6 +79,8 @@ const printReport = (r: MigrationReport) => {
   for (const s of r.sharedTxs) console.log(`  ${s.txHash} kept in ${s.keptIn}, dropped from ${s.droppedFrom} (${s.sameAsKept ? 'identical recipients' : 'DIFFERENT recipients'})`)
   if (r.decimalsMissing.length) console.log(`Decimals: no valid decimals for ${r.decimalsMissing.join(', ')}: stored as 0`)
   if (r.decimalsConflicts.length) console.log(`Decimals: ${r.decimalsConflicts.map((c) => `${c.tokenId} ${c.decimals.join('/')}`).join('; ')}`)
+  for (const l of r.legacyLookalikes)
+    console.log(`Lookalike: legacy ${l.airdropId} matches ${l.earlier} (creator, token, total ${l.totalQty}) ${l.seconds}s later; both kept`)
   for (const l of r.legacyRounded) console.log(`Rounded:  legacy ${l.airdropId} records a total of ${l.recorded}: stored as ${l.migrated}`)
   const gaps = Object.entries(Object.groupBy(r.recordedTotalGaps, (g) => g.kind)).map(([k, v]) => `${k} ${v!.length}`)
   console.log(`Info:     ${r.recordedTotalGaps.length} migrated airdrops record a tokenAmount.onChain that differs from their recipients' sum (${gaps.join(', ') || 'none'}); total_qty uses the sum`)

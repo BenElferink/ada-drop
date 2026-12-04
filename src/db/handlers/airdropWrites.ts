@@ -73,13 +73,15 @@ export const createAirdropRoute = writeRoute<AirdropCreatedResponse>('create-air
 // POST /api/airdrops/:id/txs { txHash, recipients: [{ stakeKey, qty }] }
 // → 201 recorded · 200 already recorded · 202 not on-chain yet (retry after Retry-After seconds)
 // · 422 the tx doesn't match the claim (nothing stored) · 409 the tx is recorded under another airdrop
-// or with other recipients. The claim must list every recipient the tx pays (see verifyAirdropTx).
+// or with other recipients, or the airdrop is legacy. The claim must list every recipient the tx pays (see verifyAirdropTx).
 export const recordAirdropTxRoute = writeRoute<AirdropTxRecordResponse>('record-airdrop-tx', 30, async (db, req, res) => {
   const airdropId = airdropIdParam(req)
   const claim = parseTxClaim(jsonBody(req))
 
   const airdrop = await getAirdropRow(db, airdropId)
   if (!airdrop) throw new HttpError(404, 'Not found')
+  // Legacy airdrops are summaries copied from Firestore: they take no txs (and spend no chain lookups).
+  if (airdrop.legacy) throw new HttpError(409, 'Legacy airdrops take no new transactions')
 
   const alreadyRecorded = async () => {
     const owner = await recordedTxAirdropId(db, claim.txHash)
@@ -124,6 +126,8 @@ export const recordAirdropTxRoute = writeRoute<AirdropTxRecordResponse>('record-
 export const completeAirdropRoute = writeRoute<AirdropCompleteResponse>('complete-airdrop', 30, async (db, req, res) => {
   const id = airdropIdParam(req)
   if (await completeAirdrop(db, id)) return res.status(200).json({ id, status: 'completed' })
-  if (!(await getAirdropRow(db, id))) throw new HttpError(404, 'Not found')
+  const airdrop = await getAirdropRow(db, id)
+  if (!airdrop) throw new HttpError(404, 'Not found')
+  if (airdrop.legacy) throw new HttpError(409, 'Legacy airdrops are already completed')
   throw new HttpError(409, 'Airdrop has no verified transactions yet')
 })
