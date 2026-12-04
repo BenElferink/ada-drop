@@ -19,6 +19,8 @@ describe('fixedQuickPick', () => {
           const percent = toTokenAmount(String(p), AmountType.Percent, d, balance)
           const { tokenAmount } = fixedQuickPick(p, d, balance)
           expect(tokenAmount, `${p}% of ${balance} at ${d} decimals`).toEqual(percent)
+          // and that is exactly the share of the balance, floored to a whole unit (an oracle without floats)
+          expect(tokenAmount.onChain).toBe(Number((BigInt(balance) * BigInt(p)) / 100n))
           expect(tokenAmount.decimals).toBe(d)
         }
   })
