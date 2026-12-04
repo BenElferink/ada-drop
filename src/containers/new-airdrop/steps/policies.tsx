@@ -7,7 +7,7 @@ import { Disclosure, ErrorNote, Hint, LabeledInput, Loading, PlusIcon, StepHeadi
 import { deepClone } from '@/functions/deepClone'
 import { INIT_POLICY_SETTINGS, INIT_RANK_POINTS, INIT_TRAIT_POINTS, INIT_WHALE_POINTS } from '@/constants'
 import type { FormRef, PolicyKind, PolicyRankOptions, PolicySettings, PolicyTraitOptions, PolicyWhaleOptions } from '@/@types'
-import { hasPointsOn, isPolicyIdShaped, kindOfTokens, pointsPlacement, showsWeight, toPolicySettings } from '../helpers/policy-settings'
+import { hasPointsOn, isPolicyIdShaped, kindOfTokens, pointsPlacement, toPolicySettings, weightVisibility } from '../helpers/policy-settings'
 
 type Data = PolicySettings
 
@@ -30,6 +30,7 @@ const LOOKUP_DELAY_MS = 500
 export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData }, ref) => {
   const [isLoading, setIsLoading] = useState(false)
   const [errors, setErrors] = useState<{ [key: string]: string }>({ message: '' })
+  const [notice, setNotice] = useState('')
   const [data, setData] = useState({
     ...deepClone(defaultData),
     policies: defaultData['policies'].length ? defaultData['policies'] : [deepClone(INIT_POLICY_SETTINGS)],
@@ -39,13 +40,24 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
 
   // Each policy is looked up once while typing, to show the fields its holders can earn by (see `pointsPlacement`).
   const [kinds, setKinds] = useState<Record<string, PolicyKind | 'checking'>>({})
+  // the latest answers, ahead of the render that shows them (see `validate`)
+  const latestKinds = useRef<Record<string, PolicyKind | 'checking'>>({})
   const lookedUp = useRef(new Set<string>())
   const [openPoints, setOpenPoints] = useState<Record<number, boolean>>({})
 
-  const kindOf = (policyId: string): PolicyKind => {
-    const k = kinds[policyId]
-    return !k || k === 'checking' ? 'unknown' : k
+  const setKind = (id: string, kind: PolicyKind | 'checking') => {
+    latestKinds.current = { ...latestKinds.current, [id]: kind }
+    setKinds((prev) => ({ ...prev, [id]: kind }))
   }
+
+  const kindIn =
+    (from: Record<string, PolicyKind | 'checking'>) =>
+    (policyId: string): PolicyKind => {
+      const k = from[policyId]
+      return !k || k === 'checking' ? 'unknown' : k
+    }
+  const kindOf = kindIn(kinds)
+  const shownWeights = weightVisibility(data.policies, kindOf)
 
   useEffect(() => {
     const ids = data.policies.map(({ policyId }) => policyId).filter((id) => isPolicyIdShaped(id) && !lookedUp.current.has(id))
@@ -55,15 +67,15 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
       for (const id of ids) {
         if (lookedUp.current.has(id)) continue
         lookedUp.current.add(id)
-        setKinds((prev) => ({ ...prev, [id]: 'checking' }))
+        setKind(id, 'checking')
 
         api.policy
           .getData(id)
-          .then(({ tokens }) => setKinds((prev) => ({ ...prev, [id]: kindOfTokens(tokens) })))
+          .then(({ tokens }) => setKind(id, kindOfTokens(tokens)))
           .catch(() => {
             // unknown shows every field; the next edit tries again, and Next still verifies the ID
             lookedUp.current.delete(id)
-            setKinds((prev) => ({ ...prev, [id]: 'unknown' }))
+            setKind(id, 'unknown')
           })
       }
     }, LOOKUP_DELAY_MS)
@@ -83,6 +95,7 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
       }
 
       setIsLoading(true)
+      setNotice('')
       // setErrors({ message: '' })
 
       let isOk = true
@@ -98,7 +111,16 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
       }
 
       setIsLoading(false)
-      return isOk
+      if (!isOk) return false
+
+      // A lookup that answered while verifying can hide or show a Weight the creator hasn't seen yet: show it first.
+      const shownNow = weightVisibility(data.policies, kindIn(latestKinds.current))
+      if (shownNow.some((shown, idx) => shown !== shownWeights[idx])) {
+        setNotice('Policy details just loaded: check the fields, then press Next again.')
+        return false
+      }
+
+      return true
     },
   }))
 
@@ -113,9 +135,17 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
         description='Enter the Policy IDs of the NFTs or tokens you wish to airdrop to their holders. NFT collections can also earn trait, rank and whale points.'
       />
       {!!errors.message && <ErrorNote message={errors.message} />}
+      {!!notice && <ErrorNote message={notice} />}
 
       {data.policies?.map(({ policyId, weight, withTraits, traitOptions, withRanks, rankOptions, withWhales, whaleOptions }, policyIdx) => (
-        <div key={`policy-${policyIdx}-${data.policies.length}`} className='flex w-full flex-col gap-4 rounded-[10px] border border-line p-4'>
+        <div
+          key={`policy-${policyIdx}-${data.policies.length}`}
+          className='flex w-full flex-col gap-4 rounded-[10px] border border-line p-4'
+          // Enter on the "NFT points" toggle opens it, instead of reaching the modal's "Next" key handler
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && (e.target as HTMLElement).hasAttribute('aria-expanded')) e.stopPropagation()
+          }}
+        >
           <div className='flex flex-wrap items-start gap-3'>
             <LabeledInput
               label='Policy ID'
@@ -139,7 +169,7 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
               }}
             />
 
-            {showsWeight(kindOf(policyId), nonEmpties.length, data.policies[policyIdx]) && (
+            {shownWeights[policyIdx] && (
               <LabeledInput
                 label='Weight'
                 wrapperClassName='w-24'
@@ -193,10 +223,13 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
           ) : null}
 
           <Disclosure
-            collapsible={pointsPlacement(kindOf(policyId)) === 'collapsed' && !hasPointsOn(data.policies[policyIdx])}
+            collapsible={pointsPlacement(kindOf(policyId)) === 'collapsed'}
             label='NFT points (traits, ranks, whales)'
-            open={!!openPoints[policyIdx]}
-            onToggle={() => setOpenPoints((prev) => ({ ...prev, [policyIdx]: !prev[policyIdx] }))}
+            // points that are on are never hidden
+            open={!!openPoints[policyIdx] || hasPointsOn(data.policies[policyIdx])}
+            onToggle={() => {
+              if (!hasPointsOn(data.policies[policyIdx])) setOpenPoints((prev) => ({ ...prev, [policyIdx]: !prev[policyIdx] }))
+            }}
           >
             <div className='flex flex-col gap-4'>
               <div className='flex flex-col gap-3'>

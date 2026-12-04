@@ -35,6 +35,12 @@ export const pointsPlacement = (kind: PolicyKind): 'open' | 'collapsed' => (kind
  */
 export const showsWeight = (kind: PolicyKind, policyCount: number, policy: Policy) => kind !== 'token' || policyCount >= 2 || hasPointsOn(policy)
 
+/** Per row, whether the policies step shows Weight. The step renders from this, and `toPolicySettings` sends from it. */
+export const weightVisibility = (policies: Policy[], kindOf: (policyId: string) => PolicyKind): boolean[] => {
+  const count = policies.filter(({ policyId }) => !!policyId).length
+  return policies.map((obj) => showsWeight(kindOf(obj.policyId), count, obj))
+}
+
 /**
  * What the policies step hands to the snapshot: the old Holder Snapshot rules, unchanged. Rows without a policy ID
  * are dropped, incomplete point rows are dropped and the `with*` flags follow what's left, whatever the policy's kind.
@@ -43,8 +49,9 @@ export const showsWeight = (kind: PolicyKind, policyCount: number, policy: Polic
  */
 export const toPolicySettings = (policies: Policy[], kindOf: (policyId: string) => PolicyKind): Policy[] => {
   const nonEmpties = policies.filter(({ policyId }) => !!policyId)
+  const shown = weightVisibility(nonEmpties, kindOf)
 
-  return nonEmpties.map((obj) => {
+  return nonEmpties.map((obj, idx) => {
     let traitOptions: PolicyTraitOptions[] = []
     if (obj.withTraits && obj.traitOptions) {
       traitOptions = obj.traitOptions.filter((obj) => !!obj.category && !!obj.trait && !!obj.amount)
@@ -62,7 +69,7 @@ export const toPolicySettings = (policies: Policy[], kindOf: (policyId: string) 
 
     return {
       ...obj,
-      weight: showsWeight(kindOf(obj.policyId), nonEmpties.length, obj) ? obj.weight : INIT_POLICY_SETTINGS.weight,
+      weight: shown[idx] ? obj.weight : INIT_POLICY_SETTINGS.weight,
       withTraits: !!traitOptions.length,
       traitOptions,
       withRanks: !!rankOptions.length,

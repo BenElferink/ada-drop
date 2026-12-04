@@ -15,7 +15,7 @@ vi.mock('@/utils/api', () => ({ default: api }))
 vi.mock('@/utils/cswap', () => ({ default: { getFarmers: vi.fn() } }))
 
 import { runSnapshot } from './helpers/run-snapshot'
-import { kindOfTokens, pointsPlacement, showsWeight, toPolicySettings } from './helpers/policy-settings'
+import { kindOfTokens, pointsPlacement, showsWeight, toPolicySettings, weightVisibility } from './helpers/policy-settings'
 import { FLOWS, flowOf } from './flows'
 import { INIT_AIRDROP_SETTINGS, INIT_POLICY_SETTINGS } from '@/constants'
 import { AirdropMethodType } from '@/@types'
@@ -312,6 +312,27 @@ describe('What the policies step detects', () => {
       expect(showsWeight('token', 1, policy(P.ftC, points))).toBe(true)
     }
   })
+})
+
+describe('What the step shows is what it sends', () => {
+  // the step renders Weight from weightVisibility, and toPolicySettings sends from it: typed where shown, 1 where hidden
+  const kindOfs: Record<string, (policyId: string) => PolicyKind> = {
+    detected,
+    unknown,
+    'all nft': () => 'nft',
+    'all token': () => 'token',
+    'all mixed': () => 'mixed',
+  }
+  for (const [label, kindOf] of Object.entries(kindOfs)) {
+    it(`every combination, kinds ${label}`, () => {
+      for (const policies of Object.values(HOLDER_CASES)) {
+        const entered = policies.filter(({ policyId }) => !!policyId)
+        const shown = weightVisibility(policies, kindOf).filter((_, i) => !!policies[i].policyId)
+        const sent = toPolicySettings(structuredClone(policies), kindOf).map((p) => p.weight)
+        expect(sent).toEqual(entered.map((p, i) => (shown[i] ? p.weight : 1)))
+      }
+    })
+  }
 })
 
 describe('Token & NFT Holders reproduces every old Holder Snapshot combination', () => {

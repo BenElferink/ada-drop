@@ -140,7 +140,7 @@ export const AirdropMethod = forwardRef<FormRef<Data>, AirdropMethodProps>(({ de
             <button
               key={value}
               type='button'
-              aria-pressed={isSelected}
+              aria-current={isSelected ? 'true' : undefined}
               aria-labelledby={`${id}-${idx}-title`}
               aria-describedby={`${id}-${idx}-description`}
               autoFocus={isSelected}
