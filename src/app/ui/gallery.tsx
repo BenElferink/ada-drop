@@ -315,6 +315,12 @@ function Components() {
         <div className='flex flex-col gap-4'>
           <h3 className='text-xl font-semibold tracking-[-0.01em]'>Choose token</h3>
           <Field label='Token'>{(p) => <Input {...p} placeholder='Search your wallet tokens' leading={<SearchIcon />} />}</Field>
+          <p className='text-xs text-muted'>Selecting text above and releasing over the backdrop keeps the dialog open.</p>
+          <form method='dialog'>
+            <Button type='submit' size='sm' variant='ghost'>
+              Close natively (form method=dialog)
+            </Button>
+          </form>
         </div>
       </Dialog>
 

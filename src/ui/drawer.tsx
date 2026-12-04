@@ -28,11 +28,11 @@ export type DrawerProps = {
 
 /** Side or bottom sheet (wallet drawer, mobile inspector). Render it inside a `.console` root. */
 export function Drawer({ open, onClose, title, description, side = 'right', width = 420, footer, dismissible = true, className, children }: DrawerProps) {
-  const modal = useModal(open, onClose, dismissible)
+  const ref = useModal(open, onClose, dismissible)
   const id = useId()
   return (
     <dialog
-      {...modal}
+      ref={ref}
       aria-labelledby={`${id}-title`}
       aria-describedby={description ? `${id}-desc` : undefined}
       style={side === 'bottom' ? undefined : { width: `min(${width}px, 100vw)` }}

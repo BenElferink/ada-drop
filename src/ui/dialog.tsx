@@ -27,11 +27,11 @@ export type DialogProps = {
 
 /** Centered modal. Full-screen on phones. Render it inside a `.console` root. */
 export function Dialog({ open, onClose, title, description, header, footer, size = 'md', dismissible = true, flush, className, children }: DialogProps) {
-  const modal = useModal(open, onClose, dismissible)
+  const ref = useModal(open, onClose, dismissible)
   const id = useId()
   return (
     <dialog
-      {...modal}
+      ref={ref}
       aria-labelledby={`${id}-title`}
       aria-describedby={description ? `${id}-desc` : undefined}
       className={cn(
