@@ -57,6 +57,17 @@ const nextConfig: NextConfig = withTM({
       use: ["style-loader", "css-loader"],
     });
 
+    // Tailwind (Console UI): the app's own global CSS goes through PostCSS
+    config.module.rules.push({
+      test: /\.css$/,
+      include: [path.resolve(__dirname, "src/app")],
+      use: [
+        "style-loader",
+        { loader: "css-loader", options: { importLoaders: 1 } },
+        "postcss-loader",
+      ],
+    });
+
     return config;
   },
 });
