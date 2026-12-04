@@ -132,8 +132,9 @@ export const load = async (db: Db, plan: MigrationPlan): Promise<LoadCounts> => 
           recipientCount: sql`excluded.recipient_count`,
           txCount: sql`excluded.tx_count`,
           status: sql`excluded.status`,
+          legacy: sql`excluded.legacy`,
         },
-        setWhere: changed('airdrops', ['created_at', 'creator_stake_key', 'token_id', 'method', 'total_qty', 'recipient_count', 'tx_count', 'status']),
+        setWhere: changed('airdrops', ['created_at', 'creator_stake_key', 'token_id', 'method', 'total_qty', 'recipient_count', 'tx_count', 'status', 'legacy']),
       })
       .returning(insertedFlag)
     tally(rows, counts.airdrops)

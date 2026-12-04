@@ -247,6 +247,17 @@ describe('POST /api/airdrops/:id/txs', () => {
     expect(chain.getTxOutputs).not.toHaveBeenCalled()
   })
 
+  it('answers 409 for a legacy airdrop without looking up the chain, storing nothing', async () => {
+    await db.insert(tokens).values({ tokenId: 'lovelace', name: 'ADA', decimals: 6 })
+    await db.insert(airdrops).values({ id: 'legacy-1', creatorStakeKey: stakeKeyOf(CREATOR), tokenId: 'lovelace', totalQty: '5', status: 'completed', legacy: true })
+    chain.txs.set(hash(1), payoutTx(hash(1), CREATOR, 'lovelace', [{ stake: A, qty: '100' }]))
+    expect((await postTx('legacy-1', hash(1), claim([A, '100']))).status).toBe(409)
+    expect(chain.getTxOutputs).not.toHaveBeenCalled()
+    expect(await storedTxs('legacy-1')).toEqual([])
+    expect(await callRoute(completeRoute, { method: 'POST', query: { airdrop_id: 'legacy-1' } })).toMatchObject({ status: 409, body: { error: 'Legacy airdrops are already completed' } })
+    expect(await rowOf('legacy-1')).toMatchObject({ legacy: true, txCount: 0, totalQty: '5', status: 'completed' })
+  })
+
   it('answers 404 for an unknown airdrop and 405 for GET', async () => {
     expect((await postTx('nope', hash(1), claim([A, '1']))).status).toBe(404)
     expect((await callRoute(txsRoute, { query: { airdrop_id: 'x' } })).status).toBe(405)

@@ -11,8 +11,9 @@ import { BadRequestError, decodeCursor, encodeCursor } from '../cursor'
 import { airdropRecipients, airdrops, airdropTxs, tokens } from '../schema'
 import type { Db } from '../types'
 
-// Airdrops are public only once at least one of their transactions has been verified on-chain.
-const isListed = gt(airdrops.txCount, 0)
+// Airdrops are public only once at least one of their transactions has been verified on-chain,
+// or when they are legacy summaries copied from Firestore (which recorded no transactions for them).
+const isListed = or(gt(airdrops.txCount, 0), eq(airdrops.legacy, true))!
 
 const listColumns = {
   id: airdrops.id,
@@ -22,6 +23,7 @@ const listColumns = {
   totalQty: airdrops.totalQty,
   recipientCount: airdrops.recipientCount,
   txCount: airdrops.txCount,
+  legacy: airdrops.legacy,
   tokenId: tokens.tokenId,
   tokenName: tokens.name,
   tokenTicker: tokens.ticker,
@@ -37,6 +39,7 @@ type ListRow = {
   totalQty: string
   recipientCount: number
   txCount: number
+  legacy: boolean
   tokenId: string
   tokenName: string
   tokenTicker: string
@@ -53,6 +56,7 @@ const toListItem = (r: ListRow): AirdropListItem => ({
   totalQty: r.totalQty,
   recipientCount: r.recipientCount,
   txCount: r.txCount,
+  legacy: r.legacy,
 })
 
 const MONTH_RE = /^(2\d{3})-(0[1-9]|1[0-2])$/ // 2000-01 .. 2999-12

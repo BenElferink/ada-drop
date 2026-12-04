@@ -8,12 +8,13 @@ import type { Decoded, SourceDoc } from './firestore-rest'
 import type { MigrationReport } from './transform'
 
 /** Diff kinds a run may accept explicitly (they are then listed, not failed). */
-export const ACCEPTABLE = ['invalid', 'shared-diff', 'zero-total-with-recipients'] as const
+export const ACCEPTABLE = ['invalid', 'shared-diff'] as const
 export type Acceptable = (typeof ACCEPTABLE)[number]
 
 export interface VerifyResult {
   ok: boolean
-  checked: { airdrops: number; txs: number; recipients: number; tokens: number }
+  /** `airdrops` includes the `legacy` (summary-only) ones. */
+  checked: { airdrops: number; legacy: number; txs: number; recipients: number; tokens: number }
   diffs: string[]
   /** Diffs of a kind passed in `accept`: reported, not failed. */
   accepted: string[]
@@ -35,9 +36,14 @@ const rawWhole = (v: Decoded | undefined): bigint => {
   throw new Error(`unparseable quantity ${String(v)}`)
 }
 
-const zeroTotal = (doc: SourceDoc) => {
+/** A legacy document's total: as recorded, a float rounded to the nearest whole unit. */
+const rawLegacyTotal = (doc: SourceDoc): bigint => {
   const v = at(doc.data.tokenAmount, 'onChain')
-  return typeof v === 'bigint' ? v === 0n : !(typeof v === 'number' && v)
+  if (typeof v === 'bigint' && v >= 0n) return v
+  // Rounded from the decimal text (half up), not with Math.round as transform.ts does.
+  const m = typeof v === 'number' && v >= 0 ? /^(\d+)(?:\.(\d))?\d*$/.exec(String(v)) : null
+  if (m) return BigInt(m[1]) + (m[2] && m[2] >= '5' ? 1n : 0n)
+  throw new Error(`unparseable legacy total ${String(v)}`)
 }
 
 const rawRecipients = (doc: SourceDoc): Decoded[] => (Array.isArray(doc.data.recipients) ? doc.data.recipients : [])
@@ -85,7 +91,7 @@ export const verify = async (
     }
     return new Map(txsCache.get(doc.id))
   }
-  const checked = { airdrops: 0, txs: 0, recipients: 0, tokens: 0 }
+  const checked = { airdrops: 0, legacy: 0, txs: 0, recipients: 0, tokens: 0 }
 
   const skips = new Map(report.skipped.map((s) => [s.id, s]))
   const dropped = new Map<string, Set<string>>() // doc → tx hashes the report says were kept elsewhere
@@ -145,11 +151,6 @@ export const verify = async (
     if (skip) {
       if (a) diffs.push(`${id}: skipped (${skip.reason}) but present in Postgres`)
       if (skip.reason === 'invalid') flag('invalid', `${id}: not migrated, invalid document: ${skip.detail}`)
-      if (skip.reason === 'zero-total' && !zeroTotal(doc)) diffs.push(`${id}: skipped as zero-total, but tokenAmount.onChain is ${String(at(doc.data.tokenAmount, 'onChain'))}`)
-      if (skip.reason === 'zero-total' && rawRecipients(doc).length)
-        flag('zero-total-with-recipients', `${id}: skipped as zero-total (tokenAmount.onChain ${String(at(doc.data.tokenAmount, 'onChain'))}), but records ${rawRecipients(doc).length} recipients`)
-      if (skip.reason === 'no-recipients' && (zeroTotal(doc) || rawRecipients(doc).length))
-        diffs.push(`${id}: skipped as no-recipients, but it has ${rawRecipients(doc).length} recipients and a total of ${String(at(doc.data.tokenAmount, 'onChain'))}`)
       if (skip.reason === 'duplicate') {
         const txs = [...txsOf(doc).keys()]
         const keptElsewhere = dropped.get(id) ?? new Set()
@@ -158,11 +159,37 @@ export const verify = async (
       continue
     }
 
-    if (zeroTotal(doc)) diffs.push(`${id}: migrated, but tokenAmount.onChain is zero`)
+    migratedTokenIds.add(str(doc.data.tokenId))
+
+    // A document without recipients: a legacy, summary-only airdrop with no tx or recipient rows.
+    if (!rawRecipients(doc).length) {
+      if (!a) {
+        diffs.push(`${id}: missing in Postgres (legacy)`)
+        continue
+      }
+      checked.airdrops++
+      checked.legacy++
+      let want: bigint | null = null
+      try {
+        want = rawLegacyTotal(doc)
+      } catch (error) {
+        diffs.push(`${id}: ${(error as Error).message}`)
+      }
+      if (!a.legacy) diffs.push(`${id}: has no recipients in the source, but is not legacy in Postgres`)
+      if (a.createdAt.getTime() !== Number(doc.data.timestamp)) diffs.push(`${id}: created_at ${a.createdAt.toISOString()} ≠ source ${String(doc.data.timestamp)}`)
+      if (a.creatorStakeKey !== str(doc.data.stakeKey)) diffs.push(`${id}: creator_stake_key ${a.creatorStakeKey} ≠ source ${str(doc.data.stakeKey)}`)
+      if (a.tokenId !== str(doc.data.tokenId)) diffs.push(`${id}: token_id ${a.tokenId} ≠ source ${str(doc.data.tokenId)}`)
+      if (want !== null && BigInt(a.totalQty) !== want) diffs.push(`${id}: total_qty ${a.totalQty} ≠ source ${want} (legacy)`)
+      if (a.recipientCount !== 0 || a.txCount !== 0) diffs.push(`${id}: legacy, but recipient_count ${a.recipientCount} / tx_count ${a.txCount} ≠ 0`)
+      if (a.status !== 'completed') diffs.push(`${id}: status ${a.status} ≠ completed`)
+      if (a.method !== null) diffs.push(`${id}: method ${a.method} ≠ null`)
+      if (pgTxs.get(id)?.length || pgRecipientRows.get(id)) diffs.push(`${id}: legacy, but Postgres holds ${pgTxs.get(id)?.length ?? 0} txs and ${pgRecipientRows.get(id) ?? 0} recipients for it`)
+      continue
+    }
+
     const txsExpected = txsOf(doc)
     for (const t of dropped.get(id) ?? []) txsExpected.delete(t)
     if (!txsExpected.size) diffs.push(`${id}: migrated without any tx of its own`)
-    migratedTokenIds.add(str(doc.data.tokenId))
 
     if (!a) {
       diffs.push(`${id}: missing in Postgres`)
@@ -184,6 +211,7 @@ export const verify = async (
     if (a.recipientCount !== expectedCount) diffs.push(`${id}: recipient_count ${a.recipientCount} ≠ source ${expectedCount}`)
     if (a.txCount !== txsExpected.size) diffs.push(`${id}: tx_count ${a.txCount} ≠ source ${txsExpected.size}`)
     if (a.status !== 'completed') diffs.push(`${id}: status ${a.status} ≠ completed`)
+    if (a.legacy) diffs.push(`${id}: legacy in Postgres, but the source records recipients`)
 
     // Airdrop row vs its own children
     if (BigInt(a.totalQty) !== rowTotal) diffs.push(`${id}: total_qty ${a.totalQty} ≠ sum of its recipient rows ${rowTotal}`)

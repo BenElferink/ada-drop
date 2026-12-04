@@ -11,9 +11,11 @@
 //   --report <file>   write the full report (skips, merges, dropped txs, total gaps) as JSON
 //   --accept <kinds>  comma-separated diff kinds to accept instead of failing: invalid (documents
 //                     that could not be parsed), shared-diff (a tx recorded by two documents with
-//                     different recipients; the earlier one's copy is kept), zero-total-with-recipients
-//                     (a document with a zero or missing total that still records recipients is left
-//                     out). Review them first.
+//                     different recipients; the earlier one's copy is kept). Review them first.
+//
+// Documents without recipients (Firestore stored none before 2025-02) are copied as legacy,
+// summary-only airdrops: their recorded total (a float rounded to a whole unit), no txs or recipients.
+// Only documents whose every tx is already recorded by an earlier one are skipped, as duplicates.
 //   --allow-remote    required when DATABASE_URL is not on localhost (e.g. Neon)
 //
 // Run it only before the app writes airdrops to Postgres: a run rewrites the airdrops it copied
@@ -69,7 +71,7 @@ const readSource = async (): Promise<FsDocument[]> => {
 const printReport = (r: MigrationReport) => {
   const bySkip = Object.entries(Object.groupBy(r.skipped, (s) => s.reason)).map(([k, v]) => `${k} ${v!.length}`)
   console.log(`Source:   ${r.source.docs} airdrops, ${r.source.recipientEntries} recipient entries, ${r.source.txHashes} tx hashes`)
-  console.log(`Migrate:  ${r.migrated.airdrops} airdrops, ${r.migrated.txs} txs, ${r.migrated.recipients} recipients, ${r.migrated.tokens} tokens`)
+  console.log(`Migrate:  ${r.migrated.airdrops} airdrops (${r.migrated.legacy} legacy, summary only), ${r.migrated.txs} txs, ${r.migrated.recipients} recipients, ${r.migrated.tokens} tokens`)
   console.log(`Skipped:  ${r.skipped.length} airdrops (${bySkip.join(', ') || 'none'})`)
   for (const s of r.skipped.filter((x) => x.reason === 'invalid' || x.reason === 'duplicate')) console.log(`  ${s.id} ${s.reason}: ${s.detail}`)
   console.log(`Merged:   ${r.merged.length} duplicate (tx, stake key) entries summed (${r.merged.filter((m) => !m.sameQty).length} with differing quantities)`)
@@ -77,13 +79,16 @@ const printReport = (r: MigrationReport) => {
   for (const s of r.sharedTxs) console.log(`  ${s.txHash} kept in ${s.keptIn}, dropped from ${s.droppedFrom} (${s.sameAsKept ? 'identical recipients' : 'DIFFERENT recipients'})`)
   if (r.decimalsMissing.length) console.log(`Decimals: no valid decimals for ${r.decimalsMissing.join(', ')}: stored as 0`)
   if (r.decimalsConflicts.length) console.log(`Decimals: ${r.decimalsConflicts.map((c) => `${c.tokenId} ${c.decimals.join('/')}`).join('; ')}`)
+  for (const l of r.legacyLookalikes)
+    console.log(`Lookalike: legacy ${l.airdropId} matches ${l.earlier} (creator, token, total ${l.totalQty}) ${l.seconds}s later; both kept`)
+  for (const l of r.legacyRounded) console.log(`Rounded:  legacy ${l.airdropId} records a total of ${l.recorded}: stored as ${l.migrated}`)
   const gaps = Object.entries(Object.groupBy(r.recordedTotalGaps, (g) => g.kind)).map(([k, v]) => `${k} ${v!.length}`)
   console.log(`Info:     ${r.recordedTotalGaps.length} migrated airdrops record a tokenAmount.onChain that differs from their recipients' sum (${gaps.join(', ') || 'none'}); total_qty uses the sum`)
 }
 
 const printVerification = (v: VerifyResult) => {
   const c = v.checked
-  console.log(`Verify:   ${v.ok ? 'OK' : `${v.diffs.length} DIFFS`} (checked ${c.airdrops} airdrops, ${c.txs} txs, ${c.recipients} recipients, ${c.tokens} tokens)`)
+  console.log(`Verify:   ${v.ok ? 'OK' : `${v.diffs.length} DIFFS`} (checked ${c.airdrops} airdrops incl. ${c.legacy} legacy, ${c.txs} txs, ${c.recipients} recipients, ${c.tokens} tokens)`)
   for (const d of v.diffs.slice(0, 50)) console.log(`  ${d}`)
   if (v.diffs.length > 50) console.log(`  … ${v.diffs.length - 50} more (see --report)`)
   for (const a of v.accepted) console.log(`  accepted: ${a}`)
