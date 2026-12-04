@@ -50,15 +50,21 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
 
   const [payoutRecipients, setPayoutRecipients] = useState<PayoutRecipient[]>([])
 
-  const handleClose = () => {
+  // "Finish": nothing to confirm
+  const resetAndClose = () => {
     // reset data
     setStep(1)
     setSettings(deepClone<AirdropSettings>(INIT_AIRDROP_SETTINGS))
     setPayoutRecipients([])
 
     // close modal
-    toggleIsWarningOpen()
-    toggleIsOpen()
+    setIsOpen(false)
+  }
+
+  // "Yes" in the cancel dialog
+  const handleClose = () => {
+    setIsWarningOpen(false)
+    resetAndClose()
   }
 
   const flow = flowOf(settings.airdropMethod)
@@ -86,8 +92,9 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
           setSettings({ ...deepClone<AirdropSettings>(INIT_AIRDROP_SETTINGS), ...formRef.current.getData() })
           setPayoutRecipients([])
         } else if (nextIsComplete) {
-          handleClose()
+          resetAndClose()
           onFinished?.()
+          return // the reset already put the flow on step 1
         } else {
           setSettings((prev) => ({ ...prev, ...formRef.current.getData() }))
         }
