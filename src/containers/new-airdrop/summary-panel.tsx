@@ -19,7 +19,7 @@ export const SummaryLayout = ({ children }: { children: ReactNode }) => {
         <aside
           ref={setSlot}
           aria-label='Summary'
-          className='flex w-[300px] shrink-0 flex-col gap-3.5 border-l border-line bg-surface-2 px-5 py-[22px] empty:hidden max-md:w-full max-md:border-t max-md:border-l-0'
+          className='flex w-[300px] shrink-0 flex-col gap-3.5 border-l border-line bg-surface-2 px-5 py-[22px] empty:hidden max-md:w-full max-md:border-t max-md:border-l-0 md:overflow-y-auto'
         />
       </div>
     </SlotContext.Provider>
@@ -35,10 +35,12 @@ export const Summary = ({ children }: { children: ReactNode }) => {
 interface SummaryPanelProps {
   rows: { label: string; value: ReactNode }[]
   total: ReactNode
+  /** Small muted line under the total. */
+  totalHint?: ReactNode
   note?: ReactNode
 }
 
-export const SummaryPanel = ({ rows, total, note }: SummaryPanelProps) => (
+export const SummaryPanel = ({ rows, total, totalHint, note }: SummaryPanelProps) => (
   <>
     <span className='text-2xs tracking-[0.06em] text-muted uppercase'>Summary</span>
     {rows.map(({ label, value }) => (
@@ -48,6 +50,7 @@ export const SummaryPanel = ({ rows, total, note }: SummaryPanelProps) => (
       <span className='font-semibold'>Total</span>
       <span className='text-right font-mono text-[15px] font-medium'>{total}</span>
     </div>
+    {totalHint && <span className='-mt-2.5 text-right text-xs text-muted'>{totalHint}</span>}
     <span className='flex-1' />
     {note && <div className='rounded-[9px] border border-line bg-surface px-3 py-2.5 text-xs leading-normal text-muted'>{note}</div>}
   </>

@@ -133,7 +133,7 @@ export const RunSnapshot = forwardRef<FormRef<Data>, RunSnapshotProps>(({ defaul
       )}
       <StatusNote type={status.type} title={status.title} message={status.message} />
 
-      <div className='flex w-full flex-col gap-5 border-t border-line pt-5'>
+      <div className='flex w-full flex-col gap-5 border-t border-line pt-5 empty:hidden'>
         <ProgressRow label='Policy IDs' max={progress.policy?.max || 0} current={progress.policy?.current || 0} />
         <ProgressRow label='Asset IDs' max={progress.token?.max || 0} current={progress.token?.current || 0} />
         <ProgressRow label='Asset Holders' max={progress.holder?.max || 0} current={progress.holder?.current || 0} />

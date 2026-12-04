@@ -619,22 +619,25 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
     // Display only: the smallest and largest payout, from the same list the payout sends.
     const perWallet = useMemo(() => {
       if (!processedRecipients.length) return "-";
-      const fmt = (n: number) =>
-        prettyNumber(
+      const fmt = (n: number) => {
+        const amount = prettyNumber(
           formatTokenAmountFromChain(
             n,
             defaultData.tokenAmount.decimals,
             false,
           ),
         );
+        return ticker === "ADA" ? `${ADA["SYMBOL"]}${amount}` : amount;
+      };
       let min = processedRecipients[0].payout;
       let max = min;
       for (const { payout } of processedRecipients) {
         if (payout < min) min = payout;
         if (payout > max) max = payout;
       }
-      return min === max ? fmt(min) : `${fmt(min)} – ${fmt(max)}`;
-    }, [processedRecipients, defaultData]);
+      const range = min === max ? fmt(min) : `${fmt(min)} – ${fmt(max)}`;
+      return ticker === "ADA" ? range : `${range} ${ticker}`;
+    }, [processedRecipients, defaultData, ticker]);
 
     const batchCurrent = progress.batch?.current || 0;
     const batchSegments: SegmentState[] = Array.from(
@@ -811,6 +814,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
               },
             ]}
             total={`${totalAmount} + ${serviceFeeAda}`}
+            totalHint="Network fees not included"
             note="Keep this window open until every batch confirms. Back is locked during payout."
           />
         </Summary>
