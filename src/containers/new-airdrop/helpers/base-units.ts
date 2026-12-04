@@ -9,12 +9,13 @@ const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER)
  *
  * `formatTokenAmountToChain` multiplies in floating point, so some amounts land beside the whole number and floor to
  * a unit off (`0.29 * 100` is `28.999…`). This shifts the decimal point of the amount's own digits instead: pass the
- * text as typed, since `Number(text)` already rounds past ~15 significant digits. A number is read as `String(n)`.
- * It returns the old result where exact math can't apply: not a finite number, zero, text `Number` reads but this
- * doesn't (hex), decimals that aren't a whole number, or more base units than a JS number holds exactly.
+ * text as typed, since `Number(text)` already rounds past ~15 significant digits. A number is read as `String(n)`, and
+ * text only `Number` reads (hex) as the value it reads. It returns the old result where exact math can't apply: not a
+ * finite number, zero, decimals that aren't a whole number, or more base units than a JS number holds exactly.
  */
 export const toBaseUnits = (amount: string | number, decimals: number): number => {
-  const legacy = formatTokenAmountToChain(amount, decimals)
+  // the old call, on the number as the callers passed it (`-0 || 0` turns -0 into 0)
+  const legacy = formatTokenAmountToChain(Number(amount), decimals)
   if (!Number.isInteger(decimals) || decimals < 0) return legacy
 
   const value = Number(amount)

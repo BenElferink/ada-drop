@@ -85,10 +85,13 @@ describe('toBaseUnits', () => {
 
   it('keeps the old result where exact math cannot apply', () => {
     for (const a of ['', '0', '-0', '0.000', 0, -0, 'Infinity', Infinity, NaN, '1e400', '1e999999999', '1e-999999999'] as const)
-      expect(toBaseUnits(a, 6), String(a)).toBe(formatTokenAmountToChain(a, 6))
+      expect(toBaseUnits(a, 6), String(a)).toBe(formatTokenAmountToChain(Number(a), 6))
     // more base units than a JS number holds exactly
-    expect(toBaseUnits('1e21', 6)).toBe(formatTokenAmountToChain('1e21', 6))
-    expect(toBaseUnits('123456789012', 6)).toBe(formatTokenAmountToChain('123456789012', 6))
+    expect(toBaseUnits('1e21', 6)).toBe(formatTokenAmountToChain(1e21, 6))
+    expect(toBaseUnits('123456789012', 6)).toBe(formatTokenAmountToChain(123456789012, 6))
+    // never a new -0
+    for (const a of ['-0', '-0.0', ' -0 ', '-.0', '-0e5', '-1e-400']) expect(Object.is(toBaseUnits(a, 6), 0), a).toBe(true)
+    expect(Object.is(toTokenAmount('-0', AmountType.Fixed, 6, 100)?.onChain, 0)).toBe(true)
     // decimals that aren't a whole number
     for (const d of [undefined, null] as unknown as number[]) expect(toBaseUnits('0.29', d)).toBe(formatTokenAmountToChain('0.29', d))
     // the old conversion throws on these (an invalid array length), and so does this
