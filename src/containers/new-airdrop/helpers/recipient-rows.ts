@@ -1,5 +1,5 @@
 import { StatusType } from '@/@types/status'
-import { formatTokenAmountToChain } from '@/functions'
+import { toBaseUnits } from './base-units'
 import type { PayoutRecipient, Wallet } from '@/@types'
 
 export interface RowError {
@@ -59,18 +59,17 @@ export const parseRecipientRows = async (rows: Record<string, any>[], decimals: 
         if (AMOUNT_COLUMNS.includes(key) && !detectedKeys['amount']) {
           detectedKeys['amount'] = true
 
-          const n = Number(
-            val
-              .replace(/[^\d.]/g, '') // remove everything except digits and dots
-              .replace(/^\.*/g, '') // remove leading dots
-              .replace(/\.{2,}/g, '.') // collapse multiple dots
-              .replace(/(\..*)\./g, '$1') // keep only the first dot
-          )
+          const cleaned = val
+            .replace(/[^\d.]/g, '') // remove everything except digits and dots
+            .replace(/^\.*/g, '') // remove leading dots
+            .replace(/\.{2,}/g, '.') // collapse multiple dots
+            .replace(/(\..*)\./g, '$1') // keep only the first dot
+          const n = Number(cleaned)
 
           if (isNaN(n) || n <= 0) {
             fail({ row: i + 1, type: StatusType.Error, message: 'Amount is invalid', origin: val })
           } else {
-            payoutWallet['payout'] = formatTokenAmountToChain(n, decimals)
+            payoutWallet['payout'] = toBaseUnits(cleaned, decimals)
           }
         }
 

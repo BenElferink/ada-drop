@@ -1,6 +1,7 @@
 import { MIN_LOVELACES_PER_UTXO, MIN_LOVELACES_PER_WALLET } from '@/constants'
 import type { TokenAmount } from '@/@types'
-import { formatTokenAmountFromChain, formatTokenAmountToChain } from '@/functions'
+import { formatTokenAmountFromChain } from '@/functions'
+import { toBaseUnits } from './base-units'
 
 export enum AmountType {
   Fixed = 'FIXED',
@@ -25,7 +26,7 @@ export const toTokenAmount = (text: string, type: AmountType, decimals: number, 
   let v = Number(cleanAmountText(text))
   if (isNaN(v)) return null
 
-  if (type === AmountType.Fixed) v = formatTokenAmountToChain(v, decimals)
+  if (type === AmountType.Fixed) v = toBaseUnits(cleanAmountText(text), decimals)
   v = Math.floor(v)
 
   if (type === AmountType.Fixed) {
