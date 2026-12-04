@@ -1,7 +1,6 @@
 import React, { Fragment, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import Image from 'next/image'
-import { useAirdrops } from '@/hooks'
 import { useDarkMode } from '@odigos/ui-kit/store'
 import Theme from '@odigos/ui-kit/theme'
 import { useWallet } from '@meshsdk/react'
@@ -31,7 +30,6 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps = {}) 
   // the console surfaces follow the page's dark mode, so the not-yet-restyled steps stay readable
   const { darkMode } = useDarkMode()
   const { connected } = useWallet()
-  const { refetch } = useAirdrops()
 
   const [isOpen, setIsOpen] = useState(false)
   const toggleIsOpen = () => setIsOpen((prev) => !prev)
@@ -131,7 +129,6 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps = {}) 
           setPayoutRecipients([])
         } else if (nextIsComplete) {
           handleClose()
-          refetch()
           onFinished?.()
         } else {
           setSettings((prev) => ({ ...prev, ...formRef.current.getData() }))
