@@ -1,4 +1,4 @@
-import React, { FC, useEffect, useMemo, useState } from 'react'
+import React, { FC, useEffect, useMemo } from 'react'
 import Image from 'next/image'
 import { LINKS } from '@/constants'
 import { useConnectedWallet } from '@/hooks'
@@ -11,7 +11,8 @@ import { useWalletDrawer } from './store'
 export { useWalletDrawer } from './store'
 
 const ConnectButton: FC<{ onClick: () => void }> = ({ onClick }) => {
-  const { connected, connecting, name } = useWallet()
+  const { connected, name } = useWallet()
+  const connecting = useWalletDrawer((s) => !!s.pendingWalletId)
 
   const address = useAddress()
   const installedWallets = useWalletList()
@@ -48,17 +49,16 @@ export const ConnectWallet = () => {
   const { connect, disconnect, connecting, connected, error, name } = useWallet()
   const { stakeKey, lovelaces } = useConnectedWallet()
   const installedWallets = useWalletList()
-  const { isOpen, open, close } = useWalletDrawer()
-
-  // which wallet was clicked, to put the spinner on its row
-  const [pendingId, setPendingId] = useState('')
+  const { isOpen, open, close, pendingWalletId, setPendingWalletId } = useWalletDrawer()
 
   const handleConnect = async (walletId: string) => {
-    setPendingId(walletId)
+    setPendingWalletId(walletId)
     try {
       await connect(walletId)
     } catch (e) {
       toast({ unique: true, tone: 'danger', title: extractError(e).message })
+    } finally {
+      setPendingWalletId('')
     }
   }
 
@@ -129,7 +129,7 @@ export const ConnectWallet = () => {
                         <span className='font-mono text-2xs text-muted'>version: {w.version}</span>
                       </span>
                       {connected && name === w.id && <Badge tone='ok'>Connected</Badge>}
-                      {connecting && pendingId === w.id && <Spinner className='size-4 text-accent' label='Connecting' />}
+                      {pendingWalletId === w.id &&<Spinner className='size-4 text-accent' label='Connecting' />}
                     </button>
                   </li>
                 ))}

@@ -21,20 +21,20 @@ interface Props {
 const percent = (n: number) => n.toFixed(1)
 
 const ChainReadout = () => {
-  const { chainLoad } = useChainLoad()
-  const { epochInfo } = useEpochInfo()
+  const { chainLoad, loading: loadingChain } = useChainLoad()
+  const { epochInfo, loading: loadingEpoch } = useEpochInfo()
 
   return (
     <span className='flex items-center gap-3 font-mono text-xs whitespace-nowrap text-muted max-xl:hidden'>
-      {!chainLoad.load5m ? (
+      {loadingChain ? (
         <Skeleton className='h-3 w-[26ch]' />
-      ) : (
+      ) : !chainLoad.load5m ? null : (
         <span className='flex items-center gap-1.5' title='Cardano chain load: 5 minutes · 1 hour · 24 hours'>
           <span className={`size-1.5 rounded-full ${chainLoad.load5m <= 50 ? 'bg-ok' : chainLoad.load5m <= 75 ? 'bg-warn' : 'bg-danger'}`} />
           load {percent(chainLoad.load5m)} · {percent(chainLoad.load1h)} · {percent(chainLoad.load24h)}%
         </span>
       )}
-      {!epochInfo.epoch ? (
+      {loadingEpoch ? (
         // same box as the readout: a line of text, then the bar
         <span role='status' aria-label='Loading epoch' className='flex w-[9ch] flex-col gap-1'>
           <span className='flex h-4 items-center'>
@@ -42,7 +42,7 @@ const ChainReadout = () => {
           </span>
           <Skeleton className='h-1' />
         </span>
-      ) : (
+      ) : !epochInfo.epoch ? null : (
         <span className='flex flex-col gap-1' title={`Cardano epoch progress: ${percent(epochInfo.percent)}%`}>
           epoch {epochInfo.epoch}
           <Progress label={`Epoch ${epochInfo.epoch} progress: ${percent(epochInfo.percent)}%`} value={epochInfo.percent / 100} className='h-1!' />
