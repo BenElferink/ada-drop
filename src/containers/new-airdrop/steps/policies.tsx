@@ -113,7 +113,7 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ kind, defaul
               <LabeledInput
                 label='Weight'
                 wrapperClassName='w-24'
-                hint='The multiplier of this Policy ID (e.g. give Pass/Key/Card holders 2x more than PFP holders).'
+                hint={HEADINGS[kind].weightHint}
                 required
                 disabled={!policyId}
                 value={weight}

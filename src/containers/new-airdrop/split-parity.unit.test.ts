@@ -63,7 +63,7 @@ const OLD_FLOWS = {
 // ---------- a small chain: two NFT collections, two fungible tokens, one mixed policy ----------
 
 const hex = (s: string) => Buffer.from(s).toString('hex')
-const P = { nftA: 'a1'.repeat(28), nftB: 'b2'.repeat(28), ftC: 'c3'.repeat(28), ftD: 'd4'.repeat(28), mixed: 'e5'.repeat(28) }
+const P = { nftA: 'a1'.repeat(28), nftB: 'b2'.repeat(28), ftC: 'c3'.repeat(28), ftD: 'd4'.repeat(28), mixed: 'e5'.repeat(28), ftE: 'f6'.repeat(28) }
 const stake = (n: number) => `stake1u${String(n).padStart(52, '0')}`
 const addr = (n: number) => `addr1q${String(n).padStart(92, '0')}`
 
@@ -122,6 +122,13 @@ const CHAIN: Record<string, ChainToken[]> = {
     ft(P.ftD, 'DROP2', 2, [{ who: 4, quantity: 1234 }]),
   ],
   [P.mixed]: [nft(P.mixed, 'M1', 2, { kind: 'Gold' }, 1), ft(P.mixed, 'MCOIN', 3, [{ who: 1, quantity: 50_000 }, { who: 5, quantity: 2_000 }])],
+  // 8 units held, 7 by one wallet: the old form's weight 3 lost a lovelace to floating-point rounding
+  [P.ftE]: [
+    ft(P.ftE, 'EIGHT', 0, [
+      { who: 7, quantity: 7 },
+      { who: 8, quantity: 1 },
+    ]),
+  ],
 }
 const tokenById = new Map(Object.values(CHAIN).flatMap((ts) => ts.map((t) => [t.tokenId, t] as const)))
 
@@ -308,17 +315,35 @@ describe('Token Holders gives the same snapshot for every old combination withou
     }
   }
 
-  it.each([0.5, 1, 2, 3, 7, 100, 12345])('a single-policy token airdrop gives the same output at weight %s', async (weight) => {
-    for (const policyId of [P.ftC, P.ftD, P.mixed]) {
+  // A lone policy's weight cancels out mathematically (held × amount / (total × w) × w), but the old form computed it in
+  // floating point and floored, so a weight other than 1 could pay 1 base unit less. Token Holders uses weight 1: the exact
+  // share, never more than the old form plus that lost unit, and never more than the total.
+  it.each([0.5, 1, 2, 3, 7, 100, 12345])('a single-policy token airdrop at weight %s pays the weight-1 share', async (weight) => {
+    for (const policyId of [P.ftC, P.ftD, P.mixed, P.ftE]) {
       for (const blacklist of Object.values(BLACKLISTS)) {
         const old = await snapshot(oldHolderSettings([policy(policyId, { weight })], blacklist))
         const atOne = await snapshot(oldHolderSettings([policy(policyId, { weight: 1 })], blacklist))
         const viaFlow = await snapshot(newHolderSettings(AirdropMethodType.TokenHolders, [policy(policyId, { weight })], blacklist))
-        expect(old).toEqual(atOne)
-        expect(viaFlow).toEqual(old)
+        expect(viaFlow).toEqual(atOne)
         expect(viaFlow.length).toBeGreaterThan(0)
+        expect(viaFlow.map((r) => r.stakeKey).sort()).toEqual(old.map((r) => r.stakeKey).sort())
+        for (const r of viaFlow) {
+          const before = old.find((o) => o.stakeKey === r.stakeKey)!.payout
+          expect(r.payout - before).toBeGreaterThanOrEqual(0)
+          expect(r.payout - before).toBeLessThanOrEqual(1)
+        }
+        expect(viaFlow.reduce((a, r) => a + r.payout, 0)).toBeLessThanOrEqual(TOKEN.tokenAmount.onChain)
       }
     }
+  })
+
+  it('pins the rounding case: 1 ADA over 8 units, 7 held, old weight 3', async () => {
+    const oneAda = (s: AirdropSettings) => ({ ...s, tokenAmount: { onChain: 1_000_000, display: 1, decimals: 6 } })
+    const old = await snapshot(oneAda(oldHolderSettings([policy(P.ftE, { weight: 3 })], BLACKLISTS['no blacklist'])))
+    const viaFlow = await snapshot(oneAda(newHolderSettings(AirdropMethodType.TokenHolders, [policy(P.ftE, { weight: 3 })], BLACKLISTS['no blacklist'])))
+    expect(old.find((r) => r.stakeKey === stake(7))!.payout).toBe(874_999)
+    expect(viaFlow.find((r) => r.stakeKey === stake(7))!.payout).toBe(875_000)
+    expect(viaFlow.find((r) => r.stakeKey === stake(8))!.payout).toBe(125_000)
   })
 
   it('a weight left at 0 by a removed second policy is reset, not hidden', () => {
