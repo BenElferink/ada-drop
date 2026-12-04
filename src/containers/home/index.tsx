@@ -3,8 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { MeshProvider, useRewardAddress } from '@meshsdk/react'
 import { ToastList } from '@odigos/ui-kit/containers/toast-list'
-import { useDarkMode } from '@odigos/ui-kit/store/useDarkMode'
-import { Button, Callout, KbdHint, Segmented, Spinner, Toaster, useTheme } from '@/ui'
+import { Button, Callout, KbdHint, Segmented, Spinner, Toaster } from '@/ui'
 import { AirdropRow, TableHead, TableSkeleton } from './airdrop-table'
 import { monthLabel, totalCount } from './format'
 import { MonthNav, MonthSelect } from './month-nav'
@@ -12,6 +11,7 @@ import { useHomeSelection } from './selection'
 import { TopBar } from './top-bar'
 import { useAirdropList, useAirdropMonths } from './use-airdrops'
 import { useSearch } from './use-search'
+import { useSyncedTheme } from './use-synced-theme'
 
 type Scope = 'all' | 'mine'
 
@@ -39,10 +39,7 @@ const Home = () => {
   const scrollRef = useRef<HTMLDivElement>(null)
   const sentinelRef = useRef<HTMLDivElement>(null)
 
-  // The legacy popups (wallet, New Airdrop) still read the old dark-mode store.
-  const { theme } = useTheme()
-  const setDarkMode = useDarkMode((s) => s.setDarkMode)
-  useEffect(() => setDarkMode(theme === 'dark'), [theme, setDarkMode])
+  useSyncedTheme()
 
   useEffect(() => {
     clear()
