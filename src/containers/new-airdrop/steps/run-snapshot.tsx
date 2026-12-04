@@ -1,13 +1,12 @@
 import { type Dispatch, forwardRef, type SetStateAction, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
-import { DownloadIcon } from '@/icons'
-import Theme from '@odigos/ui-kit/theme'
-import { ProgressBar } from '@/components'
 import { utils, writeFileXLSX } from 'xlsx'
 import { useConnectedWallet } from '@/hooks'
 import { StatusType } from '@odigos/ui-kit/types'
 import { runSnapshot } from '../helpers/run-snapshot'
 import { formatTokenAmountFromChain } from '@/functions'
-import { Button, Divider, FlexColumn, NotificationNote, SectionTitle, Text, Tooltip } from '@odigos/ui-kit/components'
+import { Button, Callout, Tooltip } from '@/ui'
+import { StepHeading } from '../components'
+import { DownloadIcon, ProgressRow, StatusNote } from '../run-ui'
 import { AirdropMethodType, type AirdropSettings, type FormRef, type PayoutRecipient, type SnapshotProgressCounts } from '@/@types'
 
 type Data = AirdropSettings
@@ -19,7 +18,6 @@ interface RunSnapshotProps {
 }
 
 export const RunSnapshot = forwardRef<FormRef<Data>, RunSnapshotProps>(({ defaultData, payoutRecipients, setPayoutRecipients }, ref) => {
-  const theme = Theme.useTheme()
   const { stakeKey } = useConnectedWallet()
 
   const [status, setStatus] = useState({ type: StatusType.Info, title: '', message: '' })
@@ -106,44 +104,43 @@ export const RunSnapshot = forwardRef<FormRef<Data>, RunSnapshotProps>(({ defaul
 
   return (
     <>
-      <FlexColumn $gap={16} style={{ width: '100%', alignItems: 'unset' }}>
-        <SectionTitle
-          title='Snapshot'
-          description={ended ? '' : "We're collecting on-chain data, in the meantime just sit back & enjoy 🍺"}
-          actionButton={
-            ended && (
-              <Tooltip text={`You can use this file with the "${AirdropMethodType.CustomList}" method, or just keep it for your records.`}>
-                <Button variant='tertiary' onClick={downloadSnapshot} style={{ textDecoration: 'none' }}>
-                  <DownloadIcon size={24} fill={theme.text.success} />
-                  <Text color={theme.text.success} family='secondary'>
-                    Download Copy
-                  </Text>
-                </Button>
-              </Tooltip>
-            )
-          }
-        />
-        <div style={{ width: '100%' }}>
-          {ended ? (
-            <NotificationNote type={StatusType.Success} title='Snapshot ready' message='You can download a copy, or skip to the next step' />
-          ) : (
-            <NotificationNote type={StatusType.Info} title='"Script" wallets not included, for example:' message='jpg.store, Mutant Labs, etc.' />
-          )}
-        </div>
-        {(!!status.title || !!status.message) && (
-          <div style={{ width: '100%' }}>
-            <NotificationNote type={status.type} title={status.title} message={status.message} />
-          </div>
-        )}
-        <Divider />
-      </FlexColumn>
+      <StepHeading
+        title='Snapshot'
+        description={ended ? '' : "We're collecting on-chain data, in the meantime just sit back & enjoy 🍺"}
+        action={
+          ended && (
+            <Tooltip
+              side='bottom'
+              content={
+                <span className='block w-60 whitespace-normal'>{`You can use this file with the "${AirdropMethodType.CustomList}" method, or just keep it for your records.`}</span>
+              }
+            >
+              <Button size='lg' className='text-ok' leading={<DownloadIcon />} onClick={downloadSnapshot}>
+                Download Copy
+              </Button>
+            </Tooltip>
+          )
+        }
+      />
+      {ended ? (
+        <Callout className='w-full' tone='ok' title='Snapshot ready'>
+          You can download a copy, or skip to the next step
+        </Callout>
+      ) : (
+        <Callout className='w-full' title='"Script" wallets not included, for example:'>
+          jpg.store, Mutant Labs, etc.
+        </Callout>
+      )}
+      <StatusNote type={status.type} title={status.title} message={status.message} />
 
-      {progress.policy?.max ? <ProgressBar label='Policy IDs' max={progress.policy.max} current={progress.policy.current} /> : null}
-      {progress.token?.max ? <ProgressBar label='Asset IDs' max={progress.token.max} current={progress.token.current} /> : null}
-      {progress.holder?.max ? <ProgressBar label='Asset Holders' max={progress.holder.max} current={progress.holder.current} /> : null}
+      <div className='flex w-full flex-col gap-5 border-t border-line pt-5'>
+        <ProgressRow label='Policy IDs' max={progress.policy?.max || 0} current={progress.policy?.current || 0} />
+        <ProgressRow label='Asset IDs' max={progress.token?.max || 0} current={progress.token?.current || 0} />
+        <ProgressRow label='Asset Holders' max={progress.holder?.max || 0} current={progress.holder?.current || 0} />
 
-      {progress.pool?.max ? <ProgressBar label='Stake Pools' max={progress.pool.max} current={progress.pool.current} /> : null}
-      {progress.delegator?.max ? <ProgressBar label='Pool Delegators' max={progress.delegator.max} current={progress.delegator.current} /> : null}
+        <ProgressRow label='Stake Pools' max={progress.pool?.max || 0} current={progress.pool?.current || 0} />
+        <ProgressRow label='Pool Delegators' max={progress.delegator?.max || 0} current={progress.delegator?.current || 0} />
+      </div>
     </>
   )
 })

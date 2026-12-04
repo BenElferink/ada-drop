@@ -1,0 +1,54 @@
+import React, { createContext, useContext, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
+import { SummaryRow } from '@/ui'
+
+/**
+ * The modal's scrolling body plus a right-hand summary column. A step fills the column with <Summary>,
+ * so the figures it shows come straight from that step's own state. Empty, the column is hidden.
+ * On narrow screens the column stacks under the body and both scroll together.
+ */
+const SlotContext = createContext<HTMLElement | null>(null)
+
+export const SummaryLayout = ({ children }: { children: ReactNode }) => {
+  const [slot, setSlot] = useState<HTMLElement | null>(null)
+
+  return (
+    <SlotContext.Provider value={slot}>
+      <div className='flex min-h-0 flex-1 max-md:flex-col max-md:overflow-y-auto'>
+        <div className='min-h-0 flex-1 overflow-y-auto px-6 py-5 max-sm:px-4 max-md:flex-none max-md:overflow-visible'>{children}</div>
+        <aside
+          ref={setSlot}
+          aria-label='Summary'
+          className='flex w-[300px] shrink-0 flex-col gap-3.5 border-l border-line bg-surface-2 px-5 py-[22px] empty:hidden max-md:w-full max-md:border-t max-md:border-l-0'
+        />
+      </div>
+    </SlotContext.Provider>
+  )
+}
+
+/** Renders its children into the summary column. */
+export const Summary = ({ children }: { children: ReactNode }) => {
+  const slot = useContext(SlotContext)
+  return slot ? createPortal(children, slot) : null
+}
+
+interface SummaryPanelProps {
+  rows: { label: string; value: ReactNode }[]
+  total: ReactNode
+  note?: ReactNode
+}
+
+export const SummaryPanel = ({ rows, total, note }: SummaryPanelProps) => (
+  <>
+    <span className='text-2xs tracking-[0.06em] text-muted uppercase'>Summary</span>
+    {rows.map(({ label, value }) => (
+      <SummaryRow key={label} label={label} value={value} className='min-w-0 [&>span:last-child]:break-all' />
+    ))}
+    <div className='flex items-baseline justify-between gap-3 pt-1'>
+      <span className='font-semibold'>Total</span>
+      <span className='text-right font-mono text-[15px] font-medium'>{total}</span>
+    </div>
+    <span className='flex-1' />
+    {note && <div className='rounded-[9px] border border-line bg-surface px-3 py-2.5 text-xs leading-normal text-muted'>{note}</div>}
+  </>
+)

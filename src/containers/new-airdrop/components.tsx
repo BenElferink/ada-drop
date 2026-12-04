@@ -25,7 +25,7 @@ export const TrashIcon = () => (
   </svg>
 )
 
-export const StepHeading = ({ title, description, action }: { title: string; description: string; action?: ReactNode }) => (
+export const StepHeading = ({ title, description, action }: { title: string; description: ReactNode; action?: ReactNode }) => (
   <div className='flex w-full flex-wrap items-start gap-4'>
     <div className='flex min-w-0 flex-1 flex-col gap-1'>
       <h2 className='text-xl! font-semibold! tracking-[-0.01em]'>{title}</h2>

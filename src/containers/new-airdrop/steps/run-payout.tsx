@@ -7,12 +7,9 @@ import {
   useRef,
   useState,
 } from "react";
-import Theme from "@odigos/ui-kit/theme";
-import { ProgressBar } from "@/components";
 import { useWallet } from "@meshsdk/react";
 import { utils, writeFileXLSX } from "xlsx";
 import { useConnectedWallet } from "@/hooks";
-import { PlusIcon } from "@odigos/ui-kit/icons";
 import { StatusType } from "@odigos/ui-kit/types";
 import { runBatchedPayout } from "@/functions/payout";
 import {
@@ -20,8 +17,7 @@ import {
   createAirdropRecord,
   recordAirdropTx,
 } from "@/functions/recordAirdropTx";
-import { DownloadIcon, TransactionIcon } from "@/icons";
-import { deepClone, getStatusIcon } from "@odigos/ui-kit/functions";
+import { deepClone } from "@odigos/ui-kit/functions";
 import { verifyMinRequiredAda } from "../helpers/verify-min-required-ada";
 import { verifyMinRequiredBalance } from "../helpers/verify-min-required-balance";
 import {
@@ -49,17 +45,26 @@ import {
 } from "@/functions";
 import {
   Button,
-  FlexColumn,
-  FlexRow,
+  Callout,
   IconButton,
-  IconWrapped,
-  InteractiveTable,
-  NotificationNote,
-  SectionTitle,
-  Text,
-  Tooltip,
-  WarningModal,
-} from "@odigos/ui-kit/components";
+  SegmentedProgress,
+  TD,
+  TH,
+  THead,
+  TR,
+  Table,
+  type SegmentState,
+} from "@/ui";
+import { StepHeading } from "../components";
+import { Summary, SummaryPanel } from "../summary-panel";
+import {
+  ConfirmPopup,
+  DownloadIcon,
+  PlusIcon,
+  RowStatus,
+  SendIcon,
+  StatusNote,
+} from "../run-ui";
 
 type Data = AirdropSettings;
 
@@ -82,7 +87,6 @@ interface RunPayoutProps {
 
 export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
   ({ defaultData, payoutRecipients }, ref) => {
-    const theme = Theme.useTheme();
     const { wallet } = useWallet();
     const { stakeKey, lovelaces, tokens } = useConnectedWallet();
 
@@ -557,58 +561,27 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
                 : "Pending Payment";
 
             return {
+              stakeKey: item.stakeKey,
               status,
-              cells: [
-                {
-                  columnKey: "amount",
-                  value: prettyNumber(
-                    formatTokenAmountFromChain(
-                      item.payout,
-                      defaultData.tokenAmount.decimals,
-                      false,
-                    ),
-                  ),
-                },
-                {
-                  columnKey: "stakeKey",
-                  value: truncateStringInMiddle(item.stakeKey, 11),
-                },
-                {
-                  columnKey: "txHash",
-                  value: truncateStringInMiddle(item.txHash, 11) || "-",
-                },
-                {
-                  columnKey: "status",
-                  component: () => {
-                    return (
-                      <FlexRow>
-                        <Tooltip text={statusText}>
-                          <IconWrapped icon={getStatusIcon(status, theme)} />
-                        </Tooltip>
-                        {status === StatusType.Error && (
-                          <IconButton
-                            withPing
-                            pingColor={theme.colors.majestic_blue}
-                            onClick={() =>
-                              setWarn({ isOpen: true, stakeKey: item.stakeKey })
-                            }
-                          >
-                            <PlusIcon size={24} />
-                          </IconButton>
-                        )}
-                      </FlexRow>
-                    );
-                  },
-                },
-              ],
+              statusText,
+              amount: prettyNumber(
+                formatTokenAmountFromChain(
+                  item.payout,
+                  defaultData.tokenAmount.decimals,
+                  false,
+                ),
+              ),
+              stakeKeyShort: truncateStringInMiddle(item.stakeKey, 11),
+              txHash: item.txHash,
+              txHashShort: truncateStringInMiddle(item.txHash, 11) || "-",
             };
           }),
-      [processedRecipients, defaultData, theme],
+      [processedRecipients, defaultData],
     );
 
-    const serviceFee = useMemo(
+    const serviceFeeAda = useMemo(
       () =>
-        `${ADA["SYMBOL"]}${prettyNumber(formatTokenAmountFromChain(devFee, ADA["DECIMALS"], false))} service fee`,
+        `${ADA["SYMBOL"]}${prettyNumber(formatTokenAmountFromChain(devFee, ADA["DECIMALS"], false))}`,
       [devFee],
     );
 
@@ -639,164 +612,247 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       return { wallets: filtered.length, amount: reduced };
     }, [processedRecipients, defaultData]);
 
+    const walletsLabel = `${processedRecipients.length - totalUnderMin.wallets}${
+      !!totalUnderMin.wallets ? `/${processedRecipients.length}` : ""
+    }`;
+
+    // Display only: the smallest and largest payout, from the same list the payout sends.
+    const perWallet = useMemo(() => {
+      if (!processedRecipients.length) return "-";
+      const fmt = (n: number) =>
+        prettyNumber(
+          formatTokenAmountFromChain(
+            n,
+            defaultData.tokenAmount.decimals,
+            false,
+          ),
+        );
+      let min = processedRecipients[0].payout;
+      let max = min;
+      for (const { payout } of processedRecipients) {
+        if (payout < min) min = payout;
+        if (payout > max) max = payout;
+      }
+      return min === max ? fmt(min) : `${fmt(min)} – ${fmt(max)}`;
+    }, [processedRecipients, defaultData]);
+
+    const batchCurrent = progress.batch?.current || 0;
+    const batchSegments: SegmentState[] = Array.from(
+      { length: progress.batch?.max || 0 },
+      (_, i) =>
+        i < batchCurrent
+          ? "done"
+          : i === batchCurrent && started
+            ? "active"
+            : "pending",
+    );
+
     return (
       <>
-        <FlexColumn $gap={16} style={{ width: "100%", alignItems: "unset" }}>
-          <SectionTitle
-            title="Airdrop Payout"
-            description={`${totalAmount} to airdrop • ${serviceFee} • ${processedRecipients.length - totalUnderMin.wallets}${
-              !!totalUnderMin.wallets ? `/${processedRecipients.length}` : ""
-            } wallets`}
-            actionButton={
-              ended ? (
-                <Button
-                  variant="tertiary"
-                  onClick={downloadReceipt}
-                  style={{ textDecoration: "none" }}
-                >
-                  <DownloadIcon size={24} fill={theme.text.success} />
-                  <Text color={theme.text.success} family="secondary">
-                    Download Receipt
-                  </Text>
-                </Button>
-              ) : (
-                <Button
-                  variant="tertiary"
-                  disabled={!ranPreFlightChecks || started || ended}
-                  onClick={() => {
-                    runPayout();
-                  }}
-                  style={{
-                    textDecoration: "none",
-                    backgroundColor:
-                      theme.colors.majestic_blue_soft +
-                      Theme.opacity.hex["030"],
-                  }}
-                >
-                  <TransactionIcon size={24} fill={theme.text.default} />
-                  <Text color={theme.text.default} family="secondary">
-                    Build TXs
-                  </Text>
-                </Button>
-              )
-            }
-          />
-          {started && !ended ? (
-            <div style={{ width: "100%" }}>
-              <NotificationNote
-                type={StatusType.Warning}
-                title="Having issues?"
-                message="ADA Drop isn't stable yet, you can use Bad Labs"
-                action={{
-                  label: "Go to Bad Labs",
-                  onClick: () =>
-                    window.open(
-                      "https://bad-labs.vercel.app/airdrops",
-                      "_blank",
-                      "noopener,noreferrer",
-                    ),
+        <StepHeading
+          title="Airdrop Payout"
+          description={
+            <>
+              <span className="font-mono text-fg">{totalAmount}</span> to
+              airdrop ·{" "}
+              <span className="font-mono text-fg">{serviceFeeAda}</span> service
+              fee · <span className="font-mono text-fg">{walletsLabel}</span>{" "}
+              wallets
+            </>
+          }
+          action={
+            ended ? (
+              <Button
+                size="lg"
+                className="text-ok"
+                leading={<DownloadIcon />}
+                onClick={downloadReceipt}
+              >
+                Download Receipt
+              </Button>
+            ) : (
+              <Button
+                size="lg"
+                variant="primary"
+                leading={<SendIcon />}
+                loading={started}
+                disabled={!ranPreFlightChecks || started || ended}
+                onClick={() => {
+                  runPayout();
                 }}
-              />
-            </div>
-          ) : null}
-          {ended && status.type !== StatusType.Error && (
-            <div style={{ width: "100%" }}>
-              <NotificationNote
-                type={StatusType.Success}
-                title="Airdrop complete"
-                message="You can download a copy of the receipt"
-              />
-            </div>
-          )}
-          {(!!status.title || !!status.message) && (
-            <div style={{ width: "100%" }}>
-              <NotificationNote
-                type={status.type}
-                title={status.title}
-                message={status.message}
-              />
-            </div>
-          )}
-          {status.title === "Insufficient recipients" && (
-            <Button
-              onClick={() => setWarn({ isOpen: true, stakeKey: "" })}
-              variant="secondary"
-              style={{ width: "100%", textDecoration: "none" }}
-            >
-              <PlusIcon fill={theme.text.secondary} />
-              <Text color={theme.text.secondary} family="secondary">
-                {`Round up to ${ADA["SYMBOL"]}${MIN_ADA_PER_WALLET} for ${totalUnderMin.wallets} recipients`}
-              </Text>
-            </Button>
-          )}
-        </FlexColumn>
+              >
+                {started ? "Building TXs…" : "Build TXs"}
+              </Button>
+            )
+          }
+        />
+
+        {started && !ended ? (
+          <Callout
+            className="w-full"
+            tone="warn"
+            title="Having issues?"
+            action={
+              <button
+                type="button"
+                className="text-xs font-semibold text-accent hover:underline"
+                onClick={() =>
+                  window.open(
+                    "https://bad-labs.vercel.app/airdrops",
+                    "_blank",
+                    "noopener,noreferrer",
+                  )
+                }
+              >
+                Go to Bad Labs
+              </button>
+            }
+          >
+            ADA Drop isn&apos;t stable yet, you can use Bad Labs
+          </Callout>
+        ) : null}
+        {ended && status.type !== StatusType.Error && (
+          <Callout className="w-full" tone="ok" title="Airdrop complete">
+            You can download a copy of the receipt
+          </Callout>
+        )}
+        <StatusNote
+          type={status.type}
+          title={status.title}
+          message={status.message}
+        />
+        {status.title === "Insufficient recipients" && (
+          <Button
+            size="lg"
+            className="w-full"
+            leading={<PlusIcon />}
+            onClick={() => setWarn({ isOpen: true, stakeKey: "" })}
+          >
+            {`Round up to ${ADA["SYMBOL"]}${MIN_ADA_PER_WALLET} for ${totalUnderMin.wallets} recipients`}
+          </Button>
+        )}
 
         {progress.batch?.max ? (
-          <ProgressBar
-            label="TX Batches"
-            max={progress.batch.max}
-            current={progress.batch.current}
-          />
+          <div className="flex w-full flex-col gap-2">
+            <div className="flex justify-between gap-3 text-xs">
+              <span className="text-muted">TX batches</span>
+              <span className="font-mono">
+                {progress.batch.current} / {progress.batch.max}
+              </span>
+            </div>
+            <SegmentedProgress label="TX batches" segments={batchSegments} />
+          </div>
         ) : null}
 
-        <div style={{ width: "100%" }}>
-          <InteractiveTable
-            columns={[
-              { key: "status", title: "" },
-              { key: "amount", title: "Amount" },
-              { key: "stakeKey", title: "Stake Key" },
-              { key: "txHash", title: "Tx Hash" },
-            ]}
-            rows={rows}
-          />
+        <div className="w-full overflow-hidden rounded-[10px] border border-line">
+          <Table
+            minWidth={520}
+            className="[&_tbody_tr:last-child>td]:border-b-0"
+          >
+            <THead className="bg-surface-2">
+              <tr>
+                <TH className="w-14">
+                  <span className="sr-only">Status</span>
+                </TH>
+                <TH>Amount</TH>
+                <TH>Stake Key</TH>
+                <TH>Tx Hash</TH>
+              </tr>
+            </THead>
+            <tbody>
+              {rows.map((row, i) => (
+                <TR key={`${row.stakeKey}-${i}`}>
+                  <TD className="w-14">
+                    <span className="flex items-center gap-1">
+                      <RowStatus status={row.status} text={row.statusText} />
+                      {row.status === StatusType.Error && (
+                        <IconButton
+                          aria-label={`Round up to ${ADA["SYMBOL"]}${MIN_ADA_PER_WALLET} for this wallet`}
+                          size="sm"
+                          variant="ghost"
+                          className="text-accent"
+                          onClick={() =>
+                            setWarn({ isOpen: true, stakeKey: row.stakeKey })
+                          }
+                        >
+                          <PlusIcon />
+                        </IconButton>
+                      )}
+                    </span>
+                  </TD>
+                  <TD mono>{row.amount}</TD>
+                  <TD mono muted title={row.stakeKey}>
+                    {row.stakeKeyShort}
+                  </TD>
+                  <TD mono muted={!row.txHash} title={row.txHash || undefined}>
+                    {row.txHashShort}
+                  </TD>
+                </TR>
+              ))}
+            </tbody>
+          </Table>
         </div>
 
-        <WarningModal
-          isOpen={warn.isOpen}
-          noOverlay
+        <Summary>
+          <SummaryPanel
+            rows={[
+              { label: "Method", value: defaultData.airdropMethod },
+              { label: "Token", value: ticker },
+              { label: "Recipients", value: walletsLabel },
+              { label: "Per wallet", value: perWallet },
+              { label: "Service fee", value: serviceFeeAda },
+              {
+                label: "Paying from",
+                value: (
+                  <span title={stakeKey}>
+                    {truncateStringInMiddle(stakeKey, 7)}
+                  </span>
+                ),
+              },
+            ]}
+            total={`${totalAmount} + ${serviceFeeAda}`}
+            note="Keep this window open until every batch confirms. Back is locked during payout."
+          />
+        </Summary>
+
+        <ConfirmPopup
+          open={warn.isOpen}
           title={`Round up to ${ADA["SYMBOL"]}${MIN_ADA_PER_WALLET} ${warn.stakeKey ? "for this wallet" : `for all ${totalUnderMin.wallets} wallets`}?`}
           description={warn.stakeKey}
           note={
-            warn.isOpen
-              ? {
-                  type: StatusType.Warning,
-                  title: "",
-                  message: `This will increase the total pool size by ${ADA["SYMBOL"]}${formatTokenAmountFromChain(
-                    warn.stakeKey
-                      ? MIN_LOVELACES_PER_WALLET -
-                          (processedRecipients.find(
-                            (x) => x.stakeKey === warn.stakeKey,
-                          )?.payout || 0)
-                      : totalUnderMin.amount,
-                    ADA["DECIMALS"],
-                    false,
-                  )}!`,
-                }
-              : undefined
+            warn.isOpen ? (
+              <Callout tone="warn">
+                {`This will increase the total pool size by ${ADA["SYMBOL"]}${formatTokenAmountFromChain(
+                  warn.stakeKey
+                    ? MIN_LOVELACES_PER_WALLET -
+                        (processedRecipients.find(
+                          (x) => x.stakeKey === warn.stakeKey,
+                        )?.payout || 0)
+                    : totalUnderMin.amount,
+                  ADA["DECIMALS"],
+                  false,
+                )}!`}
+              </Callout>
+            ) : undefined
           }
-          approveButton={{
-            text: `Yes (${String.fromCodePoint(0x21b5)})`,
-            variant: "warning",
-            onClick: () => {
-              setProcessedRecipients((prev) =>
-                prev.map((item) =>
-                  (!!warn.stakeKey && item.stakeKey === warn.stakeKey) ||
-                  (!warn.stakeKey && item.payout < MIN_LOVELACES_PER_WALLET)
-                    ? {
-                        ...item,
-                        payout: MIN_LOVELACES_PER_WALLET,
-                      }
-                    : item,
-                ),
-              );
-              setWarn({ isOpen: false, stakeKey: "" });
-            },
+          approveText="Yes"
+          denyText="No"
+          onApprove={() => {
+            setProcessedRecipients((prev) =>
+              prev.map((item) =>
+                (!!warn.stakeKey && item.stakeKey === warn.stakeKey) ||
+                (!warn.stakeKey && item.payout < MIN_LOVELACES_PER_WALLET)
+                  ? {
+                      ...item,
+                      payout: MIN_LOVELACES_PER_WALLET,
+                    }
+                  : item,
+              ),
+            );
+            setWarn({ isOpen: false, stakeKey: "" });
           }}
-          denyButton={{
-            text: "No",
-            onClick: () => {
-              setWarn({ isOpen: false, stakeKey: "" });
-            },
+          onDeny={() => {
+            setWarn({ isOpen: false, stakeKey: "" });
           }}
         />
       </>
