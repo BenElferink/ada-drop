@@ -1,8 +1,7 @@
 import React, { type Dispatch, forwardRef, type SetStateAction } from 'react'
-import { Blacklist } from '../steps/blacklist'
 import { RunPayout } from '../steps/run-payout'
 import { StakePools } from '../steps/stake-pools'
-import { RunSnapshot } from '../steps/run-snapshot'
+import { ReviewSnapshot } from '../steps/review-snapshot'
 import { TokenSelector } from '../steps/token-selector'
 import type { AirdropSettings, FormRef, PayoutRecipient } from '@/@types'
 
@@ -13,19 +12,24 @@ interface DelegatorsJourneyProps {
   defaultData: Data
   payoutRecipients: PayoutRecipient[]
   setPayoutRecipients: Dispatch<SetStateAction<PayoutRecipient[]>>
+  onSnapshotStart: () => void
 }
 
 export const DelegatorsJourney = forwardRef<FormRef<Data>, DelegatorsJourneyProps>(
-  ({ step, defaultData, payoutRecipients, setPayoutRecipients }, ref) => {
+  ({ step, defaultData, payoutRecipients, setPayoutRecipients, onSnapshotStart }, ref) => {
     return step === 2 ? (
       <TokenSelector ref={ref} defaultData={defaultData} withAmount />
     ) : step === 3 ? (
       <StakePools ref={ref} defaultData={defaultData} />
     ) : step === 4 ? (
-      <Blacklist ref={ref} defaultData={defaultData} withWallets />
+      <ReviewSnapshot
+        ref={ref}
+        defaultData={defaultData}
+        payoutRecipients={payoutRecipients}
+        setPayoutRecipients={setPayoutRecipients}
+        onSnapshotStart={onSnapshotStart}
+      />
     ) : step === 5 ? (
-      <RunSnapshot ref={ref} defaultData={defaultData} payoutRecipients={payoutRecipients} setPayoutRecipients={setPayoutRecipients} />
-    ) : step === 6 ? (
       <RunPayout ref={ref} defaultData={defaultData} payoutRecipients={payoutRecipients} />
     ) : null
   }
