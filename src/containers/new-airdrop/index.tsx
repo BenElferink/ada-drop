@@ -17,6 +17,7 @@ import { AirdropMethodType, type FormRef, type PayoutRecipient, type AirdropSett
 import { Button, Tooltip } from '@odigos/ui-kit/components'
 import { Button as UiButton, Dialog, IconButton, CloseIcon, Stepper, cn } from '@/ui'
 import { createModalHandlers } from '@/ui/use-modal'
+import { SummaryLayout } from './summary-panel'
 
 interface NewAirdropProps {
   /** Replaces the default button; `start` opens the Unfrack prompt. The caller checks the wallet. */
@@ -204,7 +205,7 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps = {}) 
                   </IconButton>
                 </div>
 
-                <div className='min-h-0 flex-1 overflow-y-auto px-6 py-5 max-sm:px-4'>
+                <SummaryLayout>
                   <div className='mx-auto flex w-full max-w-[680px] flex-col items-center gap-4'>
                     {step === 1 ? (
                       <AirdropMethod ref={formRef} defaultData={settings} />
@@ -234,7 +235,7 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps = {}) 
                       />
                     ) : null}
                   </div>
-                </div>
+                </SummaryLayout>
 
                 <div className='flex min-h-[60px] shrink-0 items-center gap-2.5 border-t border-line px-[18px] py-3'>
                   <UiButton size='lg' variant='ghost' onClick={toggleIsWarningOpen}>
