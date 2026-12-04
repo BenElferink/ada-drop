@@ -6,15 +6,33 @@ import { Button, Checkbox, IconButton, Toggle } from '@/ui'
 import { ErrorNote, Hint, LabeledInput, Loading, PlusIcon, StepHeading, TrashIcon } from '../components'
 import { deepClone } from '@/functions/deepClone'
 import { INIT_POLICY_SETTINGS, INIT_RANK_POINTS, INIT_TRAIT_POINTS, INIT_WHALE_POINTS } from '@/constants'
-import type { FormRef, PolicyRankOptions, PolicySettings, PolicyTraitOptions, PolicyWhaleOptions } from '@/@types'
+import type { FormRef, HolderKind, PolicyRankOptions, PolicySettings, PolicyTraitOptions, PolicyWhaleOptions } from '@/@types'
+import { showsWeight, toPolicySettings } from '../helpers/policy-settings'
 
 type Data = PolicySettings
 
 interface PoliciesProps {
+  /** nft: weight and trait, rank and whale points; any policy is accepted, so NFT and token policies can mix. token: weight only with 2+ policies, no points. */
+  kind: HolderKind
   defaultData: Data
 }
 
-export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData }, ref) => {
+const HEADINGS: Record<HolderKind, { title: string; description: string; weightHint: string }> = {
+  nft: {
+    title: 'NFT Policy IDs',
+    description:
+      'Enter the Policy IDs of the NFTs you wish to airdrop to their holders. Token Policy IDs work here too, to reward NFT and token holders in one airdrop.',
+    weightHint: 'The multiplier of this Policy ID (e.g. give Pass/Key/Card holders 2x more than PFP holders).',
+  },
+  token: {
+    title: 'Token Policy IDs',
+    description: 'Enter the Policy IDs of the tokens you wish to airdrop to their holders. Each holder gets a share by the amount they hold.',
+    weightHint: 'The multiplier of this Policy ID (e.g. give holders of one token 2x more per token than holders of another).',
+  },
+}
+
+export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ kind, defaultData }, ref) => {
+  const isNft = kind === 'nft'
   const [isLoading, setIsLoading] = useState(false)
   const [errors, setErrors] = useState<{ [key: string]: string }>({ message: '' })
   const [data, setData] = useState({
@@ -24,35 +42,12 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
 
   const nonEmpties = useMemo(() => data.policies.filter(({ policyId }) => !!policyId), [data.policies])
 
+  const showWeight = showsWeight(kind, nonEmpties.length)
+
   useImperativeHandle(ref, () => ({
     getData: () => ({
       ...data,
-      policies: nonEmpties.map((obj) => {
-        let traitOptions: PolicyTraitOptions[] = []
-        if (obj.withTraits && obj.traitOptions) {
-          traitOptions = obj.traitOptions.filter((obj) => !!obj.category && !!obj.trait && !!obj.amount)
-        }
-
-        let rankOptions: PolicyRankOptions[] = []
-        if (obj.withRanks && obj.rankOptions) {
-          rankOptions = obj.rankOptions.filter((obj) => !!obj.minRange && !!obj.maxRange && !!obj.amount)
-        }
-
-        let whaleOptions: PolicyWhaleOptions[] = []
-        if (obj.withWhales && obj.whaleOptions) {
-          whaleOptions = obj.whaleOptions.filter((obj) => !!obj.groupSize && !!obj.amount)
-        }
-
-        return {
-          ...obj,
-          withTraits: !!traitOptions.length,
-          traitOptions,
-          withRanks: !!rankOptions.length,
-          rankOptions,
-          withWhales: !!whaleOptions.length,
-          whaleOptions,
-        }
-      }),
+      policies: toPolicySettings(data.policies, kind),
     }),
     validate: async () => {
       if (!nonEmpties.length) {
@@ -86,7 +81,7 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
 
   return (
     <>
-      <StepHeading title='Policy IDs' description='Enter the Policy IDs of the NFTs/Tokens you wish to airdrop to their holders.' />
+      <StepHeading title={HEADINGS[kind].title} description={HEADINGS[kind].description} />
       {!!errors.message && <ErrorNote message={errors.message} />}
 
       {data.policies?.map(({ policyId, weight, withTraits, traitOptions, withRanks, rankOptions, withWhales, whaleOptions }, policyIdx) => (
@@ -114,28 +109,30 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
               }}
             />
 
-            <LabeledInput
-              label='Weight'
-              wrapperClassName='w-24'
-              hint='The multiplier of this Policy ID (e.g. give Pass/Key/Card holders 2x more than PFP holders).'
-              required
-              disabled={!policyId}
-              value={weight}
-              onChange={(e) => {
-                const v = e.target.value
-                const n = Number(v)
-                if (isNaN(n) || n < 0) return
+            {showWeight && (
+              <LabeledInput
+                label='Weight'
+                wrapperClassName='w-24'
+                hint='The multiplier of this Policy ID (e.g. give Pass/Key/Card holders 2x more than PFP holders).'
+                required
+                disabled={!policyId}
+                value={weight}
+                onChange={(e) => {
+                  const v = e.target.value
+                  const n = Number(v)
+                  if (isNaN(n) || n < 0) return
 
-                setData((prev) => {
-                  const payload: PolicySettings = deepClone(prev)
-                  payload.policies[policyIdx] = {
-                    ...payload.policies[policyIdx],
-                    weight: n,
-                  }
-                  return payload
-                })
-              }}
-            />
+                  setData((prev) => {
+                    const payload: PolicySettings = deepClone(prev)
+                    payload.policies[policyIdx] = {
+                      ...payload.policies[policyIdx],
+                      weight: n,
+                    }
+                    return payload
+                  })
+                }}
+              />
+            )}
 
             <IconButton
               aria-label='Remove Policy ID'
@@ -154,175 +151,22 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
             </IconButton>
           </div>
 
-          <div className='flex flex-col gap-4'>
-            <div className='flex flex-col gap-3'>
-              <div className='flex items-center gap-2'>
-                <Toggle
-                  label='Trait Points'
-                  disabled={!policyId}
-                  checked={!!withTraits}
-                  onChange={(e) => {
-                    const bool = e.target.checked
-                    setData((prev) => {
-                      const payload = deepClone(prev)
-                      payload.policies[policyIdx] = {
-                        ...payload.policies[policyIdx],
-                        withTraits: bool,
-                        traitOptions: bool ? [deepClone(INIT_TRAIT_POINTS)] : [],
-                      }
-                      return payload
-                    })
-                  }}
-                />
-                <Hint text='Applies only to NFTs. Additional to the base weight!' />
-              </div>
-
-              {withTraits &&
-                traitOptions?.map(({ category, trait, amount }, rewardingTraitsIdx) => (
-                  <div
-                    key={`policy-${policyIdx}-${data.policies.length}-trait-${rewardingTraitsIdx}-${traitOptions.length}`}
-                    className='flex flex-wrap items-end gap-2'
-                  >
-                    <LabeledInput
-                      label='Category'
-                      wrapperClassName='min-w-24 flex-1'
-                      placeholder='e.g. Eyewear'
-                      required
-                      disabled={!withTraits}
-                      value={category || ''}
-                      onChange={(e) => {
-                        const v = e.target.value
-
-                        setData((prev) => {
-                          const payload = deepClone<PolicySettings>(prev)
-                          const arr = deepClone<PolicyTraitOptions[]>(payload.policies[policyIdx].traitOptions || [])
-
-                          arr[rewardingTraitsIdx].category = v
-                          payload.policies[policyIdx] = {
-                            ...payload.policies[policyIdx],
-                            traitOptions: arr,
-                          }
-
-                          return payload
-                        })
-                      }}
-                    />
-
-                    <LabeledInput
-                      label='Value'
-                      wrapperClassName='min-w-24 flex-1'
-                      placeholder='e.g. 3D Glasses'
-                      required
-                      disabled={!withTraits}
-                      value={trait || ''}
-                      onChange={(e) => {
-                        const v = e.target.value
-
-                        setData((prev) => {
-                          const payload: PolicySettings = deepClone(prev)
-                          const arr = deepClone<PolicyTraitOptions[]>(payload.policies[policyIdx].traitOptions || [])
-
-                          arr[rewardingTraitsIdx].trait = v
-                          payload.policies[policyIdx] = {
-                            ...payload.policies[policyIdx],
-                            traitOptions: arr,
-                          }
-
-                          return payload
-                        })
-                      }}
-                    />
-
-                    <LabeledInput
-                      label='Points'
-                      wrapperClassName='w-24'
-                      placeholder='e.g. 5'
-                      required
-                      disabled={!withTraits}
-                      value={amount || ''}
-                      onChange={(e) => {
-                        const v = e.target.value
-                        const n = Number(v)
-                        if (isNaN(n) || n < 0) return
-
-                        setData((prev) => {
-                          const payload: PolicySettings = deepClone(prev)
-                          const arr = deepClone<PolicyTraitOptions[]>(payload.policies[policyIdx].traitOptions || [])
-
-                          arr[rewardingTraitsIdx].amount = n
-                          payload.policies[policyIdx] = {
-                            ...payload.policies[policyIdx],
-                            traitOptions: arr,
-                          }
-
-                          return payload
-                        })
-                      }}
-                    />
-
-                    <div>
-                      <IconButton
-                        aria-label='Add row'
-                        variant='ghost'
-                        onClick={() =>
-                          setData((prev) => {
-                            const payload = deepClone<PolicySettings>(prev)
-                            payload.policies[policyIdx].traitOptions?.push(deepClone(INIT_TRAIT_POINTS))
-                            return payload
-                          })
-                        }
-                      >
-                        <PlusIcon />
-                      </IconButton>
-                    </div>
-
-                    <div>
-                      <IconButton
-                        aria-label='Remove row'
-                        variant='ghost'
-                        onClick={() => {
-                          setData((prev) => {
-                            const payload = deepClone(prev)
-                            const arr = deepClone<PolicyTraitOptions[]>(payload.policies[policyIdx].traitOptions || [])
-
-                            if (arr.length > 1) {
-                              arr.splice(rewardingTraitsIdx, 1)
-                              payload.policies[policyIdx] = {
-                                ...payload.policies[policyIdx],
-                                traitOptions: arr,
-                              }
-                            } else {
-                              payload.policies[policyIdx] = {
-                                ...payload.policies[policyIdx],
-                                traitOptions: [deepClone(INIT_TRAIT_POINTS)],
-                              }
-                            }
-                            return payload
-                          })
-                        }}
-                      >
-                        <TrashIcon />
-                      </IconButton>
-                    </div>
-                  </div>
-                ))}
-            </div>
-
-            <div className='flex flex-col gap-3'>
-              <div className='flex flex-col gap-1'>
+          {isNft && (
+            <div className='flex flex-col gap-4'>
+              <div className='flex flex-col gap-3'>
                 <div className='flex items-center gap-2'>
                   <Toggle
-                    label='Rank Points'
+                    label='Trait Points'
                     disabled={!policyId}
-                    checked={!!withRanks}
+                    checked={!!withTraits}
                     onChange={(e) => {
                       const bool = e.target.checked
                       setData((prev) => {
                         const payload = deepClone(prev)
                         payload.policies[policyIdx] = {
                           ...payload.policies[policyIdx],
-                          withRanks: bool,
-                          rankOptions: bool ? [deepClone(INIT_RANK_POINTS)] : [],
+                          withTraits: bool,
+                          traitOptions: bool ? [deepClone(INIT_TRAIT_POINTS)] : [],
                         }
                         return payload
                       })
@@ -331,244 +175,348 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
                   <Hint text='Applies only to NFTs. Additional to the base weight!' />
                 </div>
 
-                <div className={`flex items-center gap-1.5 text-xs text-muted ${!policyId ? 'opacity-55' : ''}`}>
-                  <span>Ranks are obtained from</span>
-                  <Image src='/assets/cnfttools.png' alt='' width={12} height={12} priority unoptimized />
-                  <Link href='https://cnft.tools' target='_blank' rel='noopener noreferrer'>
-                    <span className='text-fg underline'>cnft.tools</span>
-                  </Link>
-                </div>
-              </div>
+                {withTraits &&
+                  traitOptions?.map(({ category, trait, amount }, rewardingTraitsIdx) => (
+                    <div
+                      key={`policy-${policyIdx}-${data.policies.length}-trait-${rewardingTraitsIdx}-${traitOptions.length}`}
+                      className='flex flex-wrap items-end gap-2'
+                    >
+                      <LabeledInput
+                        label='Category'
+                        wrapperClassName='min-w-24 flex-1'
+                        placeholder='e.g. Eyewear'
+                        required
+                        disabled={!withTraits}
+                        value={category || ''}
+                        onChange={(e) => {
+                          const v = e.target.value
 
-              {withRanks &&
-                rankOptions?.map(({ minRange, maxRange, amount }, rewardingRanksIdx) => (
-                  <div
-                    key={`policy-${policyIdx}-${data.policies.length}-rank-${rewardingRanksIdx}-${rankOptions.length}`}
-                    className='flex flex-wrap items-end gap-2'
-                  >
-                    <LabeledInput
-                      label='Min. Range'
-                      wrapperClassName='min-w-24 flex-1'
-                      placeholder='e.g. 1'
-                      required
-                      disabled={!withRanks}
-                      value={minRange || ''}
-                      onChange={(e) => {
-                        const v = e.target.value
-                        const n = Number(v)
-                        if (isNaN(n) || n < 0) return
-
-                        setData((prev) => {
-                          const payload = deepClone<PolicySettings>(prev)
-                          const arr = deepClone<PolicyRankOptions[]>(prev.policies[policyIdx].rankOptions || [])
-
-                          arr[rewardingRanksIdx].minRange = n
-                          payload.policies[policyIdx] = {
-                            ...payload.policies[policyIdx],
-                            rankOptions: arr,
-                          }
-
-                          return payload
-                        })
-                      }}
-                    />
-
-                    <LabeledInput
-                      label='Max. Range'
-                      wrapperClassName='min-w-24 flex-1'
-                      placeholder='e.g. 1000'
-                      required
-                      disabled={!withRanks}
-                      value={maxRange || ''}
-                      onChange={(e) => {
-                        const v = e.target.value
-                        const n = Number(v)
-                        if (isNaN(n) || n < 0) return
-
-                        setData((prev) => {
-                          const payload = deepClone<PolicySettings>(prev)
-                          const arr = deepClone<PolicyRankOptions[]>(prev.policies[policyIdx].rankOptions || [])
-
-                          arr[rewardingRanksIdx].maxRange = n
-                          payload.policies[policyIdx] = {
-                            ...payload.policies[policyIdx],
-                            rankOptions: arr,
-                          }
-
-                          return payload
-                        })
-                      }}
-                    />
-
-                    <LabeledInput
-                      label='Points'
-                      wrapperClassName='w-24'
-                      placeholder='e.g. 5'
-                      required
-                      disabled={!withRanks}
-                      value={amount || ''}
-                      onChange={(e) => {
-                        const v = e.target.value
-                        const n = Number(v)
-                        if (isNaN(n) || n < 0) return
-
-                        setData((prev) => {
-                          const payload = deepClone<PolicySettings>(prev)
-                          const arr = deepClone<PolicyRankOptions[]>(prev.policies[policyIdx].rankOptions || [])
-
-                          arr[rewardingRanksIdx].amount = n
-                          payload.policies[policyIdx] = {
-                            ...payload.policies[policyIdx],
-                            rankOptions: arr,
-                          }
-
-                          return payload
-                        })
-                      }}
-                    />
-
-                    <div>
-                      <IconButton
-                        aria-label='Add row'
-                        variant='ghost'
-                        onClick={() =>
                           setData((prev) => {
                             const payload = deepClone<PolicySettings>(prev)
-                            payload.policies[policyIdx].rankOptions?.push(deepClone(INIT_RANK_POINTS))
-                            return payload
-                          })
-                        }
-                      >
-                        <PlusIcon />
-                      </IconButton>
-                    </div>
+                            const arr = deepClone<PolicyTraitOptions[]>(payload.policies[policyIdx].traitOptions || [])
 
-                    <div>
-                      <IconButton
-                        aria-label='Remove row'
-                        variant='ghost'
-                        onClick={() => {
-                          setData((prev) => {
-                            const payload = deepClone(prev)
-                            const arr = deepClone<PolicyRankOptions[]>(prev.policies[policyIdx].rankOptions || [])
-
-                            if (arr.length > 1) {
-                              arr.splice(rewardingRanksIdx, 1)
-                              payload.policies[policyIdx] = {
-                                ...payload.policies[policyIdx],
-                                rankOptions: arr,
-                              }
-                            } else {
-                              payload.policies[policyIdx] = {
-                                ...payload.policies[policyIdx],
-                                rankOptions: [deepClone(INIT_RANK_POINTS)],
-                              }
+                            arr[rewardingTraitsIdx].category = v
+                            payload.policies[policyIdx] = {
+                              ...payload.policies[policyIdx],
+                              traitOptions: arr,
                             }
+
                             return payload
                           })
                         }}
-                      >
-                        <TrashIcon />
-                      </IconButton>
-                    </div>
-                  </div>
-                ))}
-            </div>
+                      />
 
-            <div className='flex flex-col gap-3'>
-              <div className='flex items-center gap-2'>
-                <Toggle
-                  label='Whale Points'
-                  disabled={!policyId}
-                  checked={!!withWhales}
-                  onChange={(e) => {
-                    const bool = e.target.checked
-                    setData((prev) => {
-                      const payload = deepClone(prev)
-                      payload.policies[policyIdx] = {
-                        ...payload.policies[policyIdx],
-                        withWhales: bool,
-                        whaleOptions: bool ? [deepClone(INIT_WHALE_POINTS)] : [],
-                      }
-                      return payload
-                    })
-                  }}
-                />
-                <Hint text='Applies only to NFTs. Additional to the base weight!' />
+                      <LabeledInput
+                        label='Value'
+                        wrapperClassName='min-w-24 flex-1'
+                        placeholder='e.g. 3D Glasses'
+                        required
+                        disabled={!withTraits}
+                        value={trait || ''}
+                        onChange={(e) => {
+                          const v = e.target.value
+
+                          setData((prev) => {
+                            const payload: PolicySettings = deepClone(prev)
+                            const arr = deepClone<PolicyTraitOptions[]>(payload.policies[policyIdx].traitOptions || [])
+
+                            arr[rewardingTraitsIdx].trait = v
+                            payload.policies[policyIdx] = {
+                              ...payload.policies[policyIdx],
+                              traitOptions: arr,
+                            }
+
+                            return payload
+                          })
+                        }}
+                      />
+
+                      <LabeledInput
+                        label='Points'
+                        wrapperClassName='w-24'
+                        placeholder='e.g. 5'
+                        required
+                        disabled={!withTraits}
+                        value={amount || ''}
+                        onChange={(e) => {
+                          const v = e.target.value
+                          const n = Number(v)
+                          if (isNaN(n) || n < 0) return
+
+                          setData((prev) => {
+                            const payload: PolicySettings = deepClone(prev)
+                            const arr = deepClone<PolicyTraitOptions[]>(payload.policies[policyIdx].traitOptions || [])
+
+                            arr[rewardingTraitsIdx].amount = n
+                            payload.policies[policyIdx] = {
+                              ...payload.policies[policyIdx],
+                              traitOptions: arr,
+                            }
+
+                            return payload
+                          })
+                        }}
+                      />
+
+                      <div>
+                        <IconButton
+                          aria-label='Add row'
+                          variant='ghost'
+                          onClick={() =>
+                            setData((prev) => {
+                              const payload = deepClone<PolicySettings>(prev)
+                              payload.policies[policyIdx].traitOptions?.push(deepClone(INIT_TRAIT_POINTS))
+                              return payload
+                            })
+                          }
+                        >
+                          <PlusIcon />
+                        </IconButton>
+                      </div>
+
+                      <div>
+                        <IconButton
+                          aria-label='Remove row'
+                          variant='ghost'
+                          onClick={() => {
+                            setData((prev) => {
+                              const payload = deepClone(prev)
+                              const arr = deepClone<PolicyTraitOptions[]>(payload.policies[policyIdx].traitOptions || [])
+
+                              if (arr.length > 1) {
+                                arr.splice(rewardingTraitsIdx, 1)
+                                payload.policies[policyIdx] = {
+                                  ...payload.policies[policyIdx],
+                                  traitOptions: arr,
+                                }
+                              } else {
+                                payload.policies[policyIdx] = {
+                                  ...payload.policies[policyIdx],
+                                  traitOptions: [deepClone(INIT_TRAIT_POINTS)],
+                                }
+                              }
+                              return payload
+                            })
+                          }}
+                        >
+                          <TrashIcon />
+                        </IconButton>
+                      </div>
+                    </div>
+                  ))}
               </div>
 
-              {withWhales &&
-                whaleOptions?.map(({ shouldStack, groupSize, amount }, rewardingWhalesIdx) => (
-                  <div
-                    key={`policy-${policyIdx}-${data.policies.length}-whale-${rewardingWhalesIdx}-${whaleOptions.length}`}
-                    className='flex flex-wrap items-end gap-2'
-                  >
-                    <LabeledInput
-                      label='Group Size'
-                      placeholder='e.g. 50+'
-                      required
-                      disabled={!withWhales}
-                      value={groupSize || ''}
+              <div className='flex flex-col gap-3'>
+                <div className='flex flex-col gap-1'>
+                  <div className='flex items-center gap-2'>
+                    <Toggle
+                      label='Rank Points'
+                      disabled={!policyId}
+                      checked={!!withRanks}
                       onChange={(e) => {
-                        const v = e.target.value
-                        const n = Number(v)
-                        if (isNaN(n) || n < 0) return
-
+                        const bool = e.target.checked
                         setData((prev) => {
-                          const payload = deepClone<PolicySettings>(prev)
-                          const arr = deepClone<PolicyWhaleOptions[]>(prev.policies[policyIdx].whaleOptions || [])
-
-                          arr[rewardingWhalesIdx].groupSize = n
+                          const payload = deepClone(prev)
                           payload.policies[policyIdx] = {
                             ...payload.policies[policyIdx],
-                            whaleOptions: arr,
+                            withRanks: bool,
+                            rankOptions: bool ? [deepClone(INIT_RANK_POINTS)] : [],
                           }
-
                           return payload
                         })
                       }}
-                      wrapperClassName='min-w-24 flex-1'
                     />
+                    <Hint text='Applies only to NFTs. Additional to the base weight!' />
+                  </div>
 
-                    <LabeledInput
-                      label='Points'
-                      placeholder='e.g. 5'
-                      required
-                      disabled={!withWhales}
-                      value={amount || ''}
-                      onChange={(e) => {
-                        const v = e.target.value
-                        const n = Number(v)
-                        if (isNaN(n) || n < 0) return
+                  <div className={`flex items-center gap-1.5 text-xs text-muted ${!policyId ? 'opacity-55' : ''}`}>
+                    <span>Ranks are obtained from</span>
+                    <Image src='/assets/cnfttools.png' alt='' width={12} height={12} priority unoptimized />
+                    <Link href='https://cnft.tools' target='_blank' rel='noopener noreferrer'>
+                      <span className='text-fg underline'>cnft.tools</span>
+                    </Link>
+                  </div>
+                </div>
 
-                        setData((prev) => {
-                          const payload = deepClone<PolicySettings>(prev)
-                          const arr = deepClone<PolicyWhaleOptions[]>(prev.policies[policyIdx].whaleOptions || [])
-
-                          arr[rewardingWhalesIdx].amount = n
-                          payload.policies[policyIdx] = {
-                            ...payload.policies[policyIdx],
-                            whaleOptions: arr,
-                          }
-
-                          return payload
-                        })
-                      }}
-                      wrapperClassName='min-w-24 flex-1'
-                    />
-
-                    <div className='flex h-[34px] items-center'>
-                      <Checkbox
-                        label='Stackable'
-                        disabled={!withWhales}
-                        checked={!!shouldStack}
+                {withRanks &&
+                  rankOptions?.map(({ minRange, maxRange, amount }, rewardingRanksIdx) => (
+                    <div
+                      key={`policy-${policyIdx}-${data.policies.length}-rank-${rewardingRanksIdx}-${rankOptions.length}`}
+                      className='flex flex-wrap items-end gap-2'
+                    >
+                      <LabeledInput
+                        label='Min. Range'
+                        wrapperClassName='min-w-24 flex-1'
+                        placeholder='e.g. 1'
+                        required
+                        disabled={!withRanks}
+                        value={minRange || ''}
                         onChange={(e) => {
-                          const bool = e.target.checked
+                          const v = e.target.value
+                          const n = Number(v)
+                          if (isNaN(n) || n < 0) return
+
+                          setData((prev) => {
+                            const payload = deepClone<PolicySettings>(prev)
+                            const arr = deepClone<PolicyRankOptions[]>(prev.policies[policyIdx].rankOptions || [])
+
+                            arr[rewardingRanksIdx].minRange = n
+                            payload.policies[policyIdx] = {
+                              ...payload.policies[policyIdx],
+                              rankOptions: arr,
+                            }
+
+                            return payload
+                          })
+                        }}
+                      />
+
+                      <LabeledInput
+                        label='Max. Range'
+                        wrapperClassName='min-w-24 flex-1'
+                        placeholder='e.g. 1000'
+                        required
+                        disabled={!withRanks}
+                        value={maxRange || ''}
+                        onChange={(e) => {
+                          const v = e.target.value
+                          const n = Number(v)
+                          if (isNaN(n) || n < 0) return
+
+                          setData((prev) => {
+                            const payload = deepClone<PolicySettings>(prev)
+                            const arr = deepClone<PolicyRankOptions[]>(prev.policies[policyIdx].rankOptions || [])
+
+                            arr[rewardingRanksIdx].maxRange = n
+                            payload.policies[policyIdx] = {
+                              ...payload.policies[policyIdx],
+                              rankOptions: arr,
+                            }
+
+                            return payload
+                          })
+                        }}
+                      />
+
+                      <LabeledInput
+                        label='Points'
+                        wrapperClassName='w-24'
+                        placeholder='e.g. 5'
+                        required
+                        disabled={!withRanks}
+                        value={amount || ''}
+                        onChange={(e) => {
+                          const v = e.target.value
+                          const n = Number(v)
+                          if (isNaN(n) || n < 0) return
+
+                          setData((prev) => {
+                            const payload = deepClone<PolicySettings>(prev)
+                            const arr = deepClone<PolicyRankOptions[]>(prev.policies[policyIdx].rankOptions || [])
+
+                            arr[rewardingRanksIdx].amount = n
+                            payload.policies[policyIdx] = {
+                              ...payload.policies[policyIdx],
+                              rankOptions: arr,
+                            }
+
+                            return payload
+                          })
+                        }}
+                      />
+
+                      <div>
+                        <IconButton
+                          aria-label='Add row'
+                          variant='ghost'
+                          onClick={() =>
+                            setData((prev) => {
+                              const payload = deepClone<PolicySettings>(prev)
+                              payload.policies[policyIdx].rankOptions?.push(deepClone(INIT_RANK_POINTS))
+                              return payload
+                            })
+                          }
+                        >
+                          <PlusIcon />
+                        </IconButton>
+                      </div>
+
+                      <div>
+                        <IconButton
+                          aria-label='Remove row'
+                          variant='ghost'
+                          onClick={() => {
+                            setData((prev) => {
+                              const payload = deepClone(prev)
+                              const arr = deepClone<PolicyRankOptions[]>(prev.policies[policyIdx].rankOptions || [])
+
+                              if (arr.length > 1) {
+                                arr.splice(rewardingRanksIdx, 1)
+                                payload.policies[policyIdx] = {
+                                  ...payload.policies[policyIdx],
+                                  rankOptions: arr,
+                                }
+                              } else {
+                                payload.policies[policyIdx] = {
+                                  ...payload.policies[policyIdx],
+                                  rankOptions: [deepClone(INIT_RANK_POINTS)],
+                                }
+                              }
+                              return payload
+                            })
+                          }}
+                        >
+                          <TrashIcon />
+                        </IconButton>
+                      </div>
+                    </div>
+                  ))}
+              </div>
+
+              <div className='flex flex-col gap-3'>
+                <div className='flex items-center gap-2'>
+                  <Toggle
+                    label='Whale Points'
+                    disabled={!policyId}
+                    checked={!!withWhales}
+                    onChange={(e) => {
+                      const bool = e.target.checked
+                      setData((prev) => {
+                        const payload = deepClone(prev)
+                        payload.policies[policyIdx] = {
+                          ...payload.policies[policyIdx],
+                          withWhales: bool,
+                          whaleOptions: bool ? [deepClone(INIT_WHALE_POINTS)] : [],
+                        }
+                        return payload
+                      })
+                    }}
+                  />
+                  <Hint text='Applies only to NFTs. Additional to the base weight!' />
+                </div>
+
+                {withWhales &&
+                  whaleOptions?.map(({ shouldStack, groupSize, amount }, rewardingWhalesIdx) => (
+                    <div
+                      key={`policy-${policyIdx}-${data.policies.length}-whale-${rewardingWhalesIdx}-${whaleOptions.length}`}
+                      className='flex flex-wrap items-end gap-2'
+                    >
+                      <LabeledInput
+                        label='Group Size'
+                        placeholder='e.g. 50+'
+                        required
+                        disabled={!withWhales}
+                        value={groupSize || ''}
+                        onChange={(e) => {
+                          const v = e.target.value
+                          const n = Number(v)
+                          if (isNaN(n) || n < 0) return
+
                           setData((prev) => {
                             const payload = deepClone<PolicySettings>(prev)
                             const arr = deepClone<PolicyWhaleOptions[]>(prev.policies[policyIdx].whaleOptions || [])
 
-                            arr[rewardingWhalesIdx].shouldStack = bool
+                            arr[rewardingWhalesIdx].groupSize = n
                             payload.policies[policyIdx] = {
                               ...payload.policies[policyIdx],
                               whaleOptions: arr,
@@ -577,57 +525,108 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
                             return payload
                           })
                         }}
+                        wrapperClassName='min-w-24 flex-1'
                       />
-                    </div>
 
-                    <div className='ml-auto'>
-                      <IconButton
-                        aria-label='Add row'
-                        variant='ghost'
-                        onClick={() =>
+                      <LabeledInput
+                        label='Points'
+                        placeholder='e.g. 5'
+                        required
+                        disabled={!withWhales}
+                        value={amount || ''}
+                        onChange={(e) => {
+                          const v = e.target.value
+                          const n = Number(v)
+                          if (isNaN(n) || n < 0) return
+
                           setData((prev) => {
                             const payload = deepClone<PolicySettings>(prev)
-                            payload.policies[policyIdx].whaleOptions?.push(deepClone(INIT_WHALE_POINTS))
+                            const arr = deepClone<PolicyWhaleOptions[]>(prev.policies[policyIdx].whaleOptions || [])
+
+                            arr[rewardingWhalesIdx].amount = n
+                            payload.policies[policyIdx] = {
+                              ...payload.policies[policyIdx],
+                              whaleOptions: arr,
+                            }
+
                             return payload
                           })
-                        }
-                      >
-                        <PlusIcon />
-                      </IconButton>
-                    </div>
+                        }}
+                        wrapperClassName='min-w-24 flex-1'
+                      />
 
-                    <div>
-                      <IconButton
-                        aria-label='Remove row'
-                        variant='ghost'
-                        onClick={() => {
-                          setData((prev) => {
-                            const payload = deepClone(prev)
-                            const arr = deepClone<PolicyWhaleOptions[]>(payload.policies[policyIdx].whaleOptions || [])
+                      <div className='flex h-[34px] items-center'>
+                        <Checkbox
+                          label='Stackable'
+                          disabled={!withWhales}
+                          checked={!!shouldStack}
+                          onChange={(e) => {
+                            const bool = e.target.checked
+                            setData((prev) => {
+                              const payload = deepClone<PolicySettings>(prev)
+                              const arr = deepClone<PolicyWhaleOptions[]>(prev.policies[policyIdx].whaleOptions || [])
 
-                            if (arr.length > 1) {
-                              arr.splice(rewardingWhalesIdx, 1)
+                              arr[rewardingWhalesIdx].shouldStack = bool
                               payload.policies[policyIdx] = {
                                 ...payload.policies[policyIdx],
                                 whaleOptions: arr,
                               }
-                            } else {
-                              payload.policies[policyIdx] = {
-                                ...payload.policies[policyIdx],
-                                whaleOptions: [deepClone(INIT_WHALE_POINTS)],
+
+                              return payload
+                            })
+                          }}
+                        />
+                      </div>
+
+                      <div className='ml-auto'>
+                        <IconButton
+                          aria-label='Add row'
+                          variant='ghost'
+                          onClick={() =>
+                            setData((prev) => {
+                              const payload = deepClone<PolicySettings>(prev)
+                              payload.policies[policyIdx].whaleOptions?.push(deepClone(INIT_WHALE_POINTS))
+                              return payload
+                            })
+                          }
+                        >
+                          <PlusIcon />
+                        </IconButton>
+                      </div>
+
+                      <div>
+                        <IconButton
+                          aria-label='Remove row'
+                          variant='ghost'
+                          onClick={() => {
+                            setData((prev) => {
+                              const payload = deepClone(prev)
+                              const arr = deepClone<PolicyWhaleOptions[]>(payload.policies[policyIdx].whaleOptions || [])
+
+                              if (arr.length > 1) {
+                                arr.splice(rewardingWhalesIdx, 1)
+                                payload.policies[policyIdx] = {
+                                  ...payload.policies[policyIdx],
+                                  whaleOptions: arr,
+                                }
+                              } else {
+                                payload.policies[policyIdx] = {
+                                  ...payload.policies[policyIdx],
+                                  whaleOptions: [deepClone(INIT_WHALE_POINTS)],
+                                }
                               }
-                            }
-                            return payload
-                          })
-                        }}
-                      >
-                        <TrashIcon />
-                      </IconButton>
+                              return payload
+                            })
+                          }}
+                        >
+                          <TrashIcon />
+                        </IconButton>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  ))}
+              </div>
             </div>
-          </div>
+          )}
         </div>
       ))}
 

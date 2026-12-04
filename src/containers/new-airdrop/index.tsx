@@ -14,6 +14,7 @@ import { AirdropMethodType, type FormRef, type PayoutRecipient, type AirdropSett
 import { Button as UiButton, Dialog, IconButton, CloseIcon, Stepper, cn, useTheme } from '@/ui'
 import { createModalHandlers } from '@/ui/use-modal'
 import { SummaryLayout } from './summary-panel'
+import { UNPICKED_STEPS, flowOf, holderKindOf } from './flows'
 
 interface NewAirdropProps {
   /** The button that opens the flow; `start` opens the Unfrack prompt. The caller checks the wallet. */
@@ -60,60 +61,20 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
     toggleIsOpen()
   }
 
+  const flow = flowOf(settings.airdropMethod)
+  const holderKind = holderKindOf(settings.airdropMethod)
+
   const stepData = useMemo(() => {
-    if (step === 1)
-      return [
-        { stepNumber: 1, title: 'Airdrop Method' },
-        { stepNumber: 2, title: 'Choose Token' },
-        { stepNumber: 4, title: '...' },
-      ]
+    if (step === 1) return UNPICKED_STEPS
 
-    switch (settings.airdropMethod) {
-      case AirdropMethodType.HolderSnapshot:
-        return [
-          { stepNumber: 1, title: 'Airdrop Method' },
-          { stepNumber: 2, title: 'Choose Token' },
-          { stepNumber: 3, title: 'Policy IDs' },
-          { stepNumber: 4, title: 'Blacklist' },
-          { stepNumber: 5, title: 'Run Snapshot' },
-          { stepNumber: 6, title: 'Run Payout' },
-        ]
+    return flow?.steps.map((title, i) => ({ stepNumber: i + 1, title })) || []
+  }, [step, flow])
 
-      case AirdropMethodType.DelegatorSnapshot:
-        return [
-          { stepNumber: 1, title: 'Airdrop Method' },
-          { stepNumber: 2, title: 'Choose Token' },
-          { stepNumber: 3, title: 'Stake Pools' },
-          { stepNumber: 4, title: 'Blacklist' },
-          { stepNumber: 5, title: 'Run Snapshot' },
-          { stepNumber: 6, title: 'Run Payout' },
-        ]
-
-      case AirdropMethodType.CustomList:
-        return [
-          { stepNumber: 1, title: 'Airdrop Method' },
-          { stepNumber: 2, title: 'Choose Token' },
-          { stepNumber: 3, title: 'Load File' },
-          { stepNumber: 4, title: 'Run Payout' },
-        ]
-
-      default:
-        return []
-    }
-  }, [step, settings.airdropMethod])
-
-  const backDisabled =
-    step === 1 ||
-    (settings.airdropMethod === AirdropMethodType.HolderSnapshot && [5, 6].includes(step)) ||
-    (settings.airdropMethod === AirdropMethodType.DelegatorSnapshot && [5, 6].includes(step)) ||
-    (settings.airdropMethod === AirdropMethodType.CustomList && [4].includes(step))
+  const backDisabled = step === 1 || !!flow?.backLocked.includes(step)
 
   const nextDisabled = false
 
-  const nextIsComplete =
-    (settings.airdropMethod === AirdropMethodType.HolderSnapshot && step === 6) ||
-    (settings.airdropMethod === AirdropMethodType.DelegatorSnapshot && step === 6) ||
-    (settings.airdropMethod === AirdropMethodType.CustomList && step === 4)
+  const nextIsComplete = !!flow && step === flow.steps.length
 
   const onNext = () => {
     if (nextDisabled) return
@@ -189,15 +150,16 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
                   <div className='mx-auto flex w-full max-w-[680px] flex-col items-center gap-4'>
                     {step === 1 ? (
                       <AirdropMethod ref={formRef} defaultData={settings} />
-                    ) : settings.airdropMethod === AirdropMethodType.HolderSnapshot ? (
+                    ) : holderKind ? (
                       <HoldersJourney
                         ref={formRef}
+                        kind={holderKind}
                         step={step}
                         defaultData={settings}
                         payoutRecipients={payoutRecipients}
                         setPayoutRecipients={setPayoutRecipients}
                       />
-                    ) : settings.airdropMethod === AirdropMethodType.DelegatorSnapshot ? (
+                    ) : settings.airdropMethod === AirdropMethodType.PoolDelegators ? (
                       <DelegatorsJourney
                         ref={formRef}
                         step={step}
