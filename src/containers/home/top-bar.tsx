@@ -43,7 +43,7 @@ const ChainReadout = () => {
 export const TopBar = ({ search, onSearch, searchRef, newRef, onAirdropFinished }: Props) => {
   const connected = !!useRewardAddress()
 
-  // The wallet and New Airdrop containers stay outside `.console`: their popups are still legacy styled-components.
+  // New Airdrop stays outside `.console`: its not-yet-restyled steps are legacy styled-components.
   return (
     <header className='flex min-h-14 shrink-0 flex-wrap items-center gap-x-3.5 gap-y-2 border-b border-line bg-bg px-4 py-2'>
       <div className='console contents'>
