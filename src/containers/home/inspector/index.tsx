@@ -130,7 +130,7 @@ const Body = ({ detail, error, retry, version }: { detail?: AirdropDetailRespons
     return (
       <div className='px-4! py-4!'>
         <Callout title='No transaction details were recorded.'>
-          Ada Drop kept only this airdrop's total, so its wallets and transactions can't be listed.
+          {"Ada Drop kept only this airdrop's total, so its wallets and transactions can't be listed."}
         </Callout>
       </div>
     )
