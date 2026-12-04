@@ -26,6 +26,9 @@ const ADA_FEE_ROOM = 5_000_000
 /** A token amount with up to its own decimals (prettyNumber's second argument pads to it). */
 const fmt = (n: number, decimals: number) => n.toLocaleString('en-US', { maximumFractionDigits: decimals })
 
+/** The share as a label: a share that rounds to 0 reads as under 1%. */
+const shareLabel = (onChain: number, balance: number) => (onChain && !percentOf(onChain, balance) ? 'under 1%' : `${percentOf(onChain, balance)}%`)
+
 const numberError = (text: string) => (hasDecimalComma(text) ? 'Use a dot for decimals (1.5), commas only between thousands' : 'Enter a number')
 
 const EMPTY_TOKEN = { thumb: '', tokenId: '', tokenName: { onChain: '', display: '', ticker: '' }, tokenAmount: { onChain: 0, display: 0, decimals: 0 } }
@@ -246,7 +249,7 @@ export const TokenSelector = forwardRef<FormRef<Data>, TokenSelectorProps>(({ de
           {!amountError && !!onChain && (
             <span className='text-xs text-muted'>
               {amountType === AmountType.Fixed
-                ? `That's ${percentOf(onChain, balanceOnChain)}% of your balance.`
+                ? `That's ${shareLabel(onChain, balanceOnChain)} of your balance.`
                 : `That's ${fmt(exactAmount(onChain, decimals), decimals)} ${ticker}.`}
             </span>
           )}
@@ -271,7 +274,7 @@ export const TokenSelector = forwardRef<FormRef<Data>, TokenSelectorProps>(({ de
           {withAmount && (
             <>
               <SummaryRow label='Amount' value={onChain ? `${fmt(exactAmount(onChain, decimals), decimals)} ${ticker}` : '—'} />
-              <SummaryRow label='Of balance' value={onChain ? `${percentOf(onChain, balanceOnChain)}%` : '—'} />
+              <SummaryRow label='Of balance' value={onChain ? shareLabel(onChain, balanceOnChain) : '—'} />
             </>
           )}
           <span className='flex-1' />
