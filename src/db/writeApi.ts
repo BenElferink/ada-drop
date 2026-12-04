@@ -1,6 +1,6 @@
 import 'server-only'
 import type { NextApiRequest, NextApiResponse } from 'next'
-import type { ApiErrorResponse } from '@/@types'
+import type { AirdropWriteErrorCode, AirdropWriteErrorResponse, ApiErrorResponse } from '@/@types'
 import { getDb, type Db } from './client'
 import { BadRequestError } from './cursor'
 
@@ -46,9 +46,9 @@ export const rateLimitWait = (key: string, limitPerMinute: number, now = Date.no
 
 export const resetRateLimits = () => hits.clear()
 
-const sendError = (res: NextApiResponse, status: number, error: string, retryAfterSeconds?: number) => {
+const sendError = (res: NextApiResponse, status: number, error: string, retryAfterSeconds?: number, code?: AirdropWriteErrorCode) => {
   if (retryAfterSeconds) res.setHeader('Retry-After', String(retryAfterSeconds))
-  return res.status(status).json({ error } satisfies ApiErrorResponse)
+  return res.status(status).json({ error, ...(code ? { code } : {}) } satisfies AirdropWriteErrorResponse)
 }
 
 /**
@@ -73,7 +73,8 @@ export const writeRoute =
     if (wait) return sendError(res, 429, 'Too many requests, retry shortly', wait)
 
     const db = getDb()
-    if (!db) return sendError(res, 503, 'Database not configured')
+    // Not a passing outage: a retry can't help, so clients give up at once (see recordAirdropTx).
+    if (!db) return sendError(res, 503, 'Database not configured', undefined, 'db_unavailable')
 
     try {
       await handle(db, req, res)

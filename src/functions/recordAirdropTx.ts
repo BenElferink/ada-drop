@@ -3,7 +3,7 @@ import type {
   AirdropCreateRequest,
   AirdropCreatedResponse,
   AirdropTxRecordResponse,
-  ApiErrorResponse,
+  AirdropWriteErrorResponse,
 } from '@/@types'
 import { sleep as defaultSleep } from './sleep'
 
@@ -16,7 +16,7 @@ export interface RecordOptions {
   fetch?: typeof fetch
 }
 
-/** The server refused the request (4xx other than 429): retrying the same request won't help. */
+/** The server refused the request (4xx other than 429, or a 503 marked `db_unavailable`): retrying won't help. */
 export class AirdropRecordError extends Error {
   constructor(
     readonly status: number,
@@ -57,8 +57,10 @@ const postUntilDone = async <T>(url: string, payload: unknown, options: RecordOp
 
       if (res.status === 200 || res.status === 201) return body as T
 
-      const message = (body as ApiErrorResponse | null)?.error || `HTTP ${res.status}`
+      const error = body as AirdropWriteErrorResponse | null
+      const message = error?.error || `HTTP ${res.status}`
       if (res.status >= 400 && res.status < 500 && res.status !== 429) throw new AirdropRecordError(res.status, message)
+      if (error?.code === 'db_unavailable') throw new AirdropRecordError(res.status, message)
 
       lastError = res.status === 202 ? 'transaction not on-chain yet' : message
       waitSeconds = retryAfterSeconds(res, body)

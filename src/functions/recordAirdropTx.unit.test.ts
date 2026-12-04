@@ -45,6 +45,14 @@ describe('recordAirdropTx', () => {
     expect(s.waits).toEqual([])
   })
 
+  it('fails at once when the server has no database', async () => {
+    const s = scripted(json(503, { error: 'Database not configured', code: 'db_unavailable' }))
+    const p = recordAirdropTx('abc', 'f'.repeat(64), [{ stakeKey: 'stake1x', quantity: 5 }], s.options)
+    await expect(p).rejects.toMatchObject({ status: 503, message: 'Database not configured' })
+    expect(s.calls).toHaveLength(1)
+    expect(s.waits).toEqual([])
+  })
+
   it('gives up after the timeout', async () => {
     const s = scripted(...Array.from({ length: 5 }, () => json(202, { status: 'pending', retryAfter: 10 })))
     const p = recordAirdropTx('abc', 'f'.repeat(64), [{ stakeKey: 'stake1x', quantity: 5 }], { ...s.options, timeoutMs: 25_000 })

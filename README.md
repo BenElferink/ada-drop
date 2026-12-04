@@ -140,4 +140,5 @@ in [`src/@types/airdrops-write-api.ts`](./src/@types/airdrops-write-api.ts).
 | `POST /api/airdrops/:id/complete` | `{}` | `200` status `completed` · `409` no verified tx yet. Later txs are still recorded. |
 
 Writes are never cached. Bodies are capped (64 kB for txs) and each IP is limited per minute (10 creates,
-30 tx posts, 30 completes) in each server instance's memory. `429` and `503` carry `Retry-After`.
+30 tx posts, 30 completes) in each server instance's memory. `429` and `503` carry `Retry-After`, except a `503 { code: 'db_unavailable' }` (no database
+configured), which a retry can't fix: the client gives up at once.

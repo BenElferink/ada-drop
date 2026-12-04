@@ -254,7 +254,10 @@ describe('POST /api/airdrops/:id/txs', () => {
 
   it('answers 503 without a database', async () => {
     currentDb = null
-    expect((await postTx('x', hash(1), claim([A, '1']))).status).toBe(503)
+    expect(await postTx('x', hash(1), claim([A, '1']))).toMatchObject({
+      status: 503,
+      body: { error: 'Database not configured', code: 'db_unavailable' },
+    })
   })
 })
 
