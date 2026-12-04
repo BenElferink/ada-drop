@@ -23,6 +23,8 @@ const EXAMPLE_ROWS = [
   { Amount: 555555.5, Wallet: '$handle' },
 ]
 
+const NO_PAYABLE_WALLET = 'No wallet in this file can receive a payout'
+
 /** A starter sheet with the two columns the step reads. */
 const downloadTemplate = () => {
   const wb = utils.book_new()
@@ -56,7 +58,7 @@ export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData,
       }
       if (isOk && ended && !payoutRecipients.length) {
         isOk = false
-        setStatus({ type: StatusType.Warning, title: '', message: 'No wallet in this file can receive a payout' })
+        setStatus({ type: StatusType.Warning, title: '', message: NO_PAYABLE_WALLET })
       }
       if (isOk && (!payoutRecipients.length || !ended)) {
         isOk = false
@@ -89,7 +91,7 @@ export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData,
       const wb = read(buffer, { type: 'buffer' })
       const rows: Record<string, any>[] = utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]])
 
-      const { recipients } = await parseRecipientRows(rows, defaultData.tokenAmount.decimals, {
+      const { recipients, errors } = await parseRecipientRows(rows, defaultData.tokenAmount.decimals, {
         getWallet: (id) => api.wallet.getData(id),
         onError: (e) => setFileErrors((prev) => [...prev, e]),
         onSkip: (e) => setSkippedRows((prev) => [...prev, e]),
@@ -99,7 +101,12 @@ export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData,
       setPayoutRecipients(recipients)
       setStarted(false)
       setEnded(true)
-      setStatus({ type: StatusType.Info, title: '', message: '' })
+      // a sheet of only script wallets loads without problems but pays no one: say so now, not on Next
+      setStatus(
+        !errors.length && !recipients.length
+          ? { type: StatusType.Warning, title: '', message: NO_PAYABLE_WALLET }
+          : { type: StatusType.Info, title: '', message: '' }
+      )
     } catch (error: any) {
       const errMsg = error?.response?.data || error?.message || error?.toString() || 'UNKNOWN ERROR'
       setStarted(false)
@@ -111,7 +118,7 @@ export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData,
 
   const ticker = getTokenName(defaultData.tokenName)
   const decimals = defaultData.tokenAmount.decimals
-  const isLoadedOk = ended && status.type !== StatusType.Error && !fileErrors.length
+  const isLoadedOk = ended && status.type !== StatusType.Error && !fileErrors.length && !!payoutRecipients.length
   const percent = progress.row.max ? Math.round((100 / progress.row.max) * progress.row.current) : 0
   // script wallet rows are never recipients (#121); rows with a wallet problem have no address and block Next
   const paying = useMemo(() => payoutRecipients.filter(({ address }) => !!address), [payoutRecipients])
