@@ -1,10 +1,9 @@
 import { forwardRef, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import api from '@/utils/api'
 import { debounce } from '@/functions'
-import { StatusType } from '@odigos/ui-kit/types'
+import { ErrorNote, InputList, Loading, StepHeading } from '../components'
 import { deepClone } from '@odigos/ui-kit/functions'
 import type { BlacklistSettings, FormRef, StakeKey } from '@/@types'
-import { CenterThis, Divider, FadeLoader, InputList, NotificationNote, SectionTitle, Text } from '@odigos/ui-kit/components'
 
 // TODO: add support for populating tokens based on block-height
 
@@ -109,31 +108,18 @@ export const Blacklist = forwardRef<FormRef<Data>, BlacklistProps>(({ defaultDat
   }))
 
   if (isLoading) {
-    return (
-      <CenterThis $gap={12}>
-        <FadeLoader scale={1.2} />
-        <Text>Verifying Data...</Text>
-      </CenterThis>
-    )
+    return <Loading label='Verifying Data...' />
   }
 
   return (
     <>
-      <SectionTitle title='Blacklist' description='You can optionally blacklist certain wallets or assets, excluding them from the airdrop.' />
-      {!!errors.message && (
-        <div style={{ width: '100%' }}>
-          <NotificationNote type={StatusType.Error} title={errors.message} />
-        </div>
-      )}
+      <StepHeading title='Blacklist' description='You can optionally blacklist certain wallets or assets, excluding them from the airdrop.' />
+      {!!errors.message && <ErrorNote message={errors.message} />}
 
       {withWallets && (
         <>
-          <Divider />
           {isFetchingStakeKeys ? (
-            <CenterThis $gap={12}>
-              <FadeLoader scale={1.2} />
-              <Text>Resolving Stake Keys...</Text>
-            </CenterThis>
+            <Loading label='Resolving Stake Keys...' />
           ) : (
             <InputList
               title='Wallets to Blacklist'
@@ -169,12 +155,8 @@ export const Blacklist = forwardRef<FormRef<Data>, BlacklistProps>(({ defaultDat
 
       {withTokenIds && (
         <>
-          <Divider />
           {isFetchingTokenIds ? (
-            <CenterThis $gap={12}>
-              <FadeLoader scale={1.2} />
-              <Text>Resolving Asset IDs...</Text>
-            </CenterThis>
+            <Loading label='Resolving Asset IDs...' />
           ) : (
             <InputList
               title='Asset IDs to Blacklist'

@@ -2,27 +2,11 @@ import { forwardRef, useImperativeHandle, useMemo, useState } from 'react'
 import Link from 'next/link'
 import Image from 'next/image'
 import api from '@/utils/api'
-import Theme from '@odigos/ui-kit/theme'
+import { Button, Checkbox, IconButton, Toggle } from '@/ui'
+import { ErrorNote, Hint, LabeledInput, Loading, PlusIcon, StepHeading, TrashIcon } from '../components'
 import { deepClone } from '@odigos/ui-kit/functions'
-import { PlusIcon, TrashIcon } from '@odigos/ui-kit/icons'
 import { INIT_POLICY_SETTINGS, INIT_RANK_POINTS, INIT_TRAIT_POINTS, INIT_WHALE_POINTS } from '@/constants'
 import type { FormRef, PolicyRankOptions, PolicySettings, PolicyTraitOptions, PolicyWhaleOptions } from '@/@types'
-import {
-  Button,
-  CenterThis,
-  Checkbox,
-  Divider,
-  FadeLoader,
-  FlexColumn,
-  FlexRow,
-  IconButton,
-  Input,
-  NotificationNote,
-  SectionTitle,
-  Text,
-  Toggle,
-} from '@odigos/ui-kit/components'
-import { StatusType } from '@odigos/ui-kit/types'
 
 type Data = PolicySettings
 
@@ -31,8 +15,6 @@ interface PoliciesProps {
 }
 
 export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData }, ref) => {
-  const theme = Theme.useTheme()
-
   const [isLoading, setIsLoading] = useState(false)
   const [errors, setErrors] = useState<{ [key: string]: string }>({ message: '' })
   const [data, setData] = useState({
@@ -99,31 +81,23 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
   }))
 
   if (isLoading) {
-    return (
-      <CenterThis $gap={12}>
-        <FadeLoader scale={1.2} />
-        <Text>Verifying Data...</Text>
-      </CenterThis>
-    )
+    return <Loading label='Verifying Data...' />
   }
 
   return (
     <>
-      <SectionTitle title='Policy IDs' description='Enter the Policy IDs of the NFTs/Tokens you wish to airdrop to their holders.' />
-      {!!errors.message && (
-        <div style={{ width: '100%' }}>
-          <NotificationNote type={StatusType.Error} title={errors.message} />
-        </div>
-      )}
-      <Divider />
+      <StepHeading title='Policy IDs' description='Enter the Policy IDs of the NFTs/Tokens you wish to airdrop to their holders.' />
+      {!!errors.message && <ErrorNote message={errors.message} />}
 
       {data.policies?.map(({ policyId, weight, withTraits, traitOptions, withRanks, rankOptions, withWhales, whaleOptions }, policyIdx) => (
-        <FlexColumn key={`policy-${policyIdx}-${data.policies.length}`} $gap={24}>
-          <FlexRow $gap={12} style={{ alignItems: 'flex-end' }}>
-            <Input
-              title='Policy ID'
+        <div key={`policy-${policyIdx}-${data.policies.length}`} className='flex w-full flex-col gap-4 rounded-[10px] border border-line p-4'>
+          <div className='flex flex-wrap items-start gap-3'>
+            <LabeledInput
+              label='Policy ID'
               required
-              errorMessage={errors[policyId] || errors.message}
+              mono
+              wrapperClassName='min-w-56 flex-1'
+              error={errors[policyId] || errors.message}
               value={policyId}
               onChange={(e) => {
                 const v = e.target.value
@@ -138,79 +112,80 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
                 })
                 setErrors((prev) => ({ ...prev, message: '' }))
               }}
-              style={{ width: '455px' }}
             />
 
-            <div style={{ marginBottom: errors[policyId] || errors.message ? '18px' : '0' }}>
-              <Input
-                title='Weight'
-                tooltip='The multiplier of this Policy ID (e.g. give Pass/Key/Card holders 2x more than PFP holders).'
-                required
-                disabled={!policyId}
-                value={weight}
-                onChange={(e) => {
-                  const v = e.target.value
-                  const n = Number(v)
-                  if (isNaN(n) || n < 0) return
+            <LabeledInput
+              label='Weight'
+              wrapperClassName='w-24'
+              hint='The multiplier of this Policy ID (e.g. give Pass/Key/Card holders 2x more than PFP holders).'
+              required
+              disabled={!policyId}
+              value={weight}
+              onChange={(e) => {
+                const v = e.target.value
+                const n = Number(v)
+                if (isNaN(n) || n < 0) return
 
-                  setData((prev) => {
-                    const payload: PolicySettings = deepClone(prev)
-                    payload.policies[policyIdx] = {
-                      ...payload.policies[policyIdx],
-                      weight: n,
-                    }
-                    return payload
-                  })
-                }}
-                style={{ width: '100px' }}
-              />
-            </div>
+                setData((prev) => {
+                  const payload: PolicySettings = deepClone(prev)
+                  payload.policies[policyIdx] = {
+                    ...payload.policies[policyIdx],
+                    weight: n,
+                  }
+                  return payload
+                })
+              }}
+            />
 
-            <div style={{ marginBottom: errors[policyId] || errors.message ? '18px' : '0' }}>
-              <IconButton
-                onClick={() => {
-                  setData((prev) => {
-                    const payload = deepClone(prev)
-                    if (data.policies.length > 1) payload.policies.splice(policyIdx, 1)
-                    else payload.policies[0] = deepClone(INIT_POLICY_SETTINGS)
-                    return payload
-                  })
-                }}
-              >
-                <TrashIcon />
-              </IconButton>
-            </div>
-          </FlexRow>
+            <IconButton
+              aria-label='Remove Policy ID'
+              variant='ghost'
+              className='mt-[22px]'
+              onClick={() => {
+                setData((prev) => {
+                  const payload = deepClone(prev)
+                  if (data.policies.length > 1) payload.policies.splice(policyIdx, 1)
+                  else payload.policies[0] = deepClone(INIT_POLICY_SETTINGS)
+                  return payload
+                })
+              }}
+            >
+              <TrashIcon />
+            </IconButton>
+          </div>
 
-          <FlexColumn $gap={24}>
-            <FlexColumn $gap={12}>
-              <Toggle
-                title='Trait Points'
-                tooltip='Applies only to NFTs. Additional to the base weight!'
-                disabled={!policyId}
-                initialValue={withTraits}
-                onChange={(bool) =>
-                  setData((prev) => {
-                    const payload = deepClone(prev)
-                    payload.policies[policyIdx] = {
-                      ...payload.policies[policyIdx],
-                      withTraits: bool,
-                      traitOptions: bool ? [deepClone(INIT_TRAIT_POINTS)] : [],
-                    }
-                    return payload
-                  })
-                }
-              />
+          <div className='flex flex-col gap-4'>
+            <div className='flex flex-col gap-3'>
+              <div className='flex items-center gap-2'>
+                <Toggle
+                  label='Trait Points'
+                  disabled={!policyId}
+                  checked={!!withTraits}
+                  onChange={(e) => {
+                    const bool = e.target.checked
+                    setData((prev) => {
+                      const payload = deepClone(prev)
+                      payload.policies[policyIdx] = {
+                        ...payload.policies[policyIdx],
+                        withTraits: bool,
+                        traitOptions: bool ? [deepClone(INIT_TRAIT_POINTS)] : [],
+                      }
+                      return payload
+                    })
+                  }}
+                />
+                <Hint text='Applies only to NFTs. Additional to the base weight!' />
+              </div>
 
               {withTraits &&
                 traitOptions?.map(({ category, trait, amount }, rewardingTraitsIdx) => (
-                  <FlexRow
+                  <div
                     key={`policy-${policyIdx}-${data.policies.length}-trait-${rewardingTraitsIdx}-${traitOptions.length}`}
-                    $gap={12}
-                    style={{ alignItems: 'flex-end' }}
+                    className='flex flex-wrap items-end gap-2'
                   >
-                    <Input
-                      title='Category'
+                    <LabeledInput
+                      label='Category'
+                      wrapperClassName='min-w-24 flex-1'
                       placeholder='e.g. Eyewear'
                       required
                       disabled={!withTraits}
@@ -233,8 +208,9 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
                       }}
                     />
 
-                    <Input
-                      title='Value'
+                    <LabeledInput
+                      label='Value'
+                      wrapperClassName='min-w-24 flex-1'
                       placeholder='e.g. 3D Glasses'
                       required
                       disabled={!withTraits}
@@ -257,8 +233,9 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
                       }}
                     />
 
-                    <Input
-                      title='Points'
+                    <LabeledInput
+                      label='Points'
+                      wrapperClassName='w-24'
                       placeholder='e.g. 5'
                       required
                       disabled={!withTraits}
@@ -285,6 +262,8 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
 
                     <div>
                       <IconButton
+                        aria-label='Add row'
+                        variant='ghost'
                         onClick={() =>
                           setData((prev) => {
                             const payload = deepClone<PolicySettings>(prev)
@@ -299,6 +278,8 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
 
                     <div>
                       <IconButton
+                        aria-label='Remove row'
+                        variant='ghost'
                         onClick={() => {
                           setData((prev) => {
                             const payload = deepClone(prev)
@@ -323,52 +304,51 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
                         <TrashIcon />
                       </IconButton>
                     </div>
-                  </FlexRow>
+                  </div>
                 ))}
-            </FlexColumn>
+            </div>
 
-            <FlexColumn $gap={12}>
-              <FlexColumn $gap={2}>
-                <Toggle
-                  title='Rank Points'
-                  tooltip='Applies only to NFTs. Additional to the base weight!'
-                  disabled={!policyId}
-                  initialValue={withRanks}
-                  onChange={(bool) =>
-                    setData((prev) => {
-                      const payload = deepClone(prev)
-                      payload.policies[policyIdx] = {
-                        ...payload.policies[policyIdx],
-                        withRanks: bool,
-                        rankOptions: bool ? [deepClone(INIT_RANK_POINTS)] : [],
-                      }
-                      return payload
-                    })
-                  }
-                />
+            <div className='flex flex-col gap-3'>
+              <div className='flex flex-col gap-1'>
+                <div className='flex items-center gap-2'>
+                  <Toggle
+                    label='Rank Points'
+                    disabled={!policyId}
+                    checked={!!withRanks}
+                    onChange={(e) => {
+                      const bool = e.target.checked
+                      setData((prev) => {
+                        const payload = deepClone(prev)
+                        payload.policies[policyIdx] = {
+                          ...payload.policies[policyIdx],
+                          withRanks: bool,
+                          rankOptions: bool ? [deepClone(INIT_RANK_POINTS)] : [],
+                        }
+                        return payload
+                      })
+                    }}
+                  />
+                  <Hint text='Applies only to NFTs. Additional to the base weight!' />
+                </div>
 
-                <FlexRow style={{ opacity: !policyId ? 0.5 : 1 }}>
-                  <Text size={12} color={theme.text.info}>
-                    Ranks are obtained from
-                  </Text>
+                <div className={`flex items-center gap-1.5 text-xs text-muted ${!policyId ? 'opacity-55' : ''}`}>
+                  <span>Ranks are obtained from</span>
                   <Image src='/assets/cnfttools.png' alt='' width={12} height={12} priority unoptimized />
                   <Link href='https://cnft.tools' target='_blank' rel='noopener noreferrer'>
-                    <Text color={theme.text.default} size={12} style={{ display: 'inline' }}>
-                      cnft.tools
-                    </Text>
+                    <span className='text-fg underline'>cnft.tools</span>
                   </Link>
-                </FlexRow>
-              </FlexColumn>
+                </div>
+              </div>
 
               {withRanks &&
                 rankOptions?.map(({ minRange, maxRange, amount }, rewardingRanksIdx) => (
-                  <FlexRow
+                  <div
                     key={`policy-${policyIdx}-${data.policies.length}-rank-${rewardingRanksIdx}-${rankOptions.length}`}
-                    $gap={12}
-                    style={{ alignItems: 'flex-end' }}
+                    className='flex flex-wrap items-end gap-2'
                   >
-                    <Input
-                      title='Min. Range'
+                    <LabeledInput
+                      label='Min. Range'
+                      wrapperClassName='min-w-24 flex-1'
                       placeholder='e.g. 1'
                       required
                       disabled={!withRanks}
@@ -393,8 +373,9 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
                       }}
                     />
 
-                    <Input
-                      title='Max. Range'
+                    <LabeledInput
+                      label='Max. Range'
+                      wrapperClassName='min-w-24 flex-1'
                       placeholder='e.g. 1000'
                       required
                       disabled={!withRanks}
@@ -419,8 +400,9 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
                       }}
                     />
 
-                    <Input
-                      title='Points'
+                    <LabeledInput
+                      label='Points'
+                      wrapperClassName='w-24'
                       placeholder='e.g. 5'
                       required
                       disabled={!withRanks}
@@ -447,6 +429,8 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
 
                     <div>
                       <IconButton
+                        aria-label='Add row'
+                        variant='ghost'
                         onClick={() =>
                           setData((prev) => {
                             const payload = deepClone<PolicySettings>(prev)
@@ -461,6 +445,8 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
 
                     <div>
                       <IconButton
+                        aria-label='Remove row'
+                        variant='ghost'
                         onClick={() => {
                           setData((prev) => {
                             const payload = deepClone(prev)
@@ -485,38 +471,40 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
                         <TrashIcon />
                       </IconButton>
                     </div>
-                  </FlexRow>
+                  </div>
                 ))}
-            </FlexColumn>
+            </div>
 
-            <FlexColumn $gap={12}>
-              <Toggle
-                title='Whale Points'
-                tooltip='Applies only to NFTs. Additional to the base weight!'
-                disabled={!policyId}
-                initialValue={withWhales}
-                onChange={(bool) =>
-                  setData((prev) => {
-                    const payload = deepClone(prev)
-                    payload.policies[policyIdx] = {
-                      ...payload.policies[policyIdx],
-                      withWhales: bool,
-                      whaleOptions: bool ? [deepClone(INIT_WHALE_POINTS)] : [],
-                    }
-                    return payload
-                  })
-                }
-              />
+            <div className='flex flex-col gap-3'>
+              <div className='flex items-center gap-2'>
+                <Toggle
+                  label='Whale Points'
+                  disabled={!policyId}
+                  checked={!!withWhales}
+                  onChange={(e) => {
+                    const bool = e.target.checked
+                    setData((prev) => {
+                      const payload = deepClone(prev)
+                      payload.policies[policyIdx] = {
+                        ...payload.policies[policyIdx],
+                        withWhales: bool,
+                        whaleOptions: bool ? [deepClone(INIT_WHALE_POINTS)] : [],
+                      }
+                      return payload
+                    })
+                  }}
+                />
+                <Hint text='Applies only to NFTs. Additional to the base weight!' />
+              </div>
 
               {withWhales &&
                 whaleOptions?.map(({ shouldStack, groupSize, amount }, rewardingWhalesIdx) => (
-                  <FlexRow
+                  <div
                     key={`policy-${policyIdx}-${data.policies.length}-whale-${rewardingWhalesIdx}-${whaleOptions.length}`}
-                    $gap={12}
-                    style={{ alignItems: 'flex-end' }}
+                    className='flex flex-wrap items-end gap-2'
                   >
-                    <Input
-                      title='Group Size'
+                    <LabeledInput
+                      label='Group Size'
                       placeholder='e.g. 50+'
                       required
                       disabled={!withWhales}
@@ -539,11 +527,11 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
                           return payload
                         })
                       }}
-                      style={{ width: '198px' }}
+                      wrapperClassName='min-w-24 flex-1'
                     />
 
-                    <Input
-                      title='Points'
+                    <LabeledInput
+                      label='Points'
                       placeholder='e.g. 5'
                       required
                       disabled={!withWhales}
@@ -566,15 +554,16 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
                           return payload
                         })
                       }}
-                      style={{ width: '198px' }}
+                      wrapperClassName='min-w-24 flex-1'
                     />
 
-                    <FlexRow style={{ padding: '8px 0' }}>
+                    <div className='flex h-[34px] items-center'>
                       <Checkbox
-                        title='Stackable'
+                        label='Stackable'
                         disabled={!withWhales}
-                        value={shouldStack}
-                        onChange={(bool) =>
+                        checked={!!shouldStack}
+                        onChange={(e) => {
+                          const bool = e.target.checked
                           setData((prev) => {
                             const payload = deepClone<PolicySettings>(prev)
                             const arr = deepClone<PolicyWhaleOptions[]>(prev.policies[policyIdx].whaleOptions || [])
@@ -587,13 +576,14 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
 
                             return payload
                           })
-                        }
-                        style={{ width: '100px' }}
+                        }}
                       />
-                    </FlexRow>
+                    </div>
 
-                    <div style={{ marginLeft: 'auto' }}>
+                    <div className='ml-auto'>
                       <IconButton
+                        aria-label='Add row'
+                        variant='ghost'
                         onClick={() =>
                           setData((prev) => {
                             const payload = deepClone<PolicySettings>(prev)
@@ -608,6 +598,8 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
 
                     <div>
                       <IconButton
+                        aria-label='Remove row'
+                        variant='ghost'
                         onClick={() => {
                           setData((prev) => {
                             const payload = deepClone(prev)
@@ -632,17 +624,16 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
                         <TrashIcon />
                       </IconButton>
                     </div>
-                  </FlexRow>
+                  </div>
                 ))}
-            </FlexColumn>
-          </FlexColumn>
-
-          <Divider />
-        </FlexColumn>
+            </div>
+          </div>
+        </div>
       ))}
 
       <Button
-        variant='primary'
+        className='self-start'
+        leading={<PlusIcon />}
         disabled={!nonEmpties.length}
         onClick={() =>
           setData((prev) => {
@@ -652,7 +643,6 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
           })
         }
       >
-        <PlusIcon fill={!nonEmpties.length ? theme.text.secondary : theme.text.primary} size={20} />
         Add another Policy ID
       </Button>
     </>

@@ -1,10 +1,9 @@
 import { forwardRef, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import api from '@/utils/api'
 import { debounce } from '@/functions'
-import { StatusType } from '@odigos/ui-kit/types'
+import { ErrorNote, InputList, Loading, StepHeading } from '../components'
 import { deepClone } from '@odigos/ui-kit/functions'
 import type { DelegatorSettings, FormRef, PoolId } from '@/@types'
-import { CenterThis, Divider, FadeLoader, InputList, NotificationNote, SectionTitle, Text } from '@odigos/ui-kit/components'
 
 type Data = DelegatorSettings
 
@@ -75,29 +74,16 @@ export const StakePools = forwardRef<FormRef<Data>, StakePoolsProps>(({ defaultD
   }))
 
   if (isLoading) {
-    return (
-      <CenterThis $gap={12}>
-        <FadeLoader scale={1.2} />
-        <Text>Verifying Data...</Text>
-      </CenterThis>
-    )
+    return <Loading label='Verifying Data...' />
   }
 
   return (
     <>
-      <SectionTitle title='Stake Pools' description='Enter the Stake Pool IDs of the pools you wish to airdrop to their delegators.' />
-      {!!errors.message && (
-        <div style={{ width: '100%' }}>
-          <NotificationNote type={StatusType.Error} title={errors.message} />
-        </div>
-      )}
-      <Divider />
+      <StepHeading title='Stake Pools' description='Enter the Stake Pool IDs of the pools you wish to airdrop to their delegators.' />
+      {!!errors.message && <ErrorNote message={errors.message} />}
 
       {isFetchingPoolIds ? (
-        <CenterThis $gap={12}>
-          <FadeLoader scale={1.2} />
-          <Text>Resolving Pool IDs...</Text>
-        </CenterThis>
+        <Loading label='Resolving Pool IDs...' />
       ) : (
         <InputList
           title='Pool IDs'
