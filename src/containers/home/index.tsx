@@ -7,6 +7,7 @@ import { AirdropRow, TableHead, TableSkeleton } from './airdrop-table'
 import { monthLabel, totalCount } from './format'
 import { Inspector } from './inspector'
 import { useUrlSelection } from './inspector/url-state'
+import { useHandles } from './inspector/use-data'
 import { MonthNav, MonthSelect } from './month-nav'
 import { useHomeSelection } from './selection'
 import { TopBar } from './top-bar'
@@ -33,6 +34,8 @@ const Home = () => {
   const list = useAirdropList({ month, q, ready: search.ready }, version)
   const items = scope === 'mine' ? list.items.filter((a) => a.creatorStakeKey === stakeKey) : list.items
   const { selectedId, openId, select, open, close, clear } = useHomeSelection()
+  // One lookup for the whole table, each creator once: the inspector's cache and concurrency cap apply.
+  const handles = useHandles([...new Set(items.map((a) => a.creatorStakeKey))])
 
   const searchRef = useRef<HTMLInputElement>(null)
   const newRef = useRef<HTMLButtonElement>(null)
@@ -172,7 +175,7 @@ const Home = () => {
     return (
       <>
         {items.map((a) => (
-          <AirdropRow key={a.id} airdrop={a} mine={!!stakeKey && a.creatorStakeKey === stakeKey} selected={a.id === selectedId} onOpen={() => open(a.id)} />
+          <AirdropRow key={a.id} airdrop={a} handle={handles.get(a.creatorStakeKey)} mine={!!stakeKey && a.creatorStakeKey === stakeKey} selected={a.id === selectedId} onOpen={() => open(a.id)} />
         ))}
         {error ? (
           <div className='flex items-center justify-center gap-3 py-3! text-xs text-danger'>

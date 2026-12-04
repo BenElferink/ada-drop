@@ -74,14 +74,7 @@ export const TopBar = ({ search, onSearch, searchRef, newRef, onAirdropFinished 
             trailing={<Kbd className='max-md:hidden'>⌘K</Kbd>}
           />
         </div>
-        <span className='flex-1' />
-        <ChainReadout />
-        <ThemeToggle />
-        {/* Phones: search and New airdrop share a second row */}
-        <span aria-hidden='true' className='order-1 basis-full md:hidden' />
       </div>
-
-      <ConnectWallet />
 
       <NewAirdrop
         onFinished={onAirdropFinished}
@@ -101,6 +94,16 @@ export const TopBar = ({ search, onSearch, searchRef, newRef, onAirdropFinished 
           </div>
         )}
       />
+
+      <div className='console contents'>
+        <span className='flex-1' />
+        <ChainReadout />
+        <ThemeToggle />
+        {/* Phones: search and New airdrop share a second row */}
+        <span aria-hidden='true' className='order-1 basis-full md:hidden' />
+      </div>
+
+      <ConnectWallet />
     </header>
   )
 }

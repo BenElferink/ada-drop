@@ -4,10 +4,10 @@ import type { AirdropListItem } from '@/@types'
 import { ADA } from '@/constants/common'
 import { formatIpfsReference } from '@/functions/formatIpfsReference'
 import { Badge, Skeleton, TokenMark, cn } from '@/ui'
-import { dateLabel, formatQuantity, methodLabel, shortKey, tickerLabel } from './format'
+import { dateLabel, formatQuantity, shortKey, tickerLabel } from './format'
 
 // One grid for header, rows and skeletons. A narrow table (phones, or beside the inspector) stacks each row into two lines instead.
-const COLS = '@lg:grid @lg:grid-cols-[96px_minmax(0,1.4fr)_92px_minmax(0,1fr)_72px_44px] @lg:items-center @lg:gap-3'
+const COLS = '@lg:grid @lg:grid-cols-[96px_minmax(0,1.4fr)_minmax(0,1fr)_72px_44px] @lg:items-center @lg:gap-3'
 
 const MARK_COLORS = ['#B45309', '#6D28D9', '#BE185D', '#0F766E', '#4D7C0F', '#9F1239']
 const markColor = (id: string) => MARK_COLORS[[...id].reduce((sum, c) => sum + c.charCodeAt(0), 0) % MARK_COLORS.length]
@@ -21,7 +21,6 @@ export const TableHead = () => (
   <div aria-hidden='true' className={cn('hidden border-b border-line px-5 py-2 text-2xs tracking-wider text-muted uppercase', COLS)}>
     <span>Date</span>
     <span>Amount</span>
-    <span>Method</span>
     <span>Sent by</span>
     <span className='text-right'>Wallets</span>
     <span className='text-right'>Txs</span>
@@ -37,7 +36,6 @@ export const TableSkeleton = ({ rows = 12 }: { rows?: number }) => (
           <Skeleton className='size-5 shrink-0 rounded-full' />
           <Skeleton className='h-3 w-32' />
         </span>
-        <Skeleton className='h-3 w-14 @max-lg:hidden' />
         <Skeleton className='h-3 w-32 @max-lg:hidden' />
         <Skeleton className='h-3 w-8 justify-self-end @max-lg:hidden' />
         <Skeleton className='h-3 w-5 justify-self-end @max-lg:hidden' />
@@ -49,19 +47,23 @@ export const TableSkeleton = ({ rows = 12 }: { rows?: number }) => (
 
 export const AirdropRow = ({
   airdrop,
+  handle,
   mine,
   selected,
   onOpen,
 }: {
   airdrop: AirdropListItem
+  /** The creator's $handle; '' or undefined shows the short stake key. */
+  handle?: string
   mine: boolean
   selected: boolean
   onOpen: () => void
 }) => {
-  const { token, createdAt, totalQty, method, creatorStakeKey, recipientCount, txCount, legacy } = airdrop
+  const { token, createdAt, totalQty, creatorStakeKey, recipientCount, txCount, legacy } = airdrop
   // Legacy airdrops (copied from Firestore) recorded only their total: their counts are unknown.
   const count = (n: number) => (legacy ? '—' : n.toLocaleString('en-US'))
   const unknown = legacy ? 'Not recorded' : undefined
+  const sender = handle || shortKey(creatorStakeKey)
 
   const amount = (
     <span className='flex min-w-0 items-center gap-2'>
@@ -86,9 +88,8 @@ export const AirdropRow = ({
     >
       <span className='font-mono text-xs text-muted @max-lg:hidden'>{dateLabel(createdAt)}</span>
       {amount}
-      <span className='truncate text-xs text-muted @max-lg:hidden'>{methodLabel(method)}</span>
       <span title={creatorStakeKey} className='truncate font-mono text-xs text-muted @max-lg:hidden'>
-        {shortKey(creatorStakeKey)}
+        {sender}
       </span>
       <span title={unknown} className='text-right font-mono @max-lg:hidden'>
         {count(recipientCount)}
@@ -98,8 +99,8 @@ export const AirdropRow = ({
       </span>
 
       <span className='mt-1 flex justify-between gap-3 font-mono text-2xs text-muted @lg:hidden'>
-        <span>
-          {dateLabel(createdAt)} · {shortKey(creatorStakeKey)}
+        <span className='truncate'>
+          {dateLabel(createdAt)} · {sender}
         </span>
         <span className='whitespace-nowrap'>
           {count(recipientCount)} w · {count(txCount)} tx
