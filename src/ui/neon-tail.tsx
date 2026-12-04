@@ -38,32 +38,45 @@ const THIN = 1.5 // px stroke
 
 const px = (v: string) => parseFloat(v) || 0
 
-function measure(host: HTMLElement, shape: NeonShape, edge: 'border' | 'inside'): Geometry | null {
+type Size = { w: number; h: number }
+
+/**
+ * The SVG covers the parent's border box ('border') or its padding box ('inside', so a clipping
+ * parent gets no overflow from it). Radii are read as px: one value per corner, from the top-left one.
+ */
+function measure(host: HTMLElement, shape: NeonShape, edge: 'border' | 'inside', size?: Size): Geometry | null {
   const s = getComputedStyle(host)
   const bl = px(s.borderLeftWidth)
   const bt = px(s.borderTopWidth)
-  const w = host.offsetWidth // layout size: not scaled or moved by an opening transform
-  const h = host.offsetHeight
+  const br = px(s.borderRightWidth)
+  const bb = px(s.borderBottomWidth)
+  // layout size, not scaled or moved by an opening transform; fractional when the observer gives it
+  const w = size?.w ?? host.offsetWidth
+  const h = size?.h ?? host.offsetHeight
   if (!w || !h) return null
-  const box = { left: -bl, top: -bt, width: w, height: h }
+  const inside = edge === 'inside'
+  // origin of the SVG, in border-box coordinates
+  const ox = inside ? bl : 0
+  const oy = inside ? bt : 0
+  const box = inside ? { left: 0, top: 0, width: w - bl - br, height: h - bt - bb } : { left: -bl, top: -bt, width: w, height: h }
+  if (box.width <= 0 || box.height <= 0) return null
   // distance from the outer edge to the line: the middle of the border, or just inside it
-  const at = (bw: number) => (edge === 'inside' ? bw + THIN / 2 : bw / 2)
+  const at = (bw: number) => (inside ? bw + THIN / 2 : bw / 2)
 
-  if (shape === 'left') return { ...box, d: `M${at(bl)} 0V${h}`, length: h }
-  if (shape === 'right') return { ...box, d: `M${w - at(px(s.borderRightWidth))} 0V${h}`, length: h }
-  if (shape === 'top') return { ...box, d: `M0 ${at(bt)}H${w}`, length: w }
-  if (shape === 'bottom') return { ...box, d: `M0 ${h - at(px(s.borderBottomWidth))}H${w}`, length: w }
+  if (shape === 'left') return { ...box, d: `M${at(bl) - ox} 0V${box.height}`, length: box.height }
+  if (shape === 'right') return { ...box, d: `M${w - at(br) - ox} 0V${box.height}`, length: box.height }
+  if (shape === 'top') return { ...box, d: `M0 ${at(bt) - oy}H${box.width}`, length: box.width }
+  if (shape === 'bottom') return { ...box, d: `M0 ${h - at(bb) - oy}H${box.width}`, length: box.width }
 
   const inset = at(bl)
   const iw = w - 2 * inset
   const ih = h - 2 * inset
   if (iw <= 0 || ih <= 0) return null
-  const radius = s.borderTopLeftRadius.endsWith('%') ? (px(s.borderTopLeftRadius) / 100) * w : px(s.borderTopLeftRadius)
-  const r = Math.max(0, Math.min(radius - inset, iw / 2, ih / 2))
-  const x0 = inset
-  const y0 = inset
-  const x1 = w - inset
-  const y1 = h - inset
+  const r = Math.max(0, Math.min(px(s.borderTopLeftRadius) - inset, iw / 2, ih / 2))
+  const x0 = inset - ox
+  const y0 = inset - oy
+  const x1 = w - inset - ox
+  const y1 = h - inset - oy
   const a = `A${r} ${r} 0 0 1`
   const d =
     `M${x0 + r} ${y0}H${x1 - r}${a} ${x1} ${y0 + r}V${y1 - r}${a} ${x1 - r} ${y1}` +
@@ -71,11 +84,14 @@ function measure(host: HTMLElement, shape: NeonShape, edge: 'border' | 'inside')
   return { ...box, d, length: 2 * (iw + ih) - 8 * r + 2 * Math.PI * r }
 }
 
+const same = (a: Geometry, b: Geometry) =>
+  a.d === b.d && a.left === b.left && a.top === b.top && a.width === b.width && a.height === b.height
+
 /**
  * A short accent light with a fading tail that glides along its parent's border. Decorative only.
  *
  * Put it as the last child of an element with `position: relative` (or any positioned element).
- * It reads the parent's size, border width and corner radius, and adds no layout.
+ * It reads the parent's size, border widths and corner radius (px), and adds no layout.
  * Off under `prefers-reduced-motion`; paused while the tab is hidden or the parent is off screen.
  */
 export function NeonTail({ speed = 140, tail = 96, intensity = 0.85, loop = true, trigger = 'always', delay = 0, shape = 'frame', edge = 'border', className }: NeonTailProps) {
@@ -86,13 +102,16 @@ export function NeonTail({ speed = 140, tail = 96, intensity = 0.85, loop = true
   useLayoutEffect(() => {
     const host = ref.current?.parentElement
     if (!host) return
-    const update = () =>
+    const update = (size?: Size) =>
       setGeo((prev) => {
-        const next = measure(host, shape, edge)
-        return prev && next && prev.d === next.d && prev.left === next.left && prev.top === next.top ? prev : next
+        const next = measure(host, shape, edge, size)
+        return prev && next && same(prev, next) ? prev : next
       })
     update()
-    const ro = new ResizeObserver(update)
+    const ro = new ResizeObserver(([entry]) => {
+      const b = entry.borderBoxSize?.[0]
+      update(b ? { w: b.inlineSize, h: b.blockSize } : undefined)
+    })
     ro.observe(host)
     return () => ro.disconnect()
   }, [shape, edge])
