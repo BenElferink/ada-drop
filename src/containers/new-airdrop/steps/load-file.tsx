@@ -23,6 +23,8 @@ const EXAMPLE_ROWS = [
   { Amount: 555555.5, Wallet: '$handle' },
 ]
 
+const NO_PAYABLE_WALLET = 'No wallet in this file can receive a payout'
+
 /** A starter sheet with the two columns the step reads. */
 const downloadTemplate = () => {
   const wb = utils.book_new()
@@ -32,6 +34,7 @@ const downloadTemplate = () => {
 
 export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData, payoutRecipients, setPayoutRecipients }, ref) => {
   const [fileErrors, setFileErrors] = useState<RowError[]>([])
+  const [skippedRows, setSkippedRows] = useState<RowError[]>([])
   const [status, setStatus] = useState({ type: StatusType.Info, title: '', message: '' })
   const [started, setStarted] = useState(false)
   const [ended, setEnded] = useState(false)
@@ -53,6 +56,10 @@ export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData,
         isOk = false
         setStatus({ type: StatusType.Warning, title: '', message: 'File is still loading, please wait until it ends' })
       }
+      if (isOk && ended && !payoutRecipients.length) {
+        isOk = false
+        setStatus({ type: StatusType.Warning, title: '', message: NO_PAYABLE_WALLET })
+      }
       if (isOk && (!payoutRecipients.length || !ended)) {
         isOk = false
         setStatus({ type: StatusType.Warning, title: '', message: 'Please upload a file' })
@@ -73,6 +80,7 @@ export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData,
     setFileName(file.name)
     setPayoutRecipients([])
     setFileErrors([])
+    setSkippedRows([])
     setStarted(true)
     setEnded(false)
     setStatus({ type: StatusType.Info, title: '', message: '' })
@@ -83,16 +91,22 @@ export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData,
       const wb = read(buffer, { type: 'buffer' })
       const rows: Record<string, any>[] = utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]])
 
-      const { recipients } = await parseRecipientRows(rows, defaultData.tokenAmount.decimals, {
+      const { recipients, errors } = await parseRecipientRows(rows, defaultData.tokenAmount.decimals, {
         getWallet: (id) => api.wallet.getData(id),
         onError: (e) => setFileErrors((prev) => [...prev, e]),
+        onSkip: (e) => setSkippedRows((prev) => [...prev, e]),
         onRow: (current, max) => setProgress({ row: { current, max } }),
       })
 
       setPayoutRecipients(recipients)
       setStarted(false)
       setEnded(true)
-      setStatus({ type: StatusType.Info, title: '', message: '' })
+      // a sheet of only script wallets loads without problems but pays no one: say so now, not on Next
+      setStatus(
+        !errors.length && !recipients.length
+          ? { type: StatusType.Warning, title: '', message: NO_PAYABLE_WALLET }
+          : { type: StatusType.Info, title: '', message: '' }
+      )
     } catch (error: any) {
       const errMsg = error?.response?.data || error?.message || error?.toString() || 'UNKNOWN ERROR'
       setStarted(false)
@@ -104,11 +118,11 @@ export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData,
 
   const ticker = getTokenName(defaultData.tokenName)
   const decimals = defaultData.tokenAmount.decimals
-  const isLoadedOk = ended && status.type !== StatusType.Error && !fileErrors.length
+  const isLoadedOk = ended && status.type !== StatusType.Error && !fileErrors.length && !!payoutRecipients.length
   const percent = progress.row.max ? Math.round((100 / progress.row.max) * progress.row.current) : 0
-  // rows of script wallets stay in the list without an address (old rule): counted apart, never as paid wallets
+  // script wallet rows are never recipients (#121); rows with a wallet problem have no address and block Next
   const paying = useMemo(() => payoutRecipients.filter(({ address }) => !!address), [payoutRecipients])
-  const noAddress = payoutRecipients.length - paying.length
+  const skippedCount = skippedRows.length
   const total = useMemo(() => paying.reduce((sum, { payout }) => sum + payout, 0), [paying])
   const rowsWithProblems = useMemo(() => new Set(fileErrors.map(({ row }) => row)).size, [fileErrors])
   const fmt = (onChain: number) => (onChain / 10 ** decimals).toLocaleString('en-US', { maximumFractionDigits: decimals })
@@ -134,7 +148,7 @@ export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData,
 
       {isLoadedOk && (
         <Callout className='w-full' tone='ok' title='File loaded successfully'>
-          {paying.length} wallets will receive {fmt(total)} {ticker}.{noAddress ? ` ${noAddress} script wallet ${noAddress === 1 ? 'row has' : 'rows have'} no payout address.` : ''} You can proceed to the next step.
+          {paying.length} wallets will receive {fmt(total)} {ticker}.{skippedCount ? ` ${skippedCount} script wallet ${skippedCount === 1 ? 'row is' : 'rows are'} skipped.` : ''} You can proceed to the next step.
         </Callout>
       )}
       {(!!status.title || !!status.message) && (
@@ -241,6 +255,39 @@ export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData,
         </div>
       )}
 
+      {!!skippedRows.length && (
+        <div className='flex w-full flex-col gap-2'>
+          <span className='font-medium'>
+            {skippedCount} {skippedCount === 1 ? 'row is' : 'rows are'} skipped
+            <span className='font-normal text-muted'> · script wallets can&apos;t receive a payout, so these rows are not paid</span>
+          </span>
+          <Table minWidth={480}>
+            <THead>
+              <tr>
+                <TH aria-label='Status' />
+                <TH>File Row</TH>
+                <TH>Reason</TH>
+                <TH>Value</TH>
+              </tr>
+            </THead>
+            <tbody>
+              {skippedRows.map((e, i) => (
+                <TR key={i}>
+                  <TD>
+                    <WarnIcon className='text-warn' />
+                  </TD>
+                  <TD mono>{e.row}</TD>
+                  <TD>{e.message}:</TD>
+                  <TD mono className='break-all'>
+                    {e.origin}
+                  </TD>
+                </TR>
+              ))}
+            </tbody>
+          </Table>
+        </div>
+      )}
+
       <Summary>
         <span className='text-2xs tracking-[0.06em] text-muted uppercase'>Summary</span>
         <SummaryRow label='Token' value={ticker} />
@@ -248,7 +295,7 @@ export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData,
         <SummaryRow label='Rows read' value={progress.row.max ? `${progress.row.current} / ${progress.row.max}` : '—'} />
         <SummaryRow label='Rows to fix' value={rowsWithProblems ? <span className='text-danger'>{rowsWithProblems}</span> : '—'} />
         <SummaryRow label='Wallets' value={ended ? paying.length : '—'} />
-        {ended && !!noAddress && <SummaryRow label='Script wallets' value={noAddress} />}
+        {!!skippedCount && <SummaryRow label='Rows skipped' value={skippedCount} />}
         <div className='flex items-baseline justify-between gap-3 pt-1'>
           <span className='font-semibold'>Total</span>
           <span className='text-right font-mono text-[15px] font-medium'>{ended ? `${fmt(total)} ${ticker}` : '—'}</span>

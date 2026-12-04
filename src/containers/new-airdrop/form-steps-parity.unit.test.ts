@@ -278,6 +278,9 @@ const ROWS: Record<string, Record<string, any>[]> = {
   ],
 }
 
+/** #121: script wallet rows are no longer recipients; every other row must match the old code. */
+const withoutScriptRows = (rows: Record<string, any>[]) => rows.filter((r) => !Object.values(r).includes('script'))
+
 describe('Upload File: the recipients and the problems are the old ones', () => {
   for (const decimals of [0, 6])
     for (const [name, rows] of Object.entries(ROWS))
@@ -287,7 +290,7 @@ describe('Upload File: the recipients and the problems are the old ones', () => 
         const now = await parseRecipientRows(rows, decimals, { getWallet, onError: (e) => seen.push(e), onRow: (c, m) => progress.push([c, m]) })
         const old = await oldParse(rows, decimals, getWallet)
 
-        expect(now.recipients).toEqual(old.recipients)
+        expect(now.recipients).toEqual((await oldParse(withoutScriptRows(rows), decimals, getWallet)).recipients)
         expect(now.errors).toEqual(old.errors)
         // the step lists problems as they're found, and counts every row
         expect(seen).toEqual(old.errors)
@@ -296,13 +299,16 @@ describe('Upload File: the recipients and the problems are the old ones', () => 
 
   it('all the sheets at once', async () => {
     const all = Object.values(ROWS).flat()
-    expect(await parseRecipientRows(all, 6, { getWallet })).toEqual(await oldParse(all, 6, getWallet))
+    const now = await parseRecipientRows(all, 6, { getWallet })
+    expect(now.recipients).toEqual((await oldParse(withoutScriptRows(all), 6, getWallet)).recipients)
+    expect(now.errors).toEqual((await oldParse(all, 6, getWallet)).errors)
   })
 
-  it('keeps a script wallet row as before: in the recipients, with no address and no problem listed', async () => {
-    const { recipients, errors } = await parseRecipientRows([{ Amount: 2, Wallet: 'script' }], 0, { getWallet })
-    expect(recipients).toEqual([{ stakeKey: '', address: '', txHash: '', payout: 2 }])
+  it('leaves a script wallet row out of the recipients and lists it as skipped (#121)', async () => {
+    const { recipients, errors, skipped } = await parseRecipientRows([{ Amount: 2, Wallet: 'script' }], 0, { getWallet })
+    expect(recipients).toEqual([])
     expect(errors).toEqual([])
+    expect(skipped).toEqual([{ row: 1, type: StatusType.Warning, message: 'Script wallet, not paid', origin: addr(91) }])
   })
 })
 

@@ -18,26 +18,37 @@ interface ParseOptions {
   getWallet: (walletId: string) => Promise<Wallet>
   /** Each problem as it's found, so the step can list them while the file loads. */
   onError?: (error: RowError) => void
+  /** Each row left out of the payout as it's found (a script wallet), listed apart from the problems. */
+  onSkip?: (skipped: RowError) => void
   /** After each row: rows done and rows in the sheet. */
   onRow?: (current: number, max: number) => void
 }
 
+/** What a skipped row says in the Upload File step. */
+export const SCRIPT_WALLET_SKIPPED = 'Script wallet, not paid'
+
 /**
- * The Custom List rows → the recipients the payout gets: the old Upload File loop, moved out of the step unchanged.
+ * The Custom List rows → the recipients the payout gets: the old Upload File loop, moved out of the step.
  * Each row reads the first amount column and the first wallet column it meets. Recipients are the rows with a payout,
- * largest first.
+ * largest first. A row whose wallet is a script address is never a recipient: it is listed in `skipped` instead.
  */
-export const parseRecipientRows = async (rows: Record<string, any>[], decimals: number, { getWallet, onError, onRow }: ParseOptions) => {
+export const parseRecipientRows = async (rows: Record<string, any>[], decimals: number, { getWallet, onError, onSkip, onRow }: ParseOptions) => {
   const payload: PayoutRecipient[] = []
   const errors: RowError[] = []
+  const skipped: RowError[] = []
   const fail = (error: RowError) => {
     errors.push(error)
     onError?.(error)
+  }
+  const skip = (row: RowError) => {
+    skipped.push(row)
+    onSkip?.(row)
   }
 
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i]
     const detectedKeys = { wallet: false, amount: false }
+    let isScriptWallet = false
     const payoutWallet: PayoutRecipient = { stakeKey: '', address: '', txHash: '', payout: 0 }
 
     for await (const [objKey, keyVal] of Object.entries(row)) {
@@ -72,7 +83,9 @@ export const parseRecipientRows = async (rows: Record<string, any>[], decimals: 
             if (addresses[0].address.indexOf('addr1') !== 0) {
               fail({ row: i + 1, type: StatusType.Error, message: 'Address is not on Cardano', origin: addresses[0].address })
             } else if (addresses[0].isScript) {
-              // !! ignore script wallets
+              // script wallets get no payout: the row is left out of the recipients below, whichever column came first
+              isScriptWallet = true
+              skip({ row: i + 1, type: StatusType.Warning, message: SCRIPT_WALLET_SKIPPED, origin: addresses[0].address })
             } else if (!stakeKey) {
               // TODO: undo this and rely on an address ??
               fail({ row: i + 1, type: StatusType.Error, message: 'Address has no registered Stake Key', origin: addresses[0].address })
@@ -105,9 +118,9 @@ export const parseRecipientRows = async (rows: Record<string, any>[], decimals: 
       })
     }
 
-    payload.push(payoutWallet)
+    if (!isScriptWallet) payload.push(payoutWallet)
     onRow?.(i + 1, rows.length)
   }
 
-  return { recipients: payload.filter(({ payout }) => !!payout).sort((a, b) => b.payout - a.payout), errors }
+  return { recipients: payload.filter(({ payout }) => !!payout).sort((a, b) => b.payout - a.payout), errors, skipped }
 }
