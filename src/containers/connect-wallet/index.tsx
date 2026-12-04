@@ -52,24 +52,24 @@ export const ConnectWallet = () => {
     try {
       await connect(walletId)
     } catch (e) {
-      toast({ tone: 'danger', title: extractError(e).message })
+      toast({ unique: true, tone: 'danger', title: extractError(e).message })
     }
   }
 
   const handleDisconnect = () => {
     disconnect()
-    toast({ tone: 'ok', title: 'Wallet disconnected' })
+    toast({ unique: true, tone: 'ok', title: 'Wallet disconnected' })
   }
 
   useEffect(() => {
     if (connected && stakeKey) {
-      toast({ tone: 'ok', title: 'Wallet connected' })
+      toast({ unique: true, tone: 'ok', title: 'Wallet connected' })
       close()
     }
   }, [connected, stakeKey, close])
 
   useEffect(() => {
-    if (error) toast({ tone: 'danger', title: 'Failed to connect wallet', description: extractError(error).message })
+    if (error) toast({ unique: true, tone: 'danger', title: 'Failed to connect wallet', description: extractError(error).message })
   }, [error])
 
   // `console contents`: Console styles without adding a box to the header that hosts the button

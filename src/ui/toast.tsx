@@ -5,7 +5,15 @@ import { cn } from './cn'
 import { CheckIcon, CloseIcon, InfoIcon, WarnIcon } from './icons'
 
 export type ToastTone = 'neutral' | 'ok' | 'warn' | 'danger'
-export type ToastInput = { title: ReactNode; description?: ReactNode; tone?: ToastTone; /** ms; 0 keeps it until dismissed. Default 5000. */ duration?: number }
+export type ToastInput = {
+  title: ReactNode
+  description?: ReactNode
+  tone?: ToastTone
+  /** ms; 0 keeps it until dismissed. Default 5000. */
+  duration?: number
+  /** Skip it while a toast with the same tone, title and description is still showing. */
+  unique?: boolean
+}
 type ToastItem = ToastInput & { id: number }
 
 let items: ToastItem[] = []
@@ -15,6 +23,11 @@ const emit = () => listeners.forEach((l) => l())
 
 /** Show a toast from anywhere (no hook needed). Returns its id. Needs one <Toaster /> mounted. */
 export function toast(input: ToastInput) {
+  if (input.unique) {
+    const tone = input.tone ?? 'neutral'
+    const same = items.find((t) => t.tone === tone && t.title === input.title && t.description === input.description)
+    if (same) return same.id
+  }
   const id = nextId++
   items = [...items, { tone: 'neutral', duration: 5000, ...input, id }]
   emit()
