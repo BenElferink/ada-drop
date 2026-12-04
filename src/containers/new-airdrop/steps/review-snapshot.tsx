@@ -50,17 +50,17 @@ export const ReviewSnapshot = forwardRef<FormRef<Data>, ReviewSnapshotProps>(
     }))
 
     const runSnapshot = async () => {
-      const blacklist = blacklistRef.current
-      if (!blacklist || isChecking || settings) return
+      if (!blacklistRef.current || isChecking || settings) return
 
       setIsChecking(true)
-      const isOk = await blacklist.validate()
-      if (!mounted.current) return
+      const isOk = await blacklistRef.current.validate()
+      if (!mounted.current || !blacklistRef.current) return
       setIsChecking(false)
       if (!isOk) return
 
       onSnapshotStart()
-      setSettings(snapshotSettings(defaultData, blacklist.getData()))
+      // read the handle again, as the old Next did: a wallet resolved to its stake key during the check must count
+      setSettings(snapshotSettings(defaultData, blacklistRef.current.getData()))
     }
 
     const shown = settings || defaultData
@@ -111,7 +111,7 @@ export const ReviewSnapshot = forwardRef<FormRef<Data>, ReviewSnapshotProps>(
 
         {/* The snapshot starts only here; the modal's Next shows once it has started. */}
         <FooterAction holdNext>
-          <p className='min-w-48 flex-1 text-xs leading-snug text-muted max-sm:min-w-0 max-sm:basis-full'>Nothing is fetched until you run the snapshot.</p>
+          <p className='min-w-48 flex-1 text-xs leading-snug text-muted max-sm:min-w-0 max-sm:basis-full'>The snapshot starts only when you run it.</p>
           <Button size='lg' variant='primary' loading={isChecking} onClick={runSnapshot}>
             Run snapshot
           </Button>
