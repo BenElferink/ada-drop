@@ -36,7 +36,7 @@ const HoldersVisual = () => (
     <ellipse cx='104' cy='54' rx='22' ry='8' className='fill-surface' />
     <path d='M82 54v-8M126 54v-8' />
     <ellipse cx='104' cy='46' rx='22' ry='8' className='fill-accent-soft' />
-    <path d='M100 43h8M104 43v6' />
+    <path d='m100 50 4-9 4 9M101.5 47h5' />
   </Visual>
 )
 
