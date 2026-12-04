@@ -1,7 +1,7 @@
 import { forwardRef, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import api from '@/utils/api'
 import { debounce } from '@/functions'
-import { Disclosure, ErrorNote, InputList, Loading, StepHeading } from '../components'
+import { Disclosure, ErrorNote, InputList, Loading } from '../components'
 import { deepClone } from '@/functions/deepClone'
 import type { BlacklistSettings, FormRef, StakeKey } from '@/@types'
 
@@ -119,7 +119,11 @@ export const Blacklist = forwardRef<FormRef<Data>, BlacklistProps>(({ defaultDat
 
   return (
     <>
-      <StepHeading title='Blacklist' description='You can optionally blacklist certain wallets or assets, excluding them from the airdrop.' />
+      {/* a section of the "Review & Snapshot" step */}
+      <div className='flex w-full flex-col gap-1 border-t border-line pt-5'>
+        <h3 className='font-semibold'>Blacklist</h3>
+        <p className='text-sm text-muted'>Optional: wallets or assets to leave out of the airdrop.</p>
+      </div>
       {!!errors.message && <ErrorNote message={errors.message} />}
 
       {withWallets && (

@@ -2,6 +2,8 @@
 // DRep Delegators, Custom List). #93 split holders into NFT Holders and Token Holders; #107 merged them back into one flow
 // whose policies step adapts to what each policy holds. Each old option combination must stay reachable, give the same
 // snapshot settings and the same snapshot output; the one deliberate exception is pinned below.
+// #108 folded the Blacklist and Run Snapshot steps into one "Review & Snapshot" step that starts the snapshot on a button:
+// the settings it hands to the snapshot and the payout, and the Back locks, are pinned against the old shell at the end.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AirdropSettings, PolicyHolders, PolicyKind, PolicyRankOptions, PolicySettings, PolicyTraitOptions, PolicyWhaleOptions } from '@/@types'
 
@@ -10,13 +12,15 @@ const api = vi.hoisted(() => ({
   token: { getData: vi.fn(), getOwners: vi.fn() },
   wallet: { getData: vi.fn() },
   stakePool: { getDelegators: vi.fn() },
+  drep: { getDelegators: vi.fn() },
 }))
 vi.mock('@/utils/api', () => ({ default: api }))
 vi.mock('@/utils/cswap', () => ({ default: { getFarmers: vi.fn() } }))
 
 import { runSnapshot } from './helpers/run-snapshot'
 import { kindOfTokens, pointsPlacement, showsWeight, toPolicySettings, weightVisibility } from './helpers/policy-settings'
-import { FLOWS, flowOf } from './flows'
+import { FLOWS, flowOf, isBackLocked } from './flows'
+import { snapshotSettings } from './helpers/snapshot-settings'
 import { INIT_AIRDROP_SETTINGS, INIT_POLICY_SETTINGS } from '@/constants'
 import { AirdropMethodType } from '@/@types'
 
@@ -200,6 +204,23 @@ const mockChain = () => {
     poolId,
     page,
     delegators: page === 1 ? POOLS[poolId].map(([who, delegatedLovelaces]) => ({ stakeKey: stake(who), delegatedLovelaces })) : [],
+  }))
+  // DRep delegators (#94): pages are fetched a few at a time until one comes back empty
+  const DREPS: Record<string, [number, number][]> = {
+    drep1aaa: [
+      [21, 3_000_000_000],
+      [22, 9_000_000_000],
+      [11, 1_500_000_000],
+    ],
+    drep1bbb: [
+      [22, 4_000_000_000],
+      [23, 250_000_000],
+    ],
+  }
+  api.drep.getDelegators.mockImplementation(async (drepId: string, { page }: { page: number }) => ({
+    drepId,
+    page,
+    delegators: page === 1 ? DREPS[drepId].map(([who, delegatedLovelaces]) => ({ stakeKey: stake(who), delegatedLovelaces })) : [],
   }))
   api.wallet.getData.mockImplementation(async (stakeKey: string) => ({ stakeKey, addresses: [{ address: stakeKey.replace('stake1u', 'addr1q'), isScript: false }] }))
 }
@@ -480,20 +501,128 @@ describe('Flow steps, Back locks and Finish match the old shell', () => {
     expect(flowOf(AirdropMethodType.EMPTY)).toBeUndefined()
   })
 
-  it.each([
-    [AirdropMethodType.Holders, 'holders'],
-    [AirdropMethodType.PoolDelegators, 'delegators'],
-    [AirdropMethodType.CustomList, 'custom'],
-  ] as const)('%s is the old %s flow', (method, old) => {
+  it('Custom List is the old custom flow', () => {
+    const flow = flowOf(AirdropMethodType.CustomList)!
+    expect(flow).toEqual({ steps: OLD_FLOWS.custom.steps, backLocked: OLD_FLOWS.custom.backLocked })
+    expect(flow.steps.length).toBe(OLD_FLOWS.custom.finish)
+    for (let step = 1; step <= flow.steps.length; step++) {
+      // no snapshot step: "started" changes nothing
+      expect(isBackLocked(flow, step, true)).toBe(OLD_FLOWS.custom.backLocked.includes(step))
+      expect(isBackLocked(flow, step, false)).toBe(OLD_FLOWS.custom.backLocked.includes(step))
+    }
+  })
+})
+
+// ---------- #108: one "Review & Snapshot" step instead of Blacklist + Run Snapshot ----------
+
+/** The old flows with #94's DReps step; each old step maps to a new step and whether the snapshot had started there. */
+const OLD_SNAPSHOT_FLOWS = [
+  [AirdropMethodType.Holders, OLD_FLOWS.holders.steps],
+  [AirdropMethodType.PoolDelegators, OLD_FLOWS.delegators.steps],
+  [AirdropMethodType.DrepDelegators, OLD_FLOWS.delegators.steps.map((title) => (title === 'Stake Pools' ? 'DReps' : title))],
+] as const
+/** Old step → new step: Blacklist (4) is the review before the snapshot, Run Snapshot (5) the same step after it starts. */
+const NEW_STEP_OF_OLD: Record<number, { step: number; started: boolean }> = {
+  1: { step: 1, started: false },
+  2: { step: 2, started: false },
+  3: { step: 3, started: false },
+  4: { step: 4, started: false },
+  5: { step: 4, started: true },
+  6: { step: 5, started: true },
+}
+
+describe('#108 Review & Snapshot keeps the old flow, steps and Back locks', () => {
+  it.each(OLD_SNAPSHOT_FLOWS)('%s', (method, oldSteps) => {
     const flow = flowOf(method)!
-    expect(flow.steps).toEqual(OLD_FLOWS[old].steps)
-    expect(flow.backLocked).toEqual(OLD_FLOWS[old].backLocked)
-    expect(flow.steps.length).toBe(OLD_FLOWS[old].finish)
+    expect(flow.steps).toEqual([...oldSteps.slice(0, 3), 'Review & Snapshot', 'Run Payout'])
+    expect(flow.snapshotStep).toBe(4)
+    // Finish is the last step, the payout, as before
+    expect(flow.steps.at(-1)).toBe(oldSteps.at(-1))
+
+    for (let old = 1; old <= oldSteps.length; old++) {
+      const { step, started } = NEW_STEP_OF_OLD[old]
+      // the step shows what the old step showed: the blacklist before the snapshot, the snapshot after it
+      if (old <= 3 || old === 6) expect(flow.steps[step - 1]).toBe(oldSteps[old - 1])
+      // Back is hidden exactly where it was: free on the blacklist, locked once the snapshot runs and on the payout
+      expect(isBackLocked(flow, step, started)).toBe(OLD_FLOWS.holders.backLocked.includes(old))
+    }
+  })
+})
+
+/** `Blacklist.getData()` (steps/blacklist.tsx, unchanged by #108): the step's settings with the empty rows dropped. */
+const blacklistGetData = (settings: AirdropSettings, typed: { blacklistWallets: string[]; blacklistTokens: string[] }) => {
+  const data = { ...structuredClone(settings), ...typed }
+  return { ...data, blacklistWallets: data.blacklistWallets.filter((str) => !!str), blacklistTokens: data.blacklistTokens.filter((str) => !!str) }
+}
+
+/** The old shell: Next on Blacklist merged its data into the settings, Run Snapshot ran with them, and Next passed them on. */
+const oldShell = (settings: AirdropSettings, typed: Parameters<typeof blacklistGetData>[1]) => {
+  const atSnapshot = { ...settings, ...blacklistGetData(settings, typed) }
+  const atPayout = { ...atSnapshot, ...atSnapshot }
+  return { atSnapshot, atPayout }
+}
+
+/** #108: "Run snapshot" merges the blacklist into the snapshot's settings; Next merges what the step returns into the shell's settings. */
+const newShell = (settings: AirdropSettings, typed: Parameters<typeof blacklistGetData>[1]) => {
+  const atSnapshot = snapshotSettings(settings, blacklistGetData(settings, typed))
+  const atPayout = { ...settings, ...atSnapshot }
+  return { atSnapshot, atPayout }
+}
+
+/** What the user typed into the blacklist, with the empty rows the inputs keep. */
+const TYPED: Record<string, (typeof BLACKLISTS)[string]> = {
+  ...BLACKLISTS,
+  'empty rows only': { blacklistWallets: [''], blacklistTokens: [''] },
+  'values between empty rows': { blacklistWallets: ['', stake(22), ''], blacklistTokens: ['', P.ftD + hex('DROP2')] },
+}
+
+const SNAPSHOT_FLOWS: Record<string, AirdropSettings> = {
+  ...Object.fromEntries(
+    Object.entries(HOLDER_CASES).map(([name, policies]) => [`Token & NFT Holders · ${name}`, newHolderSettings(policies, BLACKLISTS['no blacklist'])])
+  ),
+  'Stake Pool Delegators · one pool': { ...structuredClone(INIT_AIRDROP_SETTINGS), ...TOKEN, airdropMethod: AirdropMethodType.PoolDelegators, stakePools: ['pool1aaa'] },
+  'Stake Pool Delegators · two pools': {
+    ...structuredClone(INIT_AIRDROP_SETTINGS),
+    ...TOKEN,
+    airdropMethod: AirdropMethodType.PoolDelegators,
+    stakePools: ['pool1aaa', 'pool1bbb'],
+  },
+  'DRep Delegators · one DRep': { ...structuredClone(INIT_AIRDROP_SETTINGS), ...TOKEN, airdropMethod: AirdropMethodType.DrepDelegators, dreps: ['drep1aaa'] },
+  'DRep Delegators · two DReps': {
+    ...structuredClone(INIT_AIRDROP_SETTINGS),
+    ...TOKEN,
+    airdropMethod: AirdropMethodType.DrepDelegators,
+    dreps: ['drep1aaa', 'drep1bbb'],
+  },
+}
+
+describe('#108 the snapshot and the payout get the settings the old Blacklist + Run Snapshot steps gave them', () => {
+  for (const [flow, settings] of Object.entries(SNAPSHOT_FLOWS)) {
+    for (const [bl, typed] of Object.entries(TYPED)) {
+      it(`${flow} · ${bl}`, async () => {
+        const before = oldShell(structuredClone(settings), structuredClone(typed))
+        const after = newShell(structuredClone(settings), structuredClone(typed))
+
+        // runSnapshot sorts whale groups in place: compare the settings before running it
+        expect(after.atSnapshot).toEqual(before.atSnapshot)
+        expect(after.atPayout).toEqual(before.atPayout)
+
+        const out = await snapshot(after.atSnapshot)
+        expect(out).toEqual(await snapshot(before.atSnapshot))
+        expect(out.length).toBeGreaterThan(0)
+      })
+    }
+  }
+
+  it('covers every snapshot method', () => {
+    const methods = new Set(Object.values(SNAPSHOT_FLOWS).map(({ airdropMethod }) => airdropMethod))
+    expect([...methods].sort()).toEqual(Object.keys(FLOWS).filter((m) => FLOWS[m as keyof typeof FLOWS].snapshotStep).sort())
   })
 
-  it('DRep Delegators (#94) follows the pool delegator flow with a DReps step', () => {
-    const expected = [...OLD_FLOWS.delegators.steps]
-    expected[2] = 'DReps'
-    expect(flowOf(AirdropMethodType.DrepDelegators)).toEqual({ steps: expected, backLocked: OLD_FLOWS.delegators.backLocked })
+  it('a blacklisted delegator is left out, as before', async () => {
+    const settings = SNAPSHOT_FLOWS['DRep Delegators · two DReps']
+    const out = await snapshot(newShell(structuredClone(settings), TYPED['values between empty rows']).atSnapshot)
+    expect(out.map(({ stakeKey }) => stakeKey)).not.toContain(stake(22))
+    expect(out.length).toBeGreaterThan(0)
   })
 })

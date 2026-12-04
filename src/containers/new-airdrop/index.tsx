@@ -14,7 +14,7 @@ import { AirdropMethodType, type FormRef, type PayoutRecipient, type AirdropSett
 import { Button as UiButton, Dialog, IconButton, CloseIcon, Stepper, cn, useTheme } from '@/ui'
 import { createModalHandlers } from '@/ui/use-modal'
 import { FooterSlotProvider, SummaryLayout } from './summary-panel'
-import { UNPICKED_STEPS, flowOf } from './flows'
+import { UNPICKED_STEPS, flowOf, isBackLocked } from './flows'
 import { BeforeYouStart } from './before-you-start'
 import { isUnfrackPromptSkipped } from './helpers/unfrack-reminder'
 
@@ -54,12 +54,17 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
 
   const [payoutRecipients, setPayoutRecipients] = useState<PayoutRecipient[]>([])
 
+  // set by "Run snapshot": from then on Back stays locked on the snapshot step
+  const [snapshotStarted, setSnapshotStarted] = useState(false)
+  const onSnapshotStart = () => setSnapshotStarted(true)
+
   // "Finish": nothing to confirm
   const resetAndClose = () => {
     // reset data
     setStep(1)
     setSettings(deepClone<AirdropSettings>(INIT_AIRDROP_SETTINGS))
     setPayoutRecipients([])
+    setSnapshotStarted(false)
 
     // close modal
     setIsOpen(false)
@@ -80,7 +85,7 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
   }, [step, flow])
 
   // A locked step hides Back rather than showing a dead button; the step says why.
-  const backLocked = !!flow?.backLocked.includes(step)
+  const backLocked = isBackLocked(flow, step, snapshotStarted)
 
   // A step can hold Next / Finish while it has its own action in the footer (the payout, until every tx is submitted).
   const [footerSlot, setFooterSlot] = useState<HTMLElement | null>(null)
@@ -100,6 +105,7 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
           // reset when swithching methods
           setSettings({ ...deepClone<AirdropSettings>(INIT_AIRDROP_SETTINGS), ...formRef.current.getData() })
           setPayoutRecipients([])
+          setSnapshotStarted(false)
         } else if (nextIsComplete) {
           resetAndClose()
           onFinished?.()
@@ -117,6 +123,7 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
   const onPick = (airdropMethod: AirdropMethodType) => {
     setSettings({ ...deepClone<AirdropSettings>(INIT_AIRDROP_SETTINGS), airdropMethod })
     setPayoutRecipients([])
+    setSnapshotStarted(false)
     incrementStep()
   }
 
@@ -181,6 +188,7 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
                         defaultData={settings}
                         payoutRecipients={payoutRecipients}
                         setPayoutRecipients={setPayoutRecipients}
+                        onSnapshotStart={onSnapshotStart}
                       />
                     ) : settings.airdropMethod === AirdropMethodType.PoolDelegators ? (
                       <DelegatorsJourney
@@ -189,6 +197,7 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
                         defaultData={settings}
                         payoutRecipients={payoutRecipients}
                         setPayoutRecipients={setPayoutRecipients}
+                        onSnapshotStart={onSnapshotStart}
                       />
                     ) : settings.airdropMethod === AirdropMethodType.DrepDelegators ? (
                       <DrepDelegatorsJourney
@@ -197,6 +206,7 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
                         defaultData={settings}
                         payoutRecipients={payoutRecipients}
                         setPayoutRecipients={setPayoutRecipients}
+                        onSnapshotStart={onSnapshotStart}
                       />
                     ) : settings.airdropMethod === AirdropMethodType.CustomList ? (
                       <CustomListJourney
