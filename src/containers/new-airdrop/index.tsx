@@ -1,36 +1,32 @@
 import React, { Fragment, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import Image from 'next/image'
-import { useDarkMode } from '@odigos/ui-kit/store'
-import Theme from '@odigos/ui-kit/theme'
 import { useWallet } from '@meshsdk/react'
-import { PlusIcon } from '@odigos/ui-kit/icons'
-import { useKeyDown } from '@odigos/ui-kit/hooks'
+import { useKeyDown } from '@/hooks/useKeyDown'
 import { INIT_AIRDROP_SETTINGS } from '@/constants'
 import { HoldersJourney } from './journeys/holders'
-import { deepClone } from '@odigos/ui-kit/functions'
+import { deepClone } from '@/functions/deepClone'
 import { AirdropMethod } from './steps/airdrop-method'
 import { DelegatorsJourney } from './journeys/delegators'
 import { CustomListJourney } from './journeys/custom-list'
 
 import { AirdropMethodType, type FormRef, type PayoutRecipient, type AirdropSettings } from '@/@types'
-import { Button, Tooltip } from '@odigos/ui-kit/components'
-import { Button as UiButton, Dialog, IconButton, CloseIcon, Stepper, cn } from '@/ui'
+import { Button as UiButton, Dialog, IconButton, CloseIcon, Stepper, cn, useTheme } from '@/ui'
 import { createModalHandlers } from '@/ui/use-modal'
 import { SummaryLayout } from './summary-panel'
 
 interface NewAirdropProps {
-  /** Replaces the default button; `start` opens the Unfrack prompt. The caller checks the wallet. */
-  renderTrigger?: (start: () => void) => ReactNode
+  /** The button that opens the flow; `start` opens the Unfrack prompt. The caller checks the wallet. */
+  renderTrigger: (start: () => void) => ReactNode
   /** Called after "Finish". */
   onFinished?: () => void
 }
 
-export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps = {}) => {
-  const theme = Theme.useTheme()
-  // the console surfaces follow the page's dark mode, so the not-yet-restyled steps stay readable
-  const { darkMode } = useDarkMode()
-  const { connected } = useWallet()
+export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
+  // the console surfaces follow the page's theme
+  const { theme } = useTheme()
+  // Still subscribed so this re-renders on wallet changes exactly as before #69 (the removed default trigger read it).
+  useWallet()
 
   const [isOpen, setIsOpen] = useState(false)
   const toggleIsOpen = () => setIsOpen((prev) => !prev)
@@ -153,27 +149,11 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps = {}) 
     0,
     stepData.findIndex(({ stepNumber }) => stepNumber === step)
   )
-  const themeClass = darkMode ? 'dark' : 'light'
+  const themeClass = theme
 
   return (
     <Fragment>
-      {renderTrigger ? (
-        renderTrigger(toggleIsUnfrackOpen)
-      ) : (
-        <Tooltip text={!connected ? 'Wallet must be connected to process a new airdrop' : ''}>
-          <Button
-            variant='primary'
-            onClick={() => {
-              // toggleIsOpen()
-              toggleIsUnfrackOpen()
-            }}
-            disabled={!connected}
-          >
-            <PlusIcon fill={!connected ? theme.text.secondary : theme.text.primary} size={20} />
-            {'New Airdrop'}
-          </Button>
-        </Tooltip>
-      )}
+      {renderTrigger(toggleIsUnfrackOpen)}
 
       {/* Not a native <dialog>: the payout step's own popups render into <body> and must stay above this. */}
       {isOpen &&

@@ -4,7 +4,7 @@ import Image from 'next/image'
 import api from '@/utils/api'
 import { Button, Checkbox, IconButton, Toggle } from '@/ui'
 import { ErrorNote, Hint, LabeledInput, Loading, PlusIcon, StepHeading, TrashIcon } from '../components'
-import { deepClone } from '@odigos/ui-kit/functions'
+import { deepClone } from '@/functions/deepClone'
 import { INIT_POLICY_SETTINGS, INIT_RANK_POINTS, INIT_TRAIT_POINTS, INIT_WHALE_POINTS } from '@/constants'
 import type { FormRef, PolicyRankOptions, PolicySettings, PolicyTraitOptions, PolicyWhaleOptions } from '@/@types'
 

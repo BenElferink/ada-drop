@@ -1,6 +1,5 @@
 'use client'
 
-import '@xyflow/react/dist/style.css'
 import './globals.css'
 import React, { type PropsWithChildren } from 'react'
 import dynamic from 'next/dynamic'
@@ -8,7 +7,7 @@ import { TITLE } from '@/constants'
 import { FontLinks } from '@/ui/fonts'
 import { themeInitScript } from '@/ui/theme'
 
-const ThemeProvider = dynamic(() => import('@/utils/theme-provider'), { ssr: false })
+const ClientOnly = dynamic(() => import('@/utils/client-only'), { ssr: false })
 
 function Layout({ children }: PropsWithChildren) {
   return (
@@ -25,7 +24,7 @@ function Layout({ children }: PropsWithChildren) {
         <title>{TITLE}</title>
       </head>
       <body suppressHydrationWarning={true} style={{ margin: 0, padding: 0 }}>
-        <ThemeProvider>{children}</ThemeProvider>
+        <ClientOnly>{children}</ClientOnly>
       </body>
     </html>
   )

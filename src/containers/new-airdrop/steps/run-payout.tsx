@@ -10,14 +10,14 @@ import {
 import { useWallet } from "@meshsdk/react";
 import { utils, writeFileXLSX } from "xlsx";
 import { useConnectedWallet } from "@/hooks";
-import { StatusType } from "@odigos/ui-kit/types";
+import { StatusType } from "@/@types/status";
 import { runBatchedPayout } from "@/functions/payout";
 import {
   completeAirdropRecord,
   createAirdropRecord,
   recordAirdropTx,
 } from "@/functions/recordAirdropTx";
-import { deepClone } from "@odigos/ui-kit/functions";
+import { deepClone } from "@/functions/deepClone";
 import { verifyMinRequiredAda } from "../helpers/verify-min-required-ada";
 import { verifyMinRequiredBalance } from "../helpers/verify-min-required-balance";
 import {

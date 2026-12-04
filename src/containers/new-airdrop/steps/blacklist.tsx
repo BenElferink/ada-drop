@@ -2,7 +2,7 @@ import { forwardRef, useImperativeHandle, useMemo, useRef, useState } from 'reac
 import api from '@/utils/api'
 import { debounce } from '@/functions'
 import { ErrorNote, InputList, Loading, StepHeading } from '../components'
-import { deepClone } from '@odigos/ui-kit/functions'
+import { deepClone } from '@/functions/deepClone'
 import type { BlacklistSettings, FormRef, StakeKey } from '@/@types'
 
 // TODO: add support for populating tokens based on block-height

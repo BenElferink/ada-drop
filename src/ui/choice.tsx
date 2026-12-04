@@ -11,7 +11,7 @@ type BoxProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'type'> & {
 }
 
 // The real <input> stays in the DOM (keyboard, forms, screen readers) but is visually hidden; the span
-// after it is the visual. `sr-only!` is important because of the legacy `input { all: unset }` rule.
+// after it is the visual. `sr-only!` is important because of the unlayered `input { all: unset }` rule in app/globals.css.
 const RING = 'peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-accent'
 
 function Wrap({ label, description, disabled, className, children }: { label?: ReactNode; description?: ReactNode; disabled?: boolean; className?: string; children: ReactNode }) {

@@ -15,7 +15,6 @@ export default defineConfig({
   resolve: {
     alias: {
       "@": path.resolve(__dirname, "./src"),
-      "@odigos/ui-kit": path.resolve(__dirname, "./src/odigos-ui-kit"),
       // As in vitest.config.ts: tests run server code directly.
       "server-only": path.resolve(__dirname, "./src/db/testing/server-only-stub.ts"),
     },

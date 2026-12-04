@@ -2,11 +2,9 @@ import React, { FC, useEffect, useMemo } from 'react'
 import Image from 'next/image'
 import { LINKS } from '@/constants'
 import { useConnectedWallet } from '@/hooks'
-import { StatusType } from '@odigos/ui-kit/types'
-import { useNotificationStore } from '@odigos/ui-kit/store'
 import { extractError, truncateStringInMiddle } from '@/functions'
 import { useAddress, useWallet, useWalletList } from '@meshsdk/react'
-import { Badge, Button, Callout, Dot, Drawer, buttonClass } from '@/ui'
+import { Badge, Button, Callout, Dot, Drawer, buttonClass, toast } from '@/ui'
 import { Account } from './account'
 import { useWalletDrawer } from './store'
 
@@ -45,7 +43,6 @@ const ErrorNoWallets = () => (
 )
 
 export const ConnectWallet = () => {
-  const { addNotification } = useNotificationStore()
   const { connect, disconnect, connecting, connected, error, name } = useWallet()
   const { stakeKey, lovelaces } = useConnectedWallet()
   const installedWallets = useWalletList()
@@ -55,25 +52,25 @@ export const ConnectWallet = () => {
     try {
       await connect(walletId)
     } catch (e) {
-      addNotification({ type: StatusType.Error, message: extractError(e).message })
+      toast({ unique: true, tone: 'danger', title: extractError(e).message })
     }
   }
 
   const handleDisconnect = () => {
     disconnect()
-    addNotification({ type: StatusType.Success, title: 'Wallet disconnected' })
+    toast({ unique: true, tone: 'ok', title: 'Wallet disconnected' })
   }
 
   useEffect(() => {
     if (connected && stakeKey) {
-      addNotification({ type: StatusType.Success, title: 'Wallet connected' })
+      toast({ unique: true, tone: 'ok', title: 'Wallet connected' })
       close()
     }
-  }, [connected, stakeKey, addNotification, close])
+  }, [connected, stakeKey, close])
 
   useEffect(() => {
-    if (error) addNotification({ type: StatusType.Error, title: 'Failed to connect wallet', message: extractError(error).message })
-  }, [error, addNotification])
+    if (error) toast({ unique: true, tone: 'danger', title: 'Failed to connect wallet', description: extractError(error).message })
+  }, [error])
 
   // `console contents`: Console styles without adding a box to the header that hosts the button
   return (

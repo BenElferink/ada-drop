@@ -1,5 +1,5 @@
 import { ADA } from './common'
-import { deepClone } from '@odigos/ui-kit/functions'
+import { deepClone } from '@/functions/deepClone'
 import { AirdropMethodType, type AirdropSettings, type PopulatedToken } from '@/@types'
 
 export const POPULATED_LOVELACE: PopulatedToken = {

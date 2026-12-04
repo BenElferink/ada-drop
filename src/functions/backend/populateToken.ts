@@ -1,5 +1,5 @@
 import blockfrost from '@/utils/blockfrost'
-import { deepClone } from '@odigos/ui-kit/functions'
+import { deepClone } from '@/functions/deepClone'
 import { ADA, POPULATED_LOVELACE } from '@/constants'
 import type { PopulatedToken, TokenId } from '@/@types'
 import resolveTokenRegisteredMetadata from './resolveTokenRegisteredMetadata'
