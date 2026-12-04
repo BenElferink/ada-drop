@@ -129,7 +129,7 @@ export const ConnectWallet = () => {
                         <span className='font-mono text-2xs text-muted'>version: {w.version}</span>
                       </span>
                       {connected && name === w.id && <Badge tone='ok'>Connected</Badge>}
-                      {pendingWalletId === w.id &&<Spinner className='size-4 text-accent' label='Connecting' />}
+                      {pendingWalletId === w.id && <Spinner className='size-4 text-accent' label='Connecting' />}
                     </button>
                   </li>
                 ))}
