@@ -15,6 +15,7 @@ import {
   Input,
   Kbd,
   KbdHint,
+  NeonTail,
   Progress,
   SearchIcon,
   Segmented,
@@ -51,6 +52,58 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 }
 
 const Row = ({ children, className }: { children: ReactNode; className?: string }) => <div className={cn('flex flex-wrap items-center gap-3', className)}>{children}</div>
+
+const NeonTile = ({ label, children, className }: { label: string; children: ReactNode; className?: string }) => (
+  <div className={cn('relative flex h-24 items-end rounded-[12px] border border-line bg-surface p-3 text-xs text-muted', className)}>
+    {label}
+    {children}
+  </div>
+)
+
+function NeonTails() {
+  const [run, setRun] = useState(0)
+  return (
+    <Section title='Neon tail'>
+      <div className='grid grid-cols-2 gap-3 md:grid-cols-4'>
+        <NeonTile label='Loop · defaults'>
+          <NeonTail />
+        </NeonTile>
+        <NeonTile label='Slow · long tail'>
+          <NeonTail speed={70} tail={180} />
+        </NeonTile>
+        <NeonTile label='Fast · short tail'>
+          <NeonTail speed={280} tail={40} />
+        </NeonTile>
+        <NeonTile label='Intensity 0.4'>
+          <NeonTail intensity={0.4} />
+        </NeonTile>
+        <NeonTile key={`once-${run}`} label='One lap'>
+          <NeonTail loop={false} speed={260} />
+        </NeonTile>
+        <button type='button' className='relative flex h-24 items-end rounded-[12px] border border-line bg-surface p-3 text-left text-xs text-muted hover:border-accent'>
+          Hover or focus
+          <NeonTail trigger='hover' speed={260} />
+        </button>
+        <NeonTile label='Inside edge · overflow hidden' className='overflow-hidden'>
+          <NeonTail edge='inside' />
+        </NeonTile>
+        <NeonTile key={`left-${run}`} label='Left edge · one sweep' className='rounded-none border-0 border-l'>
+          <NeonTail shape='left' loop={false} speed={160} tail={60} />
+        </NeonTile>
+      </div>
+      <Row>
+        <Button variant='primary' className='relative' kbd='N'>
+          New airdrop
+          <NeonTail speed={90} tail={56} />
+        </Button>
+        <Button size='sm' variant='ghost' onClick={() => setRun((r) => r + 1)}>
+          Replay one-shots
+        </Button>
+        <span className='text-xs text-muted'>Off with reduced motion. Paused off screen and in a hidden tab.</span>
+      </Row>
+    </Section>
+  )
+}
 
 const ROWS = [
   { date: '2025-03-18', mark: 'BC', color: '#B45309', amount: '60,000', token: 'BOK CHICK', sender: 'stake1uxrp0j…gpc2amehq', wallets: 60, txs: 1, mine: false },
@@ -278,6 +331,8 @@ function Components() {
           The chain API timed out; retry in a minute.
         </Callout>
       </Section>
+
+      <NeonTails />
 
       <Section title='File drop'>
         <FileDrop accept='.xlsx,.csv' hint='.xlsx or .csv · stake key + amount columns' onFiles={(f) => setFile(f[0]?.name)} />

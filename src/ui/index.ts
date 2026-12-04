@@ -9,6 +9,7 @@ export { Field, Input, Select, Textarea, type InputProps, type SelectOption, typ
 export { FileDrop, type FileDropProps } from './file-drop'
 export { CheckIcon, CloseIcon, InfoIcon, SearchIcon, UploadIcon, WarnIcon } from './icons'
 export { Kbd, KbdHint } from './kbd'
+export { NeonTail, type NeonShape, type NeonTailProps } from './neon-tail'
 export { Progress, SegmentedProgress, type SegmentState } from './progress'
 export { Segmented, type SegmentedOption } from './segmented'
 export { Skeleton } from './skeleton'

@@ -3,7 +3,7 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import type { AirdropDetailResponse, AirdropListItem } from '@/@types'
 import { getExplorerUrl } from '@/functions/getExplorerUrl'
-import { Button, Callout, CloseIcon, Drawer, IconButton, Skeleton, Stat, cn } from '@/ui'
+import { Button, Callout, CloseIcon, Drawer, IconButton, NeonTail, Skeleton, Stat, cn } from '@/ui'
 import { Mark } from '../airdrop-table'
 import { dateLabel, formatQuantity, methodLabel, shortKey, tickerLabel } from '../format'
 import { useHomeSelection } from '../selection'
@@ -204,7 +204,7 @@ export const Inspector = ({ listItem, version }: { listItem?: AirdropListItem; v
   if (!openId) return null
 
   return (
-    <aside data-inspector aria-label='Airdrop details' className='flex min-h-0 w-[400px] shrink-0 flex-col border-l! border-line bg-surface 2xl:w-[460px]'>
+    <aside data-inspector aria-label='Airdrop details' className='relative flex min-h-0 w-[400px] shrink-0 flex-col border-l! border-line bg-surface 2xl:w-[460px]'>
       <div className='flex min-h-14 shrink-0 items-center gap-3 border-b! border-line px-4! py-2!'>
         <div className='flex min-w-0 flex-1 flex-col'>
           <h2 className='text-sm! font-semibold!'>
@@ -217,6 +217,8 @@ export const Inspector = ({ listItem, version }: { listItem?: AirdropListItem; v
         </IconButton>
       </div>
       <div className='min-h-0 flex-1 overflow-y-auto'>{body}</div>
+      {/* one sweep down the panel's edge each time an airdrop opens */}
+      <NeonTail key={openId} shape='left' loop={false} speed={900} tail={160} />
     </aside>
   )
 }
