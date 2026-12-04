@@ -1,4 +1,4 @@
-import { safeJsonParse } from '@odigos/ui-kit/functions'
+import { safeJsonParse } from './safeJsonParse'
 
 export interface ExtractedError {
   statusCode: number

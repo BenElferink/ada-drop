@@ -2,7 +2,7 @@ import React, { forwardRef, useImperativeHandle, useMemo, useState } from 'react
 import { useConnectedWallet } from '@/hooks'
 import { CheckIcon, Segmented, TokenMark, cn } from '@/ui'
 import { ErrorNote, LabeledInput, Loading, StepHeading } from '../components'
-import { deepClone } from '@odigos/ui-kit/functions'
+import { deepClone } from '@/functions/deepClone'
 import type { FormRef, PopulatedToken, TokenSelectionSettings } from '@/@types'
 import { formatTokenAmountFromChain, formatTokenAmountToChain, getTokenName, prettyNumber } from '@/functions'
 

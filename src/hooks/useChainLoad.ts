@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import poolPm from '@/utils/pool-pm'
 import type { ChainLoad } from '@/@types'
-import { StatusType } from '@odigos/ui-kit/types'
+import { StatusType } from '@/@types/status'
 
 interface UseChainLoad {
   chainLoad: ChainLoad

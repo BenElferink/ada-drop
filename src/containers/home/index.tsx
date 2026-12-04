@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { MeshProvider, useRewardAddress } from '@meshsdk/react'
-import { ToastList } from '@odigos/ui-kit/containers/toast-list'
 import { Button, Callout, KbdHint, Segmented, Spinner, Toaster } from '@/ui'
 import { AirdropRow, TableHead, TableSkeleton } from './airdrop-table'
 import { monthLabel, totalCount } from './format'
@@ -13,11 +12,10 @@ import { useHomeSelection } from './selection'
 import { TopBar } from './top-bar'
 import { useAirdropList, useAirdropMonths } from './use-airdrops'
 import { useSearch } from './use-search'
-import { useSyncedTheme } from './use-synced-theme'
 
 type Scope = 'all' | 'mine'
 
-// Console dialogs, and the legacy kit's modals and drawers. While one is open the page shortcuts stay quiet.
+// Console dialogs and the New Airdrop shell (`data-id="modal-…"`). While one is open the page shortcuts stay quiet.
 const OVERLAYS = 'dialog[open], [aria-modal="true"], [data-id^="modal"], [data-id="drawer"]'
 
 const Home = () => {
@@ -41,7 +39,6 @@ const Home = () => {
   const scrollRef = useRef<HTMLDivElement>(null)
   const sentinelRef = useRef<HTMLDivElement>(null)
 
-  useSyncedTheme()
   useUrlSelection()
 
   // Only a real change of filters closes the inspector: on mount it may have just been opened from the URL.
@@ -248,7 +245,6 @@ const Home = () => {
 export const HomePage = () => (
   <MeshProvider>
     <Home />
-    <ToastList />
     <Toaster />
   </MeshProvider>
 )

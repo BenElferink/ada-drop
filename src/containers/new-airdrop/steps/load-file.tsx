@@ -1,7 +1,7 @@
 import React, { type Dispatch, forwardRef, type SetStateAction, useImperativeHandle, useState } from 'react'
 import api from '@/utils/api'
 import { read, utils } from 'xlsx'
-import { StatusType } from '@odigos/ui-kit/types'
+import { StatusType } from '@/@types/status'
 import { Callout, FileDrop, Progress, TD, TH, THead, TR, Table, WarnIcon } from '@/ui'
 import { StepHeading } from '../components'
 import { formatTokenAmountToChain } from '@/functions'

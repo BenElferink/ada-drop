@@ -19,8 +19,7 @@
       }
     ],
     "paths": {
-      "@/*": ["./src/*"],
-      "@odigos/ui-kit/*": ["./src/odigos-ui-kit/*"]
+      "@/*": ["./src/*"]
     }
   },
   "include": [

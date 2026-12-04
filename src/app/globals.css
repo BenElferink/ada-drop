@@ -1,9 +1,8 @@
 /*
  * Console design system: Tailwind v4 + theme tokens.
  *
- * Tailwind's preflight is intentionally NOT imported: the legacy styled-components UI
- * still renders on the same pages and must look unchanged until it is removed (#69).
- * New screens opt in to the Console base styles by wrapping their root in `.console`.
+ * Tailwind's preflight is intentionally NOT imported: screens opt in to the Console base
+ * styles by wrapping their root in `.console`.
  */
 @layer theme, base, components, utilities;
 
@@ -11,7 +10,6 @@
 @import 'tailwindcss/utilities.css' layer(utilities) source(none);
 
 @source '../';
-@source not '../odigos-ui-kit';
 
 /* `dark:` follows the class set on <html> (see src/ui/theme.tsx), not the media query. */
 @custom-variant dark (&:where(.dark, .dark *):where(:not(.light, .light *)));
@@ -243,4 +241,34 @@
     outline: 2px solid var(--c-accent);
     outline-offset: 2px;
   }
+}
+
+/* ---------- Page-wide rules kept from the removed legacy UI kit (#69) ----------
+ * Unlayered on purpose, exactly as the kit injected them, so every screen renders as before:
+ * hidden scrollbars, `input { all: unset }` (it also beats the layered Tailwind classes on inputs),
+ * the svg transition and the delayed autofill colors. Its Google Font imports went with it: nothing uses those fonts.
+ */
+
+* {
+  -ms-overflow-style: none; /* IE, Edge */
+  scrollbar-width: none; /* Firefox */
+}
+*::-webkit-scrollbar {
+  display: none; /* Chrome, Safari, Opera */
+}
+
+svg {
+  transition: all 0.3s;
+}
+
+input {
+  all: unset;
+}
+
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+input:-webkit-autofill:active {
+  -webkit-transition: all 50000s ease-in-out 0s;
+  transition: all 50000s ease-in-out 0s;
 }

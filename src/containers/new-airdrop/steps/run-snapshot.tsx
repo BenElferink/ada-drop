@@ -1,7 +1,7 @@
 import { type Dispatch, forwardRef, type SetStateAction, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { utils, writeFileXLSX } from 'xlsx'
 import { useConnectedWallet } from '@/hooks'
-import { StatusType } from '@odigos/ui-kit/types'
+import { StatusType } from '@/@types/status'
 import { runSnapshot } from '../helpers/run-snapshot'
 import { formatTokenAmountFromChain } from '@/functions'
 import { Button, Callout, Tooltip } from '@/ui'

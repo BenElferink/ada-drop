@@ -1,9 +1,8 @@
 import React, { useId, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { useDarkMode } from '@odigos/ui-kit/store'
-import { useKeyDown } from '@odigos/ui-kit/hooks'
-import { StatusType } from '@odigos/ui-kit/types'
-import { Button, Callout, CheckIcon, Progress, Spinner, Tooltip, WarnIcon, cn } from '@/ui'
+import { useKeyDown } from '@/hooks/useKeyDown'
+import { StatusType } from '@/@types/status'
+import { Button, Callout, CheckIcon, Progress, Spinner, Tooltip, WarnIcon, cn, useTheme } from '@/ui'
 
 /** Presentational pieces of the snapshot and payout steps. No airdrop logic lives here. */
 
@@ -83,7 +82,7 @@ interface ConfirmPopupProps {
  */
 export const ConfirmPopup = ({ open, title, description, note, approveText, denyText, onApprove, onDeny }: ConfirmPopupProps) => {
   const id = useId()
-  const { darkMode } = useDarkMode()
+  const { theme } = useTheme()
 
   useKeyDown({ key: 'Enter', active: open }, () => onApprove())
   useKeyDown({ key: 'Escape', active: open }, () => onDeny())
@@ -91,7 +90,7 @@ export const ConfirmPopup = ({ open, title, description, note, approveText, deny
   if (!open) return null
 
   return createPortal(
-    <div className={cn('console contents', darkMode ? 'dark' : 'light')}>
+    <div className={cn('console contents', theme)}>
       <div className='fixed inset-0 z-[1000] flex items-center justify-center p-4' onClick={onDeny}>
         <div
           role='dialog'
