@@ -4,8 +4,9 @@ import { debounce } from '@/functions'
 import { deepClone } from '@/functions/deepClone'
 import { getExplorerUrl } from '@/functions/getExplorerUrl'
 import { normalizeDrepId } from '@/functions/normalizeDrepId'
-import { Badge, Skeleton } from '@/ui'
-import { ErrorNote, InputList, Loading, StepHeading } from '../components'
+import { SummaryRow } from '@/ui'
+import { ErrorNote, InputList, Loading, ResolvedList, ResolvedListSkeleton, StepHeading } from '../components'
+import { Summary } from '../summary-panel'
 import type { DrepInfo, DrepSettings, FormRef } from '@/@types'
 
 type Data = DrepSettings
@@ -58,8 +59,6 @@ const statusOf = ({ retired, expired, active }: DrepInfo) =>
     : !active
     ? ({ tone: 'neutral', label: 'Inactive' } as const)
     : ({ tone: 'ok', label: 'Active' } as const)
-
-const shortId = (id: string) => (id.length > 24 ? `${id.slice(0, 14)}…${id.slice(-8)}` : id)
 
 export const Dreps = forwardRef<FormRef<Data>, DrepsProps>(({ defaultData }, ref) => {
   const [errors, setErrors] = useState({ message: '', dreps: '' })
@@ -129,7 +128,10 @@ export const Dreps = forwardRef<FormRef<Data>, DrepsProps>(({ defaultData }, ref
 
   return (
     <>
-      <StepHeading title='DReps' description='Enter the IDs of the DReps you wish to airdrop to their delegators.' />
+      <StepHeading
+        title='DReps'
+        description='Enter the DReps whose delegators receive the airdrop. Each delegator gets a share by how much ADA they delegate.'
+      />
       {!!errors.message && <ErrorNote message={errors.message} />}
 
       {isFetchingDrepIds ? (
@@ -169,47 +171,27 @@ export const Dreps = forwardRef<FormRef<Data>, DrepsProps>(({ defaultData }, ref
         />
       )}
 
-      {isRestoring && !infos.length && (
-        <div role='status' aria-label='Loading DReps' className='flex w-full flex-col rounded-[10px] border border-line'>
-          {defaultData.dreps.map((id) => (
-            <div key={id} className='flex h-10 items-center justify-between gap-3 border-b border-line px-3 last:border-b-0'>
-              <Skeleton className='h-3 w-48' />
-              <Skeleton className='h-3 w-16' />
-            </div>
-          ))}
-        </div>
-      )}
+      {isRestoring && !infos.length && <ResolvedListSkeleton label='Loading DReps' count={defaultData.dreps.length} />}
 
       {!!infos.length && (
-        <ul aria-label='Resolved DReps' className='flex w-full flex-col rounded-[10px] border border-line'>
-          {infos.map((info) => {
-            const status = statusOf(info)
+        <ResolvedList
+          label='Resolved DReps'
+          items={infos.map((info) => ({ id: info.drepId, name: info.name || undefined, badge: statusOf(info), href: getExplorerUrl('drep', info.drepId) }))}
+        />
+      )}
 
-            return (
-              <li key={info.drepId} className='flex h-10 items-center gap-3 border-b border-line px-3 last:border-b-0'>
-                <span className='min-w-0 flex-1 truncate text-sm' title={info.drepId}>
-                  {info.name ? (
-                    <>
-                      <span className='font-medium'>{info.name}</span> <span className='font-mono text-xs text-muted'>{shortId(info.drepId)}</span>
-                    </>
-                  ) : (
-                    <span className='font-mono text-xs'>{shortId(info.drepId)}</span>
-                  )}
-                </span>
-                <Badge tone={status.tone}>{status.label}</Badge>
-                <a
-                  href={getExplorerUrl('drep', info.drepId)}
-                  target='_blank'
-                  rel='noopener noreferrer'
-                  aria-label={`Open ${info.name || info.drepId} on cardanoscan`}
-                  className='text-xs whitespace-nowrap text-muted hover:text-accent'
-                >
-                  cardanoscan ↗
-                </a>
-              </li>
-            )
-          })}
-        </ul>
+      {!!nonEmpties.length && (
+        <Summary>
+          <span className='text-2xs tracking-[0.06em] text-muted uppercase'>Summary</span>
+          <SummaryRow label='DReps' value={canonicalDreps.length || nonEmpties.length} />
+          {infos.some((i) => i.retired || i.expired || !i.active) && (
+            <SummaryRow label='Not active' value={infos.filter((i) => i.retired || i.expired || !i.active).length} />
+          )}
+          <span className='flex-1' />
+          <div className='rounded-[9px] border border-line bg-surface px-3 py-2.5 text-xs leading-normal text-muted'>
+            Delegators share the amount by ADA delegated at the snapshot. A retired or expired DRep can still have delegators. You can leave wallets out on the next step.
+          </div>
+        </Summary>
       )}
     </>
   )

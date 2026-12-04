@@ -1,5 +1,5 @@
 import React, { type FC, type ReactNode, useEffect, useId, useRef, useState } from 'react'
-import { Button, Callout, IconButton, Input, type InputProps, Spinner, Tooltip } from '@/ui'
+import { Badge, Button, Callout, IconButton, Input, type InputProps, Skeleton, Spinner, Tooltip } from '@/ui'
 
 /** Console building blocks shared by the New Airdrop steps. */
 
@@ -218,3 +218,54 @@ export const InputList: FC<InputListProps> = ({ value, onChange, title, tooltip,
     </div>
   )
 }
+
+export interface ResolvedItem {
+  id: string
+  /** Shown before the ID, e.g. a pool ticker or DRep name. */
+  name?: string
+  badge?: { tone: 'ok' | 'warn' | 'neutral'; label: string }
+  href: string
+}
+
+const shortResolvedId = (id: string) => (id.length > 24 ? `${id.slice(0, 14)}…${id.slice(-8)}` : id)
+
+/** What the typed IDs resolved to: name, short canonical ID, status and an explorer link. */
+export const ResolvedList = ({ label, items }: { label: string; items: ResolvedItem[] }) => (
+  <ul aria-label={label} className='flex w-full flex-col rounded-[10px] border border-line'>
+    {items.map(({ id, name, badge, href }) => (
+      <li key={id} className='flex h-10 items-center gap-3 border-b border-line px-3 last:border-b-0'>
+        <span className='min-w-0 flex-1 truncate text-sm' title={id}>
+          {name ? (
+            <>
+              <span className='font-medium'>{name}</span> <span className='font-mono text-xs text-muted'>{shortResolvedId(id)}</span>
+            </>
+          ) : (
+            <span className='font-mono text-xs'>{shortResolvedId(id)}</span>
+          )}
+        </span>
+        {badge && <Badge tone={badge.tone}>{badge.label}</Badge>}
+        <a
+          href={href}
+          target='_blank'
+          rel='noopener noreferrer'
+          aria-label={`Open ${name || id} on cardanoscan`}
+          className='text-xs whitespace-nowrap text-muted hover:text-accent'
+        >
+          cardanoscan ↗
+        </a>
+      </li>
+    ))}
+  </ul>
+)
+
+/** Placeholder rows while a list of IDs is looked up again. */
+export const ResolvedListSkeleton = ({ label, count }: { label: string; count: number }) => (
+  <div role='status' aria-label={label} className='flex w-full flex-col rounded-[10px] border border-line'>
+    {Array.from({ length: count }, (_, i) => (
+      <div key={i} className='flex h-10 items-center justify-between gap-3 border-b border-line px-3 last:border-b-0'>
+        <Skeleton className='h-3 w-48' />
+        <Skeleton className='h-3 w-16' />
+      </div>
+    ))}
+  </div>
+)
