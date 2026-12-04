@@ -14,7 +14,7 @@ Chain data comes from a Blockfrost-compatible API (Demeter by default). See [doc
 
 ## UI (Console design system)
 
-New UI is built with Tailwind v4 and the components in `src/ui/` (import from `@/ui`). The legacy styled-components UI still renders alongside it until it is removed.
+The UI is built with Tailwind v4 and the components in `src/ui/` (import from `@/ui`).
 
 - **Gallery:** `/ui` shows every component (`/ui?view=both` puts light and dark side by side). Local dev and Vercel Preview only; it 404s in production.
 - **Opt in:** wrap a new screen's root in `className='console'`. That applies the Console base styles (font, colors, resets, focus ring) only inside it, so legacy pages stay unchanged. Tailwind's preflight is not loaded.

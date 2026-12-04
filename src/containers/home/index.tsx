@@ -16,7 +16,7 @@ import { useSearch } from './use-search'
 type Scope = 'all' | 'mine'
 
 // Console dialogs and the New Airdrop shell (`data-id="modal-…"`). While one is open the page shortcuts stay quiet.
-const OVERLAYS = 'dialog[open], [aria-modal="true"], [data-id^="modal"], [data-id="drawer"]'
+const OVERLAYS = 'dialog[open], [aria-modal="true"], [data-id^="modal"]'
 
 const Home = () => {
   const stakeKey = useRewardAddress() || ''

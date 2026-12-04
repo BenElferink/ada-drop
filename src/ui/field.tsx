@@ -4,9 +4,9 @@ import { useId, type InputHTMLAttributes, type ReactNode, type Ref, type SelectH
 import { cn } from './cn'
 
 /*
- * Note on `!` utilities: the legacy UI kit ships an unlayered `input { all: unset }` rule, which beats
- * every layered Tailwind utility. The few layout utilities an <input> needs are marked important until
- * that stylesheet is removed (#69).
+ * Note on `!` utilities: app/globals.css keeps the legacy kit's unlayered `input { all: unset }` rule, which beats
+ * every layered Tailwind utility (kept so screens look as they did before #69). The few layout utilities
+ * an <input> needs are marked important.
  */
 
 const FRAME =

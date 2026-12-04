@@ -60,7 +60,7 @@ const ICON: Record<ToastTone, ReactNode> = {
 export function Toaster() {
   const list = useSyncExternalStore(subscribe, () => items, () => EMPTY)
   return (
-    <div aria-live='polite' className='console pointer-events-none fixed right-4 bottom-4 z-[60] flex w-[min(360px,calc(100vw-32px))] flex-col gap-2 bg-transparent'>
+    <div aria-live='polite' className='console pointer-events-none fixed right-4 bottom-4 z-[10000] flex w-[min(360px,calc(100vw-32px))] flex-col gap-2 bg-transparent'>
       {list.map((t) => (
         <div
           key={t.id}

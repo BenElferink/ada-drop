@@ -51,7 +51,7 @@ export function FileDrop({ onFiles, accept, multiple, disabled, label = 'Drop a 
         <span className='font-medium text-fg'>{label}</span>
         {(hint || accept) && <span className='text-xs text-muted'>{hint ?? accept}</span>}
       </button>
-      {/* `hidden!`: the legacy `input { all: unset }` rule would otherwise beat the hidden attribute. */}
+      {/* `hidden!`: the unlayered `input { all: unset }` rule in app/globals.css would otherwise beat the hidden attribute. */}
       <input
         ref={input}
         type='file'
