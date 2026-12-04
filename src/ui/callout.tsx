@@ -10,7 +10,7 @@ const TONES = {
   danger: { box: 'bg-danger-soft', icon: <WarnIcon className='text-danger' /> },
 } as const
 
-/** Inline notice with an optional action on the right ("Having issues? … Go to Bad Labs"). */
+/** Inline notice with an optional action on the right (e.g. "3 wallets below ₳1 … Round up"). */
 export function Callout({ tone = 'neutral', title, children, action, className }: { tone?: keyof typeof TONES; title?: ReactNode; children?: ReactNode; action?: ReactNode; className?: string }) {
   return (
     <div className={cn('flex items-center gap-3 rounded-[9px] border border-line px-3 py-2.5', TONES[tone].box, className)}>
