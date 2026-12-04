@@ -1,4 +1,4 @@
-import React, { Fragment, useMemo, useRef, useState, type ReactNode } from 'react'
+import React, { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useWallet } from '@meshsdk/react'
 import { useKeyDown } from '@/hooks/useKeyDown'
@@ -17,6 +17,7 @@ import { FooterSlotProvider, SummaryLayout } from './summary-panel'
 import { UNPICKED_STEPS, flowOf, isBackLocked } from './flows'
 import { BeforeYouStart } from './before-you-start'
 import { isUnfrackPromptSkipped } from './helpers/unfrack-reminder'
+import { createStepGuard } from './helpers/step-guard'
 
 interface NewAirdropProps {
   /** The button that opens the flow; `start` opens the Unfrack prompt, or the flow when that is remembered as ignored. The caller checks the wallet. */
@@ -96,11 +97,19 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
 
   const nextIsComplete = !!flow && step === flow.steps.length
 
+  // One step forward at a time: a second Enter / Next / card click while a step's check is pending,
+  // or before the next step has rendered, is ignored (#128). Freed once the shown step changes.
+  const [stepGuard] = useState(createStepGuard)
+  useEffect(() => {
+    stepGuard.settle()
+  }, [step, isOpen, stepGuard])
+
   const onNext = () => {
     if (nextDisabled) return
 
-    formRef.current?.validate().then((isOk) => {
-      if (isOk) {
+    void stepGuard.check(
+      () => formRef.current?.validate() ?? Promise.resolve(false),
+      () => {
         if (step === 1) {
           // reset when swithching methods
           setSettings({ ...deepClone<AirdropSettings>(INIT_AIRDROP_SETTINGS), ...formRef.current.getData() })
@@ -116,11 +125,13 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
 
         incrementStep()
       }
-    })
+    )
   }
 
   // Step 1: a method card starts its flow at once, from fresh settings (what "Next" does there)
   const onPick = (airdropMethod: AirdropMethodType) => {
+    if (!stepGuard.hold()) return
+
     setSettings({ ...deepClone<AirdropSettings>(INIT_AIRDROP_SETTINGS), airdropMethod })
     setPayoutRecipients([])
     setSnapshotStarted(false)
