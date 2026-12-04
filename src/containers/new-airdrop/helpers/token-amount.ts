@@ -26,7 +26,7 @@ export const toTokenAmount = (text: string, type: AmountType, decimals: number, 
   let v = Number(cleanAmountText(text))
   if (isNaN(v)) return null
 
-  if (type === AmountType.Fixed) v = toBaseUnits(v, decimals)
+  if (type === AmountType.Fixed) v = toBaseUnits(cleanAmountText(text), decimals)
   v = Math.floor(v)
 
   if (type === AmountType.Fixed) {

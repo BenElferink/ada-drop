@@ -1,5 +1,6 @@
 // #122: a typed amount becomes exactly that many base units. The old float conversion sent one unit less for some
-// amounts (`0.29` with 2 decimals → 28); every amount that didn't drift converts exactly as before.
+// amounts (`0.29` with 2 decimals → 28), or past 2^52 base units sometimes one more; every amount it got right
+// converts exactly as before.
 import { describe, expect, it } from 'vitest'
 import type { Wallet } from '@/@types'
 import { formatTokenAmountFromChain, formatTokenAmountToChain } from '@/functions'
@@ -26,69 +27,106 @@ const DRIFTING: [string, number, number][] = [
 describe('toBaseUnits', () => {
   it.each(DRIFTING)('%s with %i decimals is %i (the old conversion sent one less)', (text, decimals, units) => {
     expect(formatTokenAmountToChain(Number(text), decimals)).toBe(units - 1)
+    expect(toBaseUnits(text, decimals)).toBe(units)
+    // a number cell gives the same
     expect(toBaseUnits(Number(text), decimals)).toBe(units)
   })
 
-  it('1.1 with 6 decimals is 1,100,000', () => expect(toBaseUnits(1.1, 6)).toBe(1_100_000))
+  it('1.1 with 6 decimals is 1,100,000', () => expect(toBaseUnits('1.1', 6)).toBe(1_100_000))
 
   it.each([0, 1, 7, 100, 1000, 123_456, 45_000_000_000])('whole number %i', (n) => {
-    for (const decimals of [0, 2, 6, 8]) expect(toBaseUnits(n, decimals)).toBe(n * 10 ** decimals)
+    for (const decimals of [0, 2, 6, 8]) expect(toBaseUnits(String(n), decimals)).toBe(n * 10 ** decimals)
   })
 
   it('floors digits past the token decimals', () => {
-    expect(toBaseUnits(1.9999999, 6)).toBe(1_999_999)
-    expect(toBaseUnits(0.0000015, 6)).toBe(1)
-    expect(toBaseUnits(0.0000001, 6)).toBe(0)
-    expect(toBaseUnits(3.333333333, 6)).toBe(3_333_333)
-    expect(toBaseUnits(2.5, 0)).toBe(2)
+    expect(toBaseUnits('1.9999999', 6)).toBe(1_999_999)
+    expect(toBaseUnits('0.0000015', 6)).toBe(1)
+    expect(toBaseUnits('0.0000001', 6)).toBe(0)
+    expect(toBaseUnits('3.333333333', 6)).toBe(3_333_333)
+    expect(toBaseUnits('2.5', 0)).toBe(2)
   })
 
-  it('reads exponent forms', () => {
-    expect(toBaseUnits(1e3, 2)).toBe(100_000)
+  it('reads the typed digits, not the float Number() rounds them to (16+ significant digits)', () => {
+    // the old conversion got these right; reading String(Number(text)) would send one unit more
+    expect(toBaseUnits('43.690070484622148', 14)).toBe(4_369_007_048_462_214)
+    expect(toBaseUnits('9528521136.7984795', 5)).toBe(952_852_113_679_847)
+    expect(toBaseUnits('0.28999999999999999', 2)).toBe(28)
+    // Number() rounds this up to 0.3, and the old conversion sent 30
+    expect(formatTokenAmountToChain('0.2999999999999999999', 2)).toBe(30)
+    expect(toBaseUnits('0.2999999999999999999', 2)).toBe(29)
+  })
+
+  it('above 2^52 base units, sends the typed amount where the old float product rounded one unit up', () => {
+    expect(formatTokenAmountToChain('8648200920.03', 6)).toBe(8_648_200_920_030_001)
+    expect(toBaseUnits('8648200920.03', 6)).toBe(8_648_200_920_030_000)
+    expect(toBaseUnits('8.101', 15)).toBe(8_101_000_000_000_000)
+    expect(toBaseUnits('0.00008', 20)).toBe(8_000_000_000_000_000)
+  })
+
+  it('reads every form Number() reads', () => {
+    expect(toBaseUnits('1e3', 2)).toBe(100_000)
+    expect(toBaseUnits('1E-7', 8)).toBe(10)
+    expect(toBaseUnits('2.9e-7', 9)).toBe(290)
     expect(toBaseUnits(1e-7, 8)).toBe(10)
-    expect(toBaseUnits(2.9e-7, 9)).toBe(290)
+    expect(toBaseUnits('  7 ', 2)).toBe(700)
+    expect(toBaseUnits('+.29', 2)).toBe(29)
+    expect(toBaseUnits('5.', 2)).toBe(500)
+    expect(toBaseUnits('00012.30', 2)).toBe(1230)
+    // hex: the value Number() reads
+    expect(toBaseUnits('0x10', 2)).toBe(1600)
   })
 
   it('floors negative amounts toward −∞, like Math.floor', () => {
-    expect(toBaseUnits(-5, 6)).toBe(-5_000_000)
-    expect(toBaseUnits(-0.29, 2)).toBe(-29)
-    expect(toBaseUnits(-0.0000015, 6)).toBe(-2)
+    expect(toBaseUnits('-5', 6)).toBe(-5_000_000)
+    expect(toBaseUnits('-0.29', 2)).toBe(-29)
+    expect(toBaseUnits('-0.0000015', 6)).toBe(-2)
+    expect(toBaseUnits('-1e-30', 6)).toBe(-1)
   })
 
   it('keeps the old result where exact math cannot apply', () => {
-    expect(toBaseUnits(0, 6)).toBe(0)
-    expect(toBaseUnits(-0, 6)).toBe(formatTokenAmountToChain(-0, 6))
-    expect(toBaseUnits(Infinity, 6)).toBe(Infinity)
-    expect(toBaseUnits(NaN, 6)).toBe(formatTokenAmountToChain(NaN, 6))
+    for (const a of ['', '0', '-0', '0.000', 0, -0, 'Infinity', Infinity, NaN, '1e400', '1e999999999', '1e-999999999'] as const)
+      expect(toBaseUnits(a, 6), String(a)).toBe(formatTokenAmountToChain(a, 6))
     // more base units than a JS number holds exactly
-    expect(toBaseUnits(1e21, 6)).toBe(formatTokenAmountToChain(1e21, 6))
-    expect(toBaseUnits(123_456_789_012, 6)).toBe(formatTokenAmountToChain(123_456_789_012, 6))
+    expect(toBaseUnits('1e21', 6)).toBe(formatTokenAmountToChain('1e21', 6))
+    expect(toBaseUnits('123456789012', 6)).toBe(formatTokenAmountToChain('123456789012', 6))
+    // decimals that aren't a whole number
+    for (const d of [undefined, null] as unknown as number[]) expect(toBaseUnits('0.29', d)).toBe(formatTokenAmountToChain('0.29', d))
+    // the old conversion throws on these (an invalid array length), and so does this
+    for (const d of [NaN, -1, 1.5]) {
+      expect(() => formatTokenAmountToChain('0.29', d)).toThrow(RangeError)
+      expect(() => toBaseUnits('0.29', d)).toThrow(RangeError)
+    }
   })
 
   it('handles the largest decimals a token can have (255)', () => {
-    expect(toBaseUnits(1, 255)).toBe(formatTokenAmountToChain(1, 255))
-    expect(toBaseUnits(1e-250, 255)).toBe(100_000)
-    expect(toBaseUnits(2.9e-254, 255)).toBe(29)
-    expect(toBaseUnits(0.29, 15)).toBe(290_000_000_000_000)
+    expect(toBaseUnits('1', 255)).toBe(formatTokenAmountToChain('1', 255))
+    expect(toBaseUnits('1e-250', 255)).toBe(100_000)
+    expect(toBaseUnits('2.9e-254', 255)).toBe(29)
+    expect(toBaseUnits('0.29', 15)).toBe(290_000_000_000_000)
   })
 
-  it('every random amount is exact, and equal to the old result or one unit more', () => {
+  it('every random typed amount is exact, and unchanged wherever the old result was already exact', () => {
     let seed = 122
     const rand = () => (seed = (Math.imul(seed, 1_103_515_245) + 12_345) >>> 0) / 2 ** 32
-    let drifted = 0
+    const digits = (n: number) => Array.from({ length: n }, () => Math.floor(rand() * 10)).join('')
+    const drifted = { down: 0, up: 0 }
     const wrong: string[] = []
-    for (const decimals of [0, 1, 2, 3, 4, 6, 8]) {
+    for (const decimals of [0, 1, 2, 3, 4, 6, 8, 15]) {
       for (let k = 0; k < 20_000; k++) {
-        const units = Math.floor(rand() * 10 ** Math.min(12, decimals + 6))
-        const text = (units / 10 ** decimals).toFixed(decimals)
-        const now = toBaseUnits(Number(text), decimals)
-        const old = formatTokenAmountToChain(Number(text), decimals)
-        if (now !== exactUnits(text, decimals) || (now !== old && now !== old + 1)) wrong.push(`${text}/${decimals}: ${old} → ${now}`)
-        if (now !== old) drifted++
+        // up to 16 whole digits of base units, typed with up to 4 digits past the token's decimals
+        const intLen = Math.floor(rand() * Math.max(1, 17 - decimals))
+        const text = `${digits(intLen) || '0'}.${digits(decimals + Math.floor(rand() * 5))}`
+        const exact = exactUnits(text, decimals)
+        if (exact > Number.MAX_SAFE_INTEGER || exact === 0) continue
+        const now = toBaseUnits(text, decimals)
+        const old = formatTokenAmountToChain(text, decimals)
+        if (now !== exact) wrong.push(`${text}/${decimals}: ${old} → ${now}, typed ${exact}`)
+        if (old < exact) drifted.down++
+        if (old > exact) drifted.up++
       }
     }
     expect(wrong).toEqual([])
-    expect(drifted).toBeGreaterThan(0)
+    expect(drifted.down).toBeGreaterThan(0)
   })
 })
 
@@ -100,6 +138,11 @@ describe('Choose Token: toTokenAmount', () => {
   })
 
   it('1.1 with 6 decimals sends 1,100,000', () => expect(toTokenAmount('1.1', AmountType.Fixed, 6, BAL)?.onChain).toBe(1_100_000))
+
+  it('reads the digits as typed, past what a float holds', () => {
+    expect(toTokenAmount('0.28999999999999999', AmountType.Fixed, 2, BAL)?.onChain).toBe(28)
+    expect(toTokenAmount('0.2999999999999999999', AmountType.Fixed, 2, BAL)?.onChain).toBe(29)
+  })
 
   it('whole numbers', () => {
     expect(toTokenAmount('7', AmountType.Fixed, 6, BAL)?.onChain).toBe(7_000_000)
@@ -148,6 +191,7 @@ describe('Custom List: parseRecipientRows amounts', () => {
   it('drifting amounts are exact, as text or as number cells', async () => {
     expect(await payouts(['0.29', 0.57, '1.13', 4.35], 2)).toEqual({ 1: 29, 2: 57, 3: 113, 4: 435 })
     expect(await payouts(['1.1'], 6)).toEqual({ 1: 1_100_000 })
+    expect(await payouts(['0.28999999999999999', '0.2999999999999999999'], 2)).toEqual({ 1: 28, 2: 29 })
   })
 
   it('keeps the old cleaning: digits and the first dot', async () => {
