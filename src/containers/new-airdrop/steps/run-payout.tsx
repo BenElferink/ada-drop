@@ -658,49 +658,62 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
     // Display only: which of the step's states to show, read from the payout's own state.
     const batchMax = progress.batch?.max || 0;
     const paidCount = processedRecipients.filter(({ txHash }) => !!txHash).length;
-    const phase: "checking" | "ready" | "running" | "failed" | "done" = ended
+    const isError = status.type === StatusType.Error;
+    const phase:
+      | "checking"
+      | "blocked"
+      | "ready"
+      | "running"
+      | "failed"
+      | "done" = ended
       ? "done"
       : started
         ? "running"
         : !ranPreFlightChecks
           ? "checking"
-          : // the preflight checks stop for good once a payout has started
-            !allowPreFlightChecks && status.type === StatusType.Error
-            ? "failed"
-            : "ready";
+          : !isError
+            ? "ready"
+            : // the preflight checks stop for good once a payout has started
+              allowPreFlightChecks
+              ? "blocked"
+              : "failed";
 
     const badge: Record<typeof phase, { tone: Tone; label: string }> = {
       checking: { tone: "neutral", label: "Checking" },
+      blocked: { tone: "danger", label: "Can't pay yet" },
       ready: { tone: "accent", label: "Ready" },
       running: {
         tone: "accent",
-        label: batchMax ? `Batch ${Math.min(batchCurrent + 1, batchMax)} / ${batchMax}` : "Building",
+        label: batchMax
+          ? `Batch ${Math.min(batchCurrent + 1, batchMax)} / ${batchMax}`
+          : "Building",
       },
       failed: { tone: "danger", label: "Stopped" },
-      done: { tone: "ok", label: "Done" },
+      done: isError
+        ? { tone: "warn", label: "Paid, with an error" }
+        : { tone: "ok", label: "Done" },
     };
 
     // One line in the footer on what happens next.
-    const nextLine =
-      phase === "checking"
-        ? "Checking that your wallet covers the airdrop and the fees…"
-        : phase === "ready"
-          ? status.type === StatusType.Error
-            ? "Your wallet can't cover this payout yet, see the problem above."
-            : status.title === "Insufficient recipients"
-              ? `${totalUnderMin.wallets} wallet(s) under ${ADA["SYMBOL"]}${MIN_ADA_PER_WALLET} are skipped unless you round them up.`
-              : "Next: Build TXs splits the payout into batches, and your wallet asks you to sign each one."
-          : phase === "running"
-            ? !batchMax
-              ? "Building the transactions… keep this window open."
-              : batchCurrent >= batchMax
-                ? "Every batch is submitted. Saving the airdrop history…"
-                : `Sign batch ${batchCurrent + 1} of ${batchMax} in your wallet, then wait for the network to confirm it. Keep this window open.`
-            : phase === "failed"
-              ? paidCount
-                ? `${paidCount} wallet(s) paid, the rest are not. Build TXs again to continue from where it stopped.`
-                : "Nothing was sent. Build TXs again to retry."
-              : "Every transaction is submitted. Download the receipt, then Finish.";
+    const nextLine = {
+      checking: "Checking your wallet covers the airdrop and fees…",
+      blocked: "Your wallet can't cover this payout yet, see above.",
+      ready:
+        status.title === "Insufficient recipients"
+          ? `${totalUnderMin.wallets} wallet(s) under ${ADA["SYMBOL"]}${MIN_ADA_PER_WALLET} are skipped unless you round them up.`
+          : "Next: your wallet asks you to sign each batch.",
+      running: !batchMax
+        ? "Building the transactions. Keep this window open."
+        : batchCurrent >= batchMax
+          ? "Every batch is submitted. Saving the history…"
+          : `Sign batch ${batchCurrent + 1} of ${batchMax} in your wallet. Keep this window open.`,
+      failed: paidCount
+        ? `${paidCount} wallet(s) paid. Build TXs again to continue.`
+        : "Nothing was sent. Build TXs again to retry.",
+      done: isError
+        ? "Every wallet is paid, but see the error above. Download the receipt, then Finish."
+        : "Every transaction is submitted. Download the receipt, then Finish.",
+    }[phase];
 
     return (
       <>
@@ -725,8 +738,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
         {/* The step's one primary action lives in the modal footer, always in view; Finish shows once it's done. */}
         <FooterAction holdNext={!ended}>
           <p
-            role="status"
-            className="min-w-48 flex-1 text-xs leading-snug text-muted max-sm:basis-full"
+            className="min-w-48 flex-1 text-xs leading-snug text-muted max-sm:min-w-0 max-sm:basis-full"
           >
             {nextLine}
           </p>

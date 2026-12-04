@@ -202,11 +202,16 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
                   </div>
                 </SummaryLayout>
 
-                <div className='flex min-h-[60px] shrink-0 items-center gap-2.5 border-t border-line px-[18px] py-3'>
+                <div className='flex min-h-[60px] shrink-0 items-center gap-2.5 border-t border-line px-[18px] py-3 max-sm:flex-wrap'>
                   <UiButton size='lg' variant='ghost' onClick={toggleIsWarningOpen}>
                     Cancel
                   </UiButton>
-                  <div ref={setFooterSlot} className='flex min-w-0 flex-1 flex-wrap items-center justify-end gap-x-2.5 gap-y-2' />
+                  {/* on phones a step's line and action take their own row above Cancel / Finish */}
+                  <div
+                    ref={setFooterSlot}
+                    className='flex min-w-0 flex-1 flex-wrap items-center justify-end gap-x-2.5 gap-y-2 max-sm:order-first max-sm:basis-full max-sm:empty:hidden'
+                  />
+                  <span className='flex-1 sm:hidden' />
                   {!backLocked && (
                     <UiButton size='lg' disabled={step === 1} onClick={decrementStep}>
                       Back
