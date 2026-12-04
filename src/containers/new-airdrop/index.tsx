@@ -17,6 +17,7 @@ import { CustomListJourney } from './journeys/custom-list'
 import { AirdropMethodType, type FormRef, type PayoutRecipient, type AirdropSettings } from '@/@types'
 import { Button, Tooltip } from '@odigos/ui-kit/components'
 import { Button as UiButton, Dialog, IconButton, CloseIcon, Stepper, cn } from '@/ui'
+import { createModalHandlers } from '@/ui/use-modal'
 
 export const NewAirdrop = () => {
   const theme = Theme.useTheme()
@@ -138,6 +139,10 @@ export const NewAirdrop = () => {
   useKeyDown({ active: isOpen, key: 'Enter' }, onNext)
   useKeyDown({ active: isOpen && !isWarningOpen, key: 'Escape' }, toggleIsWarningOpen)
 
+  // only a press that starts and ends on the scrim asks to cancel (not a text selection dragged out of an input)
+  const pressedScrim = useRef(false)
+  const scrimHandlers = () => createModalHandlers({ open: isOpen, dismissible: true, onClose: toggleIsWarningOpen }, pressedScrim)
+
   const currentStepIndex = Math.max(
     0,
     stepData.findIndex(({ stepNumber }) => stepNumber === step)
@@ -164,7 +169,11 @@ export const NewAirdrop = () => {
       {isOpen &&
         createPortal(
           <div className={cn('console contents', themeClass)}>
-            <div className='fixed inset-0 z-[999] flex items-center justify-center bg-scrim' onClick={toggleIsWarningOpen}>
+            <div
+              className='fixed inset-0 z-[999] flex items-center justify-center bg-scrim'
+              onPointerDown={(e) => scrimHandlers().onPointerDown(e)}
+              onClick={(e) => scrimHandlers().onClick(e)}
+            >
               <div
                 role='dialog'
                 aria-modal='true'

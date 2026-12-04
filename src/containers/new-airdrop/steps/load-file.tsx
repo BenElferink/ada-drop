@@ -21,6 +21,8 @@ export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData,
   const [started, setStarted] = useState(false)
   const [ended, setEnded] = useState(false)
   const [progress, setProgress] = useState({ row: { current: 0, max: 0 } })
+  // kept apart from `status`, so a rejected drop doesn't change what `validate` says
+  const [isWrongType, setIsWrongType] = useState(false)
 
   useImperativeHandle(ref, () => ({
     getData: () => defaultData,
@@ -46,7 +48,11 @@ export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData,
 
   const handleFile = async (file?: File) => {
     // drag-and-drop skips the input's `accept`, so check the extension here too
-    if (!file || !/\.xlsx?$/i.test(file.name)) return
+    if (!file) return
+
+    const isSpreadsheet = /\.xlsx?$/i.test(file.name)
+    setIsWrongType(!isSpreadsheet)
+    if (!isSpreadsheet) return
 
     setPayoutRecipients([])
     setFileErrors([])
@@ -192,6 +198,12 @@ export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData,
           >
             {status.message}
           </Callout>
+        </div>
+      )}
+
+      {isWrongType && (
+        <div role='alert' className='w-full'>
+          <Callout className='w-full' tone='danger' title='Only .xlsx or .xls files' />
         </div>
       )}
 
