@@ -787,30 +787,6 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           </Callout>
         )}
 
-        {started && !ended ? (
-          <Callout
-            className="w-full"
-            tone="warn"
-            title="Having issues?"
-            action={
-              <button
-                type="button"
-                className="text-xs font-semibold text-accent hover:underline"
-                onClick={() =>
-                  window.open(
-                    "https://bad-labs.vercel.app/airdrops",
-                    "_blank",
-                    "noopener,noreferrer",
-                  )
-                }
-              >
-                Go to Bad Labs
-              </button>
-            }
-          >
-            ADA Drop isn&apos;t stable yet, you can use Bad Labs
-          </Callout>
-        ) : null}
         {ended && status.type !== StatusType.Error && (
           <Callout className="w-full" tone="ok" title="Airdrop complete">
             Download the receipt, then click Finish
