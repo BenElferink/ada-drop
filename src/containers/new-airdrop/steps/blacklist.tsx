@@ -1,7 +1,7 @@
 import { forwardRef, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import api from '@/utils/api'
 import { debounce } from '@/functions'
-import { ErrorNote, InputList, Loading, StepHeading } from '../components'
+import { Disclosure, ErrorNote, InputList, Loading, StepHeading } from '../components'
 import { deepClone } from '@/functions/deepClone'
 import type { BlacklistSettings, FormRef, StakeKey } from '@/@types'
 
@@ -12,7 +12,8 @@ type Data = BlacklistSettings
 interface BlacklistProps {
   defaultData: Data
   withWallets?: boolean
-  withTokenIds?: boolean
+  /** 'advanced': the asset IDs list sits in a collapsed "Advanced" section (Token Holders), opened when it has values or errors. */
+  withTokenIds?: boolean | 'advanced'
 }
 
 const resolveStakeKeys = async (wallets: string[]) => {
@@ -78,6 +79,8 @@ export const Blacklist = forwardRef<FormRef<Data>, BlacklistProps>(({ defaultDat
   const nonEmptyWallets = useMemo(() => data.blacklistWallets.filter((str) => !!str), [data.blacklistWallets])
   const nonEmptyTokens = useMemo(() => data.blacklistTokens.filter((str) => !!str), [data.blacklistTokens])
 
+  const [isAdvancedOpen, setIsAdvancedOpen] = useState(!!nonEmptyTokens.length)
+
   useImperativeHandle(ref, () => ({
     getData: () => ({
       ...data,
@@ -100,6 +103,7 @@ export const Blacklist = forwardRef<FormRef<Data>, BlacklistProps>(({ defaultDat
       if (e2) {
         isOk = false
         setErrors((prev) => ({ ...prev, message: 'Invalid values', tokens: 'Contains invalid asset IDs' }))
+        setIsAdvancedOpen(true)
       }
 
       setIsLoading(false)
@@ -153,8 +157,13 @@ export const Blacklist = forwardRef<FormRef<Data>, BlacklistProps>(({ defaultDat
         </>
       )}
 
-      {withTokenIds && (
-        <>
+      {!!withTokenIds && (
+        <Disclosure
+          collapsible={withTokenIds === 'advanced'}
+          label={`Advanced${nonEmptyTokens.length ? ` · ${nonEmptyTokens.length} blacklisted asset ID${nonEmptyTokens.length === 1 ? '' : 's'}` : ''}`}
+          open={isAdvancedOpen}
+          onToggle={() => setIsAdvancedOpen((prev) => !prev)}
+        >
           {isFetchingTokenIds ? (
             <Loading label='Resolving Asset IDs...' />
           ) : (
@@ -187,7 +196,7 @@ export const Blacklist = forwardRef<FormRef<Data>, BlacklistProps>(({ defaultDat
               errorMessage={errors.tokens}
             />
           )}
-        </>
+        </Disclosure>
       )}
     </>
   )

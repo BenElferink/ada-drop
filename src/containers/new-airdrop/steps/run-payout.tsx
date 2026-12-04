@@ -70,8 +70,9 @@ type Data = AirdropSettings;
 
 const METHOD_CODES: Record<AirdropMethodType, AirdropMethodCode | null> = {
   [AirdropMethodType.EMPTY]: null,
-  [AirdropMethodType.HolderSnapshot]: "holders",
-  [AirdropMethodType.DelegatorSnapshot]: "delegators",
+  [AirdropMethodType.NftHolders]: "holders",
+  [AirdropMethodType.TokenHolders]: "holders",
+  [AirdropMethodType.PoolDelegators]: "delegators",
   [AirdropMethodType.CustomList]: "custom",
 };
 

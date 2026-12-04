@@ -48,6 +48,42 @@ export const Loading = ({ label }: { label: string }) => (
   </div>
 )
 
+interface DisclosureProps {
+  /** false renders the children as they are, with no toggle. */
+  collapsible: boolean
+  label: string
+  open: boolean
+  onToggle: () => void
+  children: ReactNode
+}
+
+/** A collapsed section for options most airdrops don't need; its fields keep their values while closed. */
+export const Disclosure = ({ collapsible, label, open, onToggle, children }: DisclosureProps) =>
+  !collapsible ? (
+    <>{children}</>
+  ) : (
+    <div className='flex w-full flex-col gap-3'>
+      <button type='button' aria-expanded={open} onClick={onToggle} className='flex items-center gap-1.5 self-start text-sm font-medium text-muted hover:text-fg'>
+        <svg
+          width='12'
+          height='12'
+          viewBox='0 0 24 24'
+          fill='none'
+          stroke='currentColor'
+          strokeWidth='2'
+          strokeLinecap='round'
+          strokeLinejoin='round'
+          aria-hidden='true'
+          className={open ? 'rotate-90 transition-transform' : 'transition-transform'}
+        >
+          <path d='m9 6 6 6-6 6' />
+        </svg>
+        {label}
+      </button>
+      {open && children}
+    </div>
+  )
+
 /** Hint behind an "?" next to a label. */
 export const Hint = ({ text }: { text: string }) => (
   <Tooltip side='bottom' content={<span className='block w-56 whitespace-normal'>{text}</span>}>

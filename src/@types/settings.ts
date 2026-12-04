@@ -3,10 +3,14 @@ import type { PolicyId, PoolId, StakeKey, TokenId } from './common'
 
 export enum AirdropMethodType {
   EMPTY = '',
-  HolderSnapshot = 'Holder Snapshot',
-  DelegatorSnapshot = 'Delegator Snapshot',
+  NftHolders = 'NFT Holders',
+  TokenHolders = 'Token Holders',
+  PoolDelegators = 'Stake Pool Delegators',
   CustomList = 'Custom List',
 }
+
+/** Which holders a policy-based flow pays: NFT Holders takes any policy (mixed too), Token Holders is the lean one. */
+export type HolderKind = 'nft' | 'token'
 
 export interface TokenSelectionSettings {
   tokenId: TokenId
@@ -61,7 +65,3 @@ export interface BlacklistSettings {
 export interface AirdropSettings extends TokenSelectionSettings, PolicySettings, DelegatorSettings, BlacklistSettings {
   airdropMethod: AirdropMethodType
 }
-
-// export interface HolderAirdrop extends TokenSelectionSettings, PolicySettings, BlacklistSettings {}
-// export interface DelegatorAirdrop extends TokenSelectionSettings, DelegatorSettings, BlacklistSettings {}
-// export interface CustomListAirdrop extends TokenSelectionSettings, BlacklistSettings {}

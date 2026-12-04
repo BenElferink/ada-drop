@@ -6,8 +6,12 @@ import { AirdropMethodType, type FormRef, type AirdropSettings } from '@/@types'
 type Data = Pick<AirdropSettings, 'airdropMethod'>
 
 const METHODS = [
-  { value: AirdropMethodType.HolderSnapshot, description: "You'll be asked to provide Policy IDs, we'll handle the snapshot." },
-  { value: AirdropMethodType.DelegatorSnapshot, description: "You'll be asked to provide Stake Pool IDs, we'll handle the snapshot." },
+  {
+    value: AirdropMethodType.NftHolders,
+    description: "You'll be asked to provide NFT Policy IDs, with optional trait, rank and whale points. We'll handle the snapshot.",
+  },
+  { value: AirdropMethodType.TokenHolders, description: "You'll be asked to provide Token Policy IDs, we'll handle the snapshot." },
+  { value: AirdropMethodType.PoolDelegators, description: "You'll be asked to provide Stake Pool IDs, we'll handle the snapshot." },
   { value: AirdropMethodType.CustomList, description: 'You already have a list of recipients, skip the snapshot.' },
 ]
 
