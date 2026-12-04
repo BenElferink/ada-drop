@@ -172,6 +172,7 @@ describe.skipIf(skip)("payout recording on Cardano preprod", () => {
         totalQty: String(3 * PAYOUT_LOVELACE),
       });
       expect(detail.body.txs.map((t) => t.txHash).sort()).toEqual([...submitted].sort());
+      console.log(`GET /api/airdrops/${airdropId} → ${detail.status}\n${JSON.stringify(detail.body, null, 2)}`);
 
       const stored = await callRoute<AirdropRecipientsResponse>(recipientsRoute, { query: { airdrop_id: airdropId } });
       expect(stored.body.items.map((i) => i.stakeKey).sort()).toEqual(recipients.map((r) => r.stakeKey).sort());
@@ -182,6 +183,7 @@ describe.skipIf(skip)("payout recording on Cardano preprod", () => {
       expect(again.body.txCount).toBe(2);
 
       // The false claim was refused and stored nothing.
+      console.log(`False claim (1 lovelace too much) on ${submitted[0]} → ${(lie as AirdropRecordError).status} ${(lie as Error).message}`);
       expect(lie).toBeInstanceOf(AirdropRecordError);
       expect(lie).toMatchObject({ status: 422 });
       expect((await callRoute(detailRoute, { query: { airdrop_id: other } })).status).toBe(404); // still unlisted
