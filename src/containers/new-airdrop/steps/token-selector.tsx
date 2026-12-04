@@ -8,6 +8,7 @@ import { ADA } from '@/constants'
 import type { FormRef, PopulatedToken, TokenSelectionSettings } from '@/@types'
 import { getTokenName, prettyNumber } from '@/functions'
 import { AmountType, cleanAmountText, exactAmount, hasDecimalComma, maxRecipientsFor, percentOf, toTokenAmount } from '../helpers/token-amount'
+import { fixedQuickPick } from './quick-pick'
 
 type Data = TokenSelectionSettings
 
@@ -234,8 +235,15 @@ export const TokenSelector = forwardRef<FormRef<Data>, TokenSelectorProps>(({ de
                 key={p}
                 size='sm'
                 onClick={() => {
-                  setAmountType(AmountType.Percent)
-                  applyText(String(p), AmountType.Percent)
+                  if (amountType === AmountType.Percent) {
+                    applyText(String(p), AmountType.Percent)
+                    return
+                  }
+                  // Fixed stays Fixed: the same share of the balance, shown as a fixed amount
+                  const quick = fixedQuickPick(p, decimals, balanceOnChain)
+                  setText(quick.text)
+                  setErrors({ tokenId: '', tokenAmount: '' })
+                  setData((prev) => ({ ...prev, tokenAmount: quick.tokenAmount }))
                 }}
               >
                 {p === 100 ? 'Max' : `${p}%`}
