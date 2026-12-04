@@ -128,16 +128,16 @@ recorded before the method was stored.
 
 The payout step records each payout transaction through these routes; the browser has no database access.
 The server stores a transaction only after reading it from the chain and checking it: every input it spent
-belongs to the airdrop creator's stake key, and every claimed recipient has an output to an address of their
-stake key carrying exactly the claimed quantity of the airdrop's token. Other outputs (service fee, change) are
-allowed. The client helper is [`src/functions/recordAirdropTx.ts`](./src/functions/recordAirdropTx.ts); types are
+belongs to the airdrop creator's stake key, every claimed recipient has an output to an address of their
+stake key carrying exactly the claimed quantity of the airdrop's token, and the claim lists every stake key the tx
+pays that token to, except the creator (change) and the service fee wallet. The creator can't be claimed. The client helper is [`src/functions/recordAirdropTx.ts`](./src/functions/recordAirdropTx.ts); types are
 in [`src/@types/airdrops-write-api.ts`](./src/@types/airdrops-write-api.ts).
 
 | Route | Body | Answers |
 |---|---|---|
 | `POST /api/airdrops` | `{ creatorStakeKey, tokenId, method }` | `201 { id }`: a `pending` airdrop, not listed until a tx is verified. Token metadata is read from the chain. |
-| `POST /api/airdrops/:id/txs` | `{ txHash, recipients: [{ stakeKey, qty }] }` (1–250 recipients, `qty` a positive base-unit string) | `201` recorded · `200` already recorded (idempotent on `txHash`) · `202 { retryAfter }` not on-chain yet, retry · `422` the tx doesn't match the claim, nothing stored · `409` recorded under another airdrop |
+| `POST /api/airdrops/:id/txs` | `{ txHash, recipients: [{ stakeKey, qty }] }` (1–250 recipients, `qty` a positive base-unit string) | `201` recorded · `200` already recorded with the same recipients (idempotent on `txHash`) · `202 { retryAfter }` not on-chain yet, retry · `422` the tx doesn't match the claim, nothing stored · `409` recorded under another airdrop or with other recipients |
 | `POST /api/airdrops/:id/complete` | `{}` | `200` status `completed` · `409` no verified tx yet. Later txs are still recorded. |
 
 Writes are never cached. Bodies are capped (64 kB for txs) and each IP is limited per minute (10 creates,
-120 tx posts, 30 completes) in each server instance's memory. `429` and `503` carry `Retry-After`.
+30 tx posts, 30 completes) in each server instance's memory. `429` and `503` carry `Retry-After`.

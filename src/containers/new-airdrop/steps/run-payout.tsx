@@ -266,8 +266,10 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
 
     // The server verifies each tx on-chain before storing it (#54).
     const recordBatch = useCallback(
-      async ({ txHash, recipients }: PaidBatch) => {
-        if (!recipients.length) return;
+      async ({ txHash, recipients }: PaidBatch, timeoutMs?: number) => {
+        // A payout to the creator's own wallet can't be told apart from change, so it isn't claimed.
+        const claimed = recipients.filter((r) => r.stakeKey !== stakeKey);
+        if (!claimed.length) return;
 
         try {
           if (!airdropIdRef.current) {
@@ -277,7 +279,9 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
               method: METHOD_CODES[defaultData.airdropMethod] ?? null,
             });
           }
-          await recordAirdropTx(airdropIdRef.current, txHash, recipients);
+          await recordAirdropTx(airdropIdRef.current, txHash, claimed, {
+            timeoutMs,
+          });
           console.log("Airdrop tx recorded", airdropIdRef.current, txHash);
         } catch (error) {
           console.error("Error recording airdrop tx:", txHash, error);
@@ -299,10 +303,19 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
     /** Waits for queued recordings, retries failed ones once, then optionally completes the airdrop. */
     const finishRecording = useCallback(
       async (complete: boolean): Promise<number> => {
+        setStatus((prev) =>
+          prev.message
+            ? prev
+            : {
+                type: StatusType.Info,
+                title: "",
+                message: "Saving airdrop history...",
+              },
+        );
         await recordingRef.current;
 
         for (const batch of unrecordedRef.current.splice(0)) {
-          await recordBatch(batch);
+          await recordBatch(batch, 2 * 60_000);
         }
 
         if (
@@ -442,13 +455,15 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
 
       setStatus({ type: StatusType.Info, title: "", message: "" });
       const unrecorded = await finishRecording(true);
-      if (unrecorded) {
-        setStatus({
-          type: StatusType.Warning,
-          title: "",
-          message: `Payout finished, but ${unrecorded} transaction(s) could not be saved to the airdrop history`,
-        });
-      }
+      setStatus(
+        unrecorded
+          ? {
+              type: StatusType.Warning,
+              title: "",
+              message: `Payout finished, but ${unrecorded} transaction(s) could not be saved to the airdrop history`,
+            }
+          : { type: StatusType.Info, title: "", message: "" },
+      );
       setStarted(false);
       setEnded(true);
     }, [

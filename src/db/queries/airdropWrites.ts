@@ -41,7 +41,8 @@ export const parseNewAirdrop = (body: Record<string, unknown>): NewAirdropInput 
   if (method != null && !AIRDROP_METHODS.includes(method as AirdropMethod)) {
     throw new BadRequestError(`method must be one of ${AIRDROP_METHODS.join(', ')}`)
   }
-  return { creatorStakeKey, tokenId, method: (method as AirdropMethod | undefined) ?? null }
+  // bech32 may be all upper case; addresses decode to lower case, so store that.
+  return { creatorStakeKey: creatorStakeKey.toLowerCase(), tokenId, method: (method as AirdropMethod | undefined) ?? null }
 }
 
 export interface TxClaimInput {
@@ -65,8 +66,9 @@ export const parseTxClaim = (body: Record<string, unknown>): TxClaimInput => {
 
   const seen = new Set<string>()
   const recipients = list.map((item, i) => {
-    const { stakeKey, qty } = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
-    if (!isStakeKey(stakeKey)) throw new BadRequestError(`recipients[${i}].stakeKey must be a stake address`)
+    const { stakeKey: raw, qty } = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>
+    if (!isStakeKey(raw)) throw new BadRequestError(`recipients[${i}].stakeKey must be a stake address`)
+    const stakeKey = raw.toLowerCase()
     if (seen.has(stakeKey)) throw new BadRequestError(`recipients[${i}].stakeKey is listed twice`)
     seen.add(stakeKey)
     const parsed = parseQty(qty)
@@ -99,6 +101,18 @@ export const getAirdropRow = async (db: Db, id: string): Promise<AirdropRow | nu
 /** The airdrop a tx is already recorded under, or null. */
 export const recordedTxAirdropId = async (db: Db, txHash: string): Promise<string | null> =>
   (await db.select({ airdropId: airdropTxs.airdropId }).from(airdropTxs).where(eq(airdropTxs.txHash, txHash)).limit(1))[0]?.airdropId ?? null
+
+/** The recipients stored for a tx, as stake key → qty. */
+export const recordedTxRecipients = async (db: Db, txHash: string): Promise<Map<string, string>> =>
+  new Map(
+    (await db.select({ stakeKey: airdropRecipients.stakeKey, qty: airdropRecipients.qty }).from(airdropRecipients).where(eq(airdropRecipients.txHash, txHash))).map(
+      (r) => [r.stakeKey, r.qty],
+    ),
+  )
+
+/** True when the claim lists exactly the stored recipients and quantities. */
+export const sameRecipients = (stored: Map<string, string>, claim: TxClaimInput): boolean =>
+  stored.size === claim.recipients.length && claim.recipients.every(({ stakeKey, qty }) => stored.get(stakeKey) === qty)
 
 /**
  * Stores a verified tx, its recipients and the airdrop's new totals in one DB transaction.

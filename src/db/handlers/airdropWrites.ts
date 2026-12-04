@@ -6,6 +6,7 @@ import { CHAIN_BUSY_MESSAGE, CHAIN_BUSY_RETRY_AFTER_SECONDS, isChainNotFoundOrIn
 import { airdropTokenRow } from '@/functions/backend/airdropTokenRow'
 import { verifyAirdropTx } from '@/functions/backend/verifyAirdropTx'
 import { sleep } from '@/functions/sleep'
+import { WALLETS } from '@/constants'
 import { BadRequestError } from '../cursor'
 import { HttpError, jsonBody, writeRoute } from '../writeApi'
 import {
@@ -15,7 +16,9 @@ import {
   parseNewAirdrop,
   parseTxClaim,
   recordedTxAirdropId,
+  recordedTxRecipients,
   recordVerifiedTx,
+  sameRecipients,
   tokenExists,
 } from '../queries/airdropWrites'
 
@@ -69,8 +72,9 @@ export const createAirdropRoute = writeRoute<AirdropCreatedResponse>('create-air
 
 // POST /api/airdrops/:id/txs { txHash, recipients: [{ stakeKey, qty }] }
 // → 201 recorded · 200 already recorded · 202 not on-chain yet (retry after Retry-After seconds)
-// · 422 the tx doesn't match the claim (nothing stored) · 409 the tx belongs to another airdrop
-export const recordAirdropTxRoute = writeRoute<AirdropTxRecordResponse>('record-airdrop-tx', 120, async (db, req, res) => {
+// · 422 the tx doesn't match the claim (nothing stored) · 409 the tx is recorded under another airdrop
+// or with other recipients. The claim must list every recipient the tx pays (see verifyAirdropTx).
+export const recordAirdropTxRoute = writeRoute<AirdropTxRecordResponse>('record-airdrop-tx', 30, async (db, req, res) => {
   const airdropId = airdropIdParam(req)
   const claim = parseTxClaim(jsonBody(req))
 
@@ -79,8 +83,12 @@ export const recordAirdropTxRoute = writeRoute<AirdropTxRecordResponse>('record-
 
   const alreadyRecorded = async () => {
     const owner = await recordedTxAirdropId(db, claim.txHash)
-    if (owner && owner !== airdropId) throw new HttpError(409, 'Transaction is recorded under another airdrop')
-    return !!owner
+    if (!owner) return false
+    if (owner !== airdropId) throw new HttpError(409, 'Transaction is recorded under another airdrop')
+    if (!sameRecipients(await recordedTxRecipients(db, claim.txHash), claim)) {
+      throw new HttpError(409, 'Transaction is already recorded with other recipients')
+    }
+    return true
   }
   const answerRecorded = () => res.status(200).json({ status: 'recorded', txHash: claim.txHash, duplicate: true })
 
@@ -97,6 +105,7 @@ export const recordAirdropTxRoute = writeRoute<AirdropTxRecordResponse>('record-
     tokenId: airdrop.tokenId,
     creatorStakeKey: airdrop.creatorStakeKey,
     recipients: claim.recipients,
+    unclaimedAllowed: [WALLETS['STAKE_KEYS']['DEV']], // the service fee output
   })
   if (!verdict.ok) throw new HttpError(422, verdict.reason)
 

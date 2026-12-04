@@ -6,6 +6,7 @@ import { baseAddressOf, lovelace, payoutTx, stakeKeyOf, token, TOKEN } from './t
 import { callRoute, createTestDb } from './testing/routeHarness'
 import { airdropRecipients, airdrops, airdropTxs, tokens } from './schema'
 import { resetRateLimits } from './writeApi'
+import { WALLETS } from '@/constants'
 import type { Db } from './types'
 
 const chain = vi.hoisted(() => ({ txs: new Map<string, unknown>(), getTxOutputs: undefined as unknown as ReturnType<typeof vi.fn> }))
@@ -171,6 +172,9 @@ describe('POST /api/airdrops/:id/txs', () => {
       ['ADA instead of the token', payoutTx(hash(1), CREATOR, 'lovelace', [{ stake: A, qty: '100' }]), claim([A, '100'])],
       ['wrong sender', payoutTx(hash(1), OTHER, TOKEN, [{ stake: A, qty: '100' }]), claim([A, '100'])],
       ['a recipient the tx does not pay', payoutTx(hash(1), CREATOR, TOKEN, [{ stake: A, qty: '100' }]), claim([A, '100'], [B, '100'])],
+      ['a claim leaving out a recipient', payoutTx(hash(1), CREATOR, TOKEN, [{ stake: A, qty: '100' }, { stake: B, qty: '100' }]), claim([A, '100'])],
+      ['the creator claimed as a recipient', payoutTx(hash(1), CREATOR, TOKEN, [{ stake: A, qty: '100' }]), claim([A, '100'], [CREATOR, '999999999000'])],
+      ['a tx whose scripts failed (no inputs or outputs created)', { txHash: hash(1), inputs: [], outputs: [] }, claim([A, '100'])],
     ]
 
     for (const [name, tx, claimed] of cases) {
@@ -184,6 +188,33 @@ describe('POST /api/airdrops/:id/txs', () => {
         expect(await rowOf(id)).toMatchObject({ status: 'pending', txCount: 0, totalQty: '0' })
       })
     }
+  })
+
+  it('answers 409 when a recorded tx is posted again with other recipients, keeping the stored ones', async () => {
+    const id = await createAirdrop()
+    chain.txs.set(hash(1), payoutTx(hash(1), CREATOR, TOKEN, [{ stake: A, qty: '100' }, { stake: B, qty: '50' }]))
+    expect((await postTx(id, hash(1), claim([A, '100'], [B, '50']))).status).toBe(201)
+    expect((await postTx(id, hash(1), claim([A, '100'])))).toMatchObject({ status: 409, body: { error: 'Transaction is already recorded with other recipients' } })
+    expect((await postTx(id, hash(1), claim([A, '100'], [B, '51']))).status).toBe(409)
+    expect((await postTx(id, hash(1), claim([B, '50'], [A, '100']))).status).toBe(200) // order doesn't matter
+    expect(await storedRecipients(id)).toHaveLength(2)
+  })
+
+  it('lets the ADA service fee output go unclaimed', async () => {
+    const id = await createAirdrop('lovelace')
+    const tx = payoutTx(hash(1), CREATOR, 'lovelace', [{ stake: A, qty: 1_500_000 }])
+    tx.outputs.push({ address: WALLETS['ADDRESSES']['DEV'], amount: [lovelace(2_000_000)] })
+    chain.txs.set(hash(1), tx)
+    expect((await postTx(id, hash(1), claim([A, 1_500_000]))).status).toBe(201)
+  })
+
+  it('stores stake keys in lower case', async () => {
+    const r = await callRoute<{ id: string }>(listRoute, { method: 'POST', body: { creatorStakeKey: stakeKeyOf(CREATOR).toUpperCase(), tokenId: TOKEN } })
+    expect(r.status).toBe(201)
+    expect((await rowOf(r.body.id)).creatorStakeKey).toBe(stakeKeyOf(CREATOR))
+    chain.txs.set(hash(1), payoutTx(hash(1), CREATOR, TOKEN, [{ stake: A, qty: '100' }]))
+    expect((await postTx(r.body.id, hash(1), [{ stakeKey: stakeKeyOf(A).toUpperCase(), qty: '100' }])).status).toBe(201)
+    expect((await storedRecipients(r.body.id))[0].stakeKey).toBe(stakeKeyOf(A))
   })
 
   it('answers 409 for a tx already recorded under another airdrop', async () => {

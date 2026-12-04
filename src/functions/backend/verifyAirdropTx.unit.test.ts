@@ -16,8 +16,13 @@ const paidIn = (tx: ChainTx) =>
 const [R1, R2] = paidIn(payout1)
 const [R3] = paidIn(payout2)
 
-const verify = (tx: ChainTx, recipients: { stakeKey: string; qty: string }[], tokenId = 'lovelace', creatorStakeKey = CREATOR) =>
-  verifyAirdropTx({ tx, tokenId, creatorStakeKey, recipients })
+const verify = (
+  tx: ChainTx,
+  recipients: { stakeKey: string; qty: string }[],
+  tokenId = 'lovelace',
+  creatorStakeKey = CREATOR,
+  unclaimedAllowed: string[] = [],
+) => verifyAirdropTx({ tx, tokenId, creatorStakeKey, recipients, unclaimedAllowed })
 
 describe('verifyAirdropTx on recorded preprod txs', () => {
   it('fixtures are what the tests assume', () => {
@@ -30,8 +35,8 @@ describe('verifyAirdropTx on recorded preprod txs', () => {
     expect(verify(payout2, [{ stakeKey: R3, qty: '1500000' }])).toEqual({ ok: true, totalQty: '1500000' })
   })
 
-  it('accepts claiming part of a tx', () => {
-    expect(verify(payout1, [{ stakeKey: R2, qty: '1500000' }])).toEqual({ ok: true, totalQty: '1500000' })
+  it('rejects a claim that leaves out a recipient the tx pays', () => {
+    expect(verify(payout1, [{ stakeKey: R2, qty: '1500000' }])).toMatchObject({ ok: false, reason: `Claim leaves out ${R1}, which the transaction pays` })
   })
 
   it('rejects a wrong quantity', () => {
@@ -48,7 +53,7 @@ describe('verifyAirdropTx on recorded preprod txs', () => {
   })
 
   it('rejects the wrong sender', () => {
-    expect(verify(payout1, [{ stakeKey: R1, qty: '1500000' }], 'lovelace', R3)).toMatchObject({
+    expect(verify(payout1, [{ stakeKey: R1, qty: '1500000' }, { stakeKey: R2, qty: '1500000' }], 'lovelace', R3)).toMatchObject({
       ok: false,
       reason: "Transaction was not paid from the airdrop creator's wallet",
     })
@@ -56,10 +61,15 @@ describe('verifyAirdropTx on recorded preprod txs', () => {
     expect(verify(sweep, [{ stakeKey: CREATOR, qty: sweep.outputs[0].amount[0].quantity }])).toMatchObject({ ok: false })
   })
 
-  it('rejects a claim for the creator\'s own change output only when the amount differs', () => {
+  it("rejects claiming the creator's change as a payout", () => {
     const change = payout1.outputs.find((o) => stakeOf(o.address) === CREATOR)!.amount[0].quantity
-    expect(verify(payout1, [{ stakeKey: CREATOR, qty: change }])).toMatchObject({ ok: true })
-    expect(verify(payout1, [{ stakeKey: CREATOR, qty: '1' }])).toMatchObject({ ok: false })
+    const all = [{ stakeKey: R1, qty: '1500000' }, { stakeKey: R2, qty: '1500000' }]
+    expect(verify(payout1, [...all, { stakeKey: CREATOR, qty: change }])).toMatchObject({ ok: false, reason: 'The creator cannot be claimed as a recipient' })
+  })
+
+  it('lets an allowed stake key (the service fee) go unclaimed, and only that one', () => {
+    expect(verify(payout1, [{ stakeKey: R2, qty: '1500000' }], 'lovelace', CREATOR, [R1])).toEqual({ ok: true, totalQty: '1500000' })
+    expect(verify(payout1, [{ stakeKey: R2, qty: '1500000' }], 'lovelace', CREATOR, [R3])).toMatchObject({ ok: false })
   })
 })
 
@@ -71,6 +81,14 @@ describe('verifyAirdropTx rules', () => {
     const tx = payoutTx('t', 1, TOKEN, [{ stake: 11, qty: '500' }])
     expect(verify(tx, [{ stakeKey: A, qty: '500' }], TOKEN, stakeKeyOf(1))).toEqual({ ok: true, totalQty: '500' })
     expect(verify(tx, [{ stakeKey: A, qty: '1200000' }], 'lovelace', stakeKeyOf(1))).toMatchObject({ ok: true }) // its ADA, if the airdrop were ADA
+  })
+
+  it('ignores outputs without the token (a service fee paid in ADA on a token airdrop)', () => {
+    const tx = payoutTx('t', 1, TOKEN, [{ stake: 11, qty: '500' }])
+    tx.outputs.push({ address: baseAddressOf(99), amount: [lovelace(2_500_000)] })
+    expect(verify(tx, [{ stakeKey: A, qty: '500' }], TOKEN, stakeKeyOf(1))).toMatchObject({ ok: true })
+    expect(verify(tx, [{ stakeKey: A, qty: '500' }], 'lovelace', stakeKeyOf(1))).toMatchObject({ ok: false }) // on an ADA airdrop it must be allowed
+    expect(verify(tx, [{ stakeKey: A, qty: '1200000' }], 'lovelace', stakeKeyOf(1), [stakeKeyOf(99)])).toMatchObject({ ok: true })
   })
 
   it('keeps quantities beyond 2^53 exact', () => {
@@ -97,7 +115,7 @@ describe('verifyAirdropTx rules', () => {
     expect(verify(enterprise, [{ stakeKey: A, qty: '5' }], TOKEN, stakeKeyOf(1))).toMatchObject({ ok: false })
   })
 
-  it('does not credit outputs to an address without that stake key', () => {
+  it('rejects token outputs to an address without a stake key', () => {
     const tx: ChainTx = {
       txHash: 't',
       inputs: [{ address: baseAddressOf(1), amount: [lovelace(9_000_000)] }],
@@ -111,6 +129,6 @@ describe('verifyAirdropTx rules', () => {
     expect(verify(tx, [], TOKEN, stakeKeyOf(1))).toMatchObject({ ok: false })
     expect(verify({ txHash: 't', inputs: [], outputs: [] }, [{ stakeKey: A, qty: '5' }], TOKEN, stakeKeyOf(1))).toMatchObject({ ok: false })
     expect(verify(tx, [{ stakeKey: A, qty: '5' }, { stakeKey: A, qty: '5' }], TOKEN, stakeKeyOf(1))).toMatchObject({ ok: false })
-    expect(verify(tx, [{ stakeKey: B, qty: '0' }], TOKEN, stakeKeyOf(1))).toMatchObject({ ok: false })
+    expect(verify(tx, [{ stakeKey: A, qty: '5' }, { stakeKey: B, qty: '0' }], TOKEN, stakeKeyOf(1))).toMatchObject({ ok: false })
   })
 })
