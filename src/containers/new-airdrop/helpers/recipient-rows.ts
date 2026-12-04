@@ -1,5 +1,5 @@
 import { StatusType } from '@/@types/status'
-import { formatTokenAmountToChain } from '@/functions'
+import { toBaseUnits } from './base-units'
 import type { PayoutRecipient, Wallet } from '@/@types'
 
 export interface RowError {
@@ -70,7 +70,7 @@ export const parseRecipientRows = async (rows: Record<string, any>[], decimals: 
           if (isNaN(n) || n <= 0) {
             fail({ row: i + 1, type: StatusType.Error, message: 'Amount is invalid', origin: val })
           } else {
-            payoutWallet['payout'] = formatTokenAmountToChain(n, decimals)
+            payoutWallet['payout'] = toBaseUnits(n, decimals)
           }
         }
 
