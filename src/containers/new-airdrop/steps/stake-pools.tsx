@@ -6,7 +6,8 @@ import { SummaryRow } from '@/ui'
 import { ErrorNote, InputList, Loading, ResolvedList, ResolvedListSkeleton, StepHeading } from '../components'
 import { Summary } from '../summary-panel'
 import { deepClone } from '@/functions/deepClone'
-import type { DelegatorSettings, FormRef, PoolId, PoolInfo } from '@/@types'
+import { type PoolLookup, resolvePools, resolveStakePools } from './stake-pools-resolve'
+import type { DelegatorSettings, FormRef, PoolInfo } from '@/@types'
 
 type Data = DelegatorSettings
 
@@ -14,37 +15,13 @@ interface StakePoolsProps {
   defaultData: Data
 }
 
+const lookupPool: PoolLookup = (pool) => api.stakePool.getData(pool)
+
 /**
  * Turns each typed pool into its `pool1…` ID (de-duplicated). Rows that fail keep what was typed.
  * `infos` (ticker per pool) is only for display.
  */
-export const resolvePoolIds = async (pools: string[]) => {
-  const payload: PoolId[] = []
-  const infos: PoolInfo[] = []
-  let hasError = false
-
-  for await (const str of pools) {
-    try {
-      if (!!str) {
-        const info = await api.stakePool.getData(str)
-        const { poolId } = info
-        if (!poolId) throw new Error(`no pool ID for: ${str}`)
-
-        if (!payload.find((str) => str === poolId)) {
-          payload.push(poolId)
-          infos.push(info)
-        }
-      } else {
-        payload.push('')
-      }
-    } catch (_) {
-      hasError = true
-      payload.push(str)
-    }
-  }
-
-  return { poolIds: payload, infos, hasError }
-}
+export const resolvePoolIds = (pools: string[]) => resolvePools(pools, lookupPool)
 
 export const StakePools = forwardRef<FormRef<Data>, StakePoolsProps>(({ defaultData }, ref) => {
   const [errors, setErrors] = useState({ message: '', stakePools: '' })
@@ -71,12 +48,19 @@ export const StakePools = forwardRef<FormRef<Data>, StakePoolsProps>(({ defaultD
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  // The pools validate() resolved, until an input changes: getData() hands them on even if the inputs haven't
+  // re-rendered with them yet, so a pool confirmed right after typing goes out as its pool ID (#123)
+  const resolvedRef = useRef<Data | null>(null)
+
   useImperativeHandle(ref, () => ({
-    getData: () => ({
-      ...data,
-      stakePools: nonEmpties,
-    }),
+    getData: () =>
+      resolvedRef.current || {
+        ...data,
+        stakePools: nonEmpties,
+      },
     validate: async () => {
+      resolvedRef.current = null
+
       if (!nonEmpties.length) {
         setErrors({ message: 'Missing required fields', stakePools: 'Please enter at least one pool ID' })
         return false
@@ -87,10 +71,18 @@ export const StakePools = forwardRef<FormRef<Data>, StakePoolsProps>(({ defaultD
 
       let isOk = true
 
-      const { hasError } = await resolvePoolIds(nonEmpties)
+      const { data: resolved, infos, hasError } = await resolveStakePools({ ...data, stakePools: nonEmpties }, lookupPool)
       if (hasError) {
         isOk = false
         setErrors({ message: 'Invalid Stake Pool IDs', stakePools: 'Contains invalid pool IDs' })
+      } else {
+        resolvedRef.current = resolved
+        // a debounced lookup still pending for the old inputs no longer applies. The inputs show the resolved pools
+        // because <Loading> replaced them during the check, so InputList remounts seeded from `resolved`.
+        latestPoolsRef.current = resolved.stakePools
+        setIsChecking(false)
+        setData(resolved)
+        setInfos(infos)
       }
 
       setIsLoading(false)
@@ -119,6 +111,7 @@ export const StakePools = forwardRef<FormRef<Data>, StakePoolsProps>(({ defaultD
           tooltip='ID must begin with pool1...'
           value={data.stakePools}
           onChange={(arr) => {
+            resolvedRef.current = null
             latestPoolsRef.current = arr
             setIsChecking(true)
 
