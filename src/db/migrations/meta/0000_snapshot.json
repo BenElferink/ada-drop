@@ -1,5 +1,5 @@
 {
-  "id": "67e6367b-34ed-4cbd-93fd-264883117d45",
+  "id": "a9ee03d6-f370-4ef0-996b-ec58cb848fd8",
   "prevId": "00000000-0000-0000-0000-000000000000",
   "version": "7",
   "dialect": "postgresql",
@@ -108,7 +108,7 @@
       "checkConstraints": {
         "airdrop_recipients_qty_check": {
           "name": "airdrop_recipients_qty_check",
-          "value": "qty >= 0 AND qty = trunc(qty)"
+          "value": "qty >= 0 AND qty < 'Infinity' AND qty <> 'NaN' AND qty = trunc(qty)"
         }
       },
       "isRLSEnabled": false
@@ -208,7 +208,7 @@
       "checkConstraints": {
         "airdrop_txs_total_qty_check": {
           "name": "airdrop_txs_total_qty_check",
-          "value": "total_qty >= 0 AND total_qty = trunc(total_qty)"
+          "value": "total_qty >= 0 AND total_qty < 'Infinity' AND total_qty <> 'NaN' AND total_qty = trunc(total_qty)"
         },
         "airdrop_txs_recipient_count_check": {
           "name": "airdrop_txs_recipient_count_check",
@@ -363,11 +363,15 @@
         },
         "airdrops_total_qty_check": {
           "name": "airdrops_total_qty_check",
-          "value": "total_qty >= 0 AND total_qty = trunc(total_qty)"
+          "value": "total_qty >= 0 AND total_qty < 'Infinity' AND total_qty <> 'NaN' AND total_qty = trunc(total_qty)"
         },
         "airdrops_counts_check": {
           "name": "airdrops_counts_check",
           "value": "\"airdrops\".\"recipient_count\" >= 0 AND \"airdrops\".\"tx_count\" >= 0"
+        },
+        "airdrops_status_tx_count_check": {
+          "name": "airdrops_status_tx_count_check",
+          "value": "(\"airdrops\".\"status\" = 'pending') = (\"airdrops\".\"tx_count\" = 0)"
         }
       },
       "isRLSEnabled": false

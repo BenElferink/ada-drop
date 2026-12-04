@@ -60,7 +60,7 @@ createdb ada_drop
 echo 'DATABASE_URL=postgres://localhost:5432/ada_drop' >> .env.local
 export DATABASE_URL=postgres://localhost:5432/ada_drop
 npm run db:migrate   # apply src/db/migrations
-npm run db:seed      # optional sample airdrops; refuses Neon URLs
+npm run db:seed      # optional sample airdrops; localhost databases only
 npm run dev
 ```
 

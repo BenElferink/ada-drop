@@ -9,7 +9,9 @@ const ts = (name: string) => timestamp(name, { withTimezone: true, precision: 3,
 // can exceed 2^53, so they are `numeric` and travel as strings.
 const qty = (name: string) => numeric(name)
 
-const wholeNonNegative = (column: string) => sql.raw(`${column} >= 0 AND ${column} = trunc(${column})`)
+// numeric also admits 'NaN' and 'Infinity' (NaN >= 0 and trunc(NaN) = NaN are true in Postgres), so rule them out.
+const wholeNonNegative = (column: string) =>
+  sql.raw(`${column} >= 0 AND ${column} < 'Infinity' AND ${column} <> 'NaN' AND ${column} = trunc(${column})`)
 
 export const AIRDROP_METHODS = ['holders', 'delegators', 'custom'] as const
 export type AirdropMethod = (typeof AIRDROP_METHODS)[number]
@@ -57,6 +59,8 @@ export const airdrops = pgTable(
     check('airdrops_status_check', inList('status', AIRDROP_STATUSES)),
     check('airdrops_total_qty_check', wholeNonNegative('total_qty')),
     check('airdrops_counts_check', sql`${t.recipientCount} >= 0 AND ${t.txCount} >= 0`),
+    // Listing goes by tx_count > 0: an airdrop is 'pending' exactly while it has no verified tx.
+    check('airdrops_status_tx_count_check', sql`(${t.status} = 'pending') = (${t.txCount} = 0)`),
   ],
 )
 

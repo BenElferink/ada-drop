@@ -1,7 +1,7 @@
 import { airdropRecipients, airdrops, airdropTxs, tokens } from './schema'
 import type { Db } from './types'
 
-// Sample data for local development and the API tests. Never seeded into Neon (scripts/db-seed.ts refuses).
+// Sample data for local development and the API tests. scripts/db-seed.ts seeds only localhost databases.
 
 export const HOSKY = 'a0028f350aaabe0545fdcb56b039bfb08e4bb4d8c4d7c3c7d481c235484f534b59'
 export const ALICE = 'stake1uxalice0000000000000000000000000000000000000000000'

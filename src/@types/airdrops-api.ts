@@ -2,7 +2,7 @@
 // (lovelace, or the token's smallest unit) as decimal strings: format them with `token.decimals`.
 // Timestamps are ISO 8601 strings (UTC, millisecond precision).
 
-/** 'holders' | 'delegators' | 'custom', or null for airdrops recorded before the method was stored. */
+/** How the recipients were chosen. `AirdropListItem.method` is null for airdrops recorded before it was stored. */
 export type AirdropMethodCode = 'holders' | 'delegators' | 'custom'
 
 export interface AirdropTokenInfo {

@@ -55,7 +55,8 @@ const toListItem = (r: ListRow): AirdropListItem => ({
   txCount: r.txCount,
 })
 
-const MONTH_RE = /^(\d{4})-(0[1-9]|1[0-2])$/
+const MONTH_RE = /^(2\d{3})-(0[1-9]|1[0-2])$/ // 2000-01 .. 2999-12
+const ISO_MS_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/ // Date#toISOString, as cursors carry it
 
 /** 'YYYY-MM' → [start, end) in UTC. */
 export const monthRange = (month: string): [Date, Date] => {
@@ -99,7 +100,7 @@ export const listAirdrops = async (db: Db, { limit, cursor, month, q }: ListAird
 
   if (cursor) {
     const [createdAt, id] = decodeCursor(cursor, 2)
-    if (Number.isNaN(Date.parse(createdAt))) throw new BadRequestError('Invalid cursor')
+    if (!ISO_MS_RE.test(createdAt) || Number.isNaN(Date.parse(createdAt))) throw new BadRequestError('Invalid cursor')
     where.push(sql`(${airdrops.createdAt}, ${airdrops.id}) < (${createdAt}::timestamptz, ${id})`)
   }
 

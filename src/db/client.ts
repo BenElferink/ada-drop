@@ -10,20 +10,38 @@ export type { Db } from './types'
 
 // Neon (production / Preview) goes through Neon's serverless driver; any other Postgres URL
 // (a local server, CI) through node-postgres. Both expose the same Drizzle API, transactions included.
-export const isNeonUrl = (url: string) => {
+const hostOf = (url: string) => {
   try {
-    return new URL(url).hostname.endsWith('.neon.tech')
+    return new URL(url).hostname.toLowerCase()
   } catch {
-    return false
+    return ''
   }
 }
+
+export const isNeonUrl = (url: string) => hostOf(url).endsWith('.neon.tech')
+
+/** True only for a database on this machine (used to guard scripts that write sample data). */
+export const isLocalUrl = (url: string) => ['localhost', '127.0.0.1', '[::1]', '::1'].includes(hostOf(url))
+
+// An idle pooled connection that drops (Neon scaling to zero, a network blip) is reported as a
+// pool 'error' event; without a listener Node treats it as an uncaught exception and exits scripts.
+const logPoolError = (error: Error) => console.error('Postgres pool error:', error)
 
 const createDb = (url: string): Db => {
   // Short idle timeout: open connections would keep Neon's compute from scaling to zero.
   const poolOptions = { connectionString: url, max: 5, idleTimeoutMillis: 10_000 }
 
-  if (isNeonUrl(url)) return drizzleNeon({ client: new NeonPool(poolOptions), schema })
-  return drizzlePg({ client: new PgPool(poolOptions), schema })
+  if (isNeonUrl(url)) {
+    // Neon's driver talks over WebSockets: built into Node 22+ (Vercel project runtime: 22.x).
+    if (typeof WebSocket === 'undefined') throw new Error('Neon driver needs a global WebSocket (Node 22+)')
+    const pool = new NeonPool(poolOptions)
+    pool.on('error', logPoolError)
+    return drizzleNeon({ client: pool, schema })
+  }
+
+  const pool = new PgPool(poolOptions)
+  pool.on('error', logPoolError)
+  return drizzlePg({ client: pool, schema })
 }
 
 // One pool per server instance, reused across requests (and across dev hot reloads).

@@ -4,7 +4,7 @@ CREATE TABLE "airdrop_recipients" (
 	"airdrop_id" text NOT NULL,
 	"qty" numeric NOT NULL,
 	CONSTRAINT "airdrop_recipients_pk" PRIMARY KEY("tx_hash","stake_key"),
-	CONSTRAINT "airdrop_recipients_qty_check" CHECK (qty >= 0 AND qty = trunc(qty))
+	CONSTRAINT "airdrop_recipients_qty_check" CHECK (qty >= 0 AND qty < 'Infinity' AND qty <> 'NaN' AND qty = trunc(qty))
 );
 --> statement-breakpoint
 CREATE TABLE "airdrop_txs" (
@@ -14,7 +14,7 @@ CREATE TABLE "airdrop_txs" (
 	"recipient_count" integer NOT NULL,
 	"total_qty" numeric NOT NULL,
 	CONSTRAINT "airdrop_txs_tx_hash_airdrop_id_key" UNIQUE("tx_hash","airdrop_id"),
-	CONSTRAINT "airdrop_txs_total_qty_check" CHECK (total_qty >= 0 AND total_qty = trunc(total_qty)),
+	CONSTRAINT "airdrop_txs_total_qty_check" CHECK (total_qty >= 0 AND total_qty < 'Infinity' AND total_qty <> 'NaN' AND total_qty = trunc(total_qty)),
 	CONSTRAINT "airdrop_txs_recipient_count_check" CHECK ("airdrop_txs"."recipient_count" >= 0)
 );
 --> statement-breakpoint
@@ -30,8 +30,9 @@ CREATE TABLE "airdrops" (
 	"status" text DEFAULT 'pending' NOT NULL,
 	CONSTRAINT "airdrops_method_check" CHECK (method IN ('holders', 'delegators', 'custom')),
 	CONSTRAINT "airdrops_status_check" CHECK (status IN ('pending', 'active', 'completed')),
-	CONSTRAINT "airdrops_total_qty_check" CHECK (total_qty >= 0 AND total_qty = trunc(total_qty)),
-	CONSTRAINT "airdrops_counts_check" CHECK ("airdrops"."recipient_count" >= 0 AND "airdrops"."tx_count" >= 0)
+	CONSTRAINT "airdrops_total_qty_check" CHECK (total_qty >= 0 AND total_qty < 'Infinity' AND total_qty <> 'NaN' AND total_qty = trunc(total_qty)),
+	CONSTRAINT "airdrops_counts_check" CHECK ("airdrops"."recipient_count" >= 0 AND "airdrops"."tx_count" >= 0),
+	CONSTRAINT "airdrops_status_tx_count_check" CHECK (("airdrops"."status" = 'pending') = ("airdrops"."tx_count" = 0))
 );
 --> statement-breakpoint
 CREATE TABLE "tokens" (

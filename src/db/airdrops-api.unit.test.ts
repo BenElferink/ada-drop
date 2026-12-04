@@ -93,10 +93,17 @@ describe('migrations', () => {
     ).rejects.toThrow()
   })
 
-  it('rejects fractional and negative quantities', async () => {
+  it('rejects fractional, negative, NaN and infinite quantities', async () => {
     const base = { txHash: SEED.txs[0].txHash, airdropId: 'a-oct-05' }
-    await expect(db.insert(schema.airdropRecipients).values({ ...base, stakeKey: 'stake1y', qty: '1.5' })).rejects.toThrow()
-    await expect(db.insert(schema.airdropRecipients).values({ ...base, stakeKey: 'stake1z', qty: '-1' })).rejects.toThrow()
+    for (const qty of ['1.5', '-1', 'NaN', 'Infinity']) {
+      await expect(db.insert(schema.airdropRecipients).values({ ...base, stakeKey: `stake1-${qty}`, qty }), qty).rejects.toThrow()
+    }
+  })
+
+  it("keeps status 'pending' exactly while an airdrop has no verified tx", async () => {
+    const row = { createdAt: new Date(), creatorStakeKey: ALICE, tokenId: 'lovelace' }
+    await expect(db.insert(schema.airdrops).values({ ...row, id: 'x-1', status: 'pending', txCount: 1 })).rejects.toThrow()
+    await expect(db.insert(schema.airdrops).values({ ...row, id: 'x-2', status: 'completed', txCount: 0 })).rejects.toThrow()
   })
 })
 
@@ -140,11 +147,14 @@ describe('GET /api/airdrops', () => {
     expect(await listAll({ q: HOSKY.slice(0, 56) })).toEqual(['a-nov-20', 'a-oct-05'])
     expect(await listAll({ q: ALICE })).toEqual(['a-nov-10', 'a-oct-05'])
     expect(await listAll({ q: '%' })).toEqual([])
+    expect(await listAll({ q: '_' })).toEqual([])
     expect(await listAll({ q: 'hosky', month: '2026-10' })).toEqual(['a-oct-05'])
   })
 
   it('rejects bad params with 400 and no caching', async () => {
-    const bad: Record<string, string | string[]>[] = [{ limit: '0' }, { limit: '101' }, { limit: 'x' }, { month: '2026-13' }, { cursor: 'nope' }, { q: ['a', 'b'] }]
+    const bad: Record<string, string | string[]>[] = [{ limit: '0' }, { limit: '101' }, { limit: 'x' }, { month: '2026-13' }, { month: '9999-12' }, { month: '0099-01' }, { cursor: 'nope' },
+      { cursor: Buffer.from(JSON.stringify(['1', 'a'])).toString('base64url') },
+      { cursor: Buffer.from(JSON.stringify(['Dec 1', 'a'])).toString('base64url') }, { q: ['a', 'b'] }]
     for (const query of bad) {
       const r = await call<ApiErrorResponse>(listRoute, query)
       expect(r.status, JSON.stringify(query)).toBe(400)
