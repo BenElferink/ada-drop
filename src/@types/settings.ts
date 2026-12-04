@@ -3,15 +3,17 @@ import type { DrepId, PolicyId, PoolId, StakeKey, TokenId } from './common'
 
 export enum AirdropMethodType {
   EMPTY = '',
-  NftHolders = 'NFT Holders',
-  TokenHolders = 'Token Holders',
+  Holders = 'Token & NFT Holders',
   PoolDelegators = 'Stake Pool Delegators',
   DrepDelegators = 'DRep Delegators',
   CustomList = 'Custom List',
 }
 
-/** Which holders a policy-based flow pays: NFT Holders takes any policy (mixed too), Token Holders is the lean one. */
-export type HolderKind = 'nft' | 'token'
+/**
+ * What a policy holds, as far as the policies step can tell from the chain: only NFTs, only fungible tokens, both,
+ * or not known (not looked up yet, the lookup failed, or nothing is minted). It only decides what the step shows.
+ */
+export type PolicyKind = 'nft' | 'token' | 'mixed' | 'unknown'
 
 export interface TokenSelectionSettings {
   tokenId: TokenId

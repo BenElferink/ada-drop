@@ -1,38 +1,33 @@
-import { forwardRef, useImperativeHandle, useMemo, useState } from 'react'
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import Image from 'next/image'
 import api from '@/utils/api'
-import { Button, Checkbox, IconButton, Toggle } from '@/ui'
-import { ErrorNote, Hint, LabeledInput, Loading, PlusIcon, StepHeading, TrashIcon } from '../components'
+import { Badge, Button, Checkbox, IconButton, Spinner, Toggle } from '@/ui'
+import { Disclosure, ErrorNote, Hint, LabeledInput, Loading, PlusIcon, StepHeading, TrashIcon } from '../components'
 import { deepClone } from '@/functions/deepClone'
 import { INIT_POLICY_SETTINGS, INIT_RANK_POINTS, INIT_TRAIT_POINTS, INIT_WHALE_POINTS } from '@/constants'
-import type { FormRef, HolderKind, PolicyRankOptions, PolicySettings, PolicyTraitOptions, PolicyWhaleOptions } from '@/@types'
-import { showsWeight, toPolicySettings } from '../helpers/policy-settings'
+import type { FormRef, PolicyKind, PolicyRankOptions, PolicySettings, PolicyTraitOptions, PolicyWhaleOptions } from '@/@types'
+import { hasPointsOn, isPolicyIdShaped, kindOfTokens, pointsPlacement, showsWeight, toPolicySettings } from '../helpers/policy-settings'
 
 type Data = PolicySettings
 
 interface PoliciesProps {
-  /** nft: weight and trait, rank and whale points; any policy is accepted, so NFT and token policies can mix. token: weight only with 2+ policies, no points. */
-  kind: HolderKind
   defaultData: Data
 }
 
-const HEADINGS: Record<HolderKind, { title: string; description: string; weightHint: string }> = {
-  nft: {
-    title: 'NFT Policy IDs',
-    description:
-      'Enter the Policy IDs of the NFTs you wish to airdrop to their holders. Token Policy IDs work here too, to reward NFT and token holders in one airdrop.',
-    weightHint: 'The multiplier of this Policy ID (e.g. give Pass/Key/Card holders 2x more than PFP holders).',
-  },
-  token: {
-    title: 'Token Policy IDs',
-    description: 'Enter the Policy IDs of the tokens you wish to airdrop to their holders. Each holder gets a share by the amount they hold.',
-    weightHint: 'The multiplier of this Policy ID (e.g. give holders of one token 2x more per token than holders of another).',
-  },
+/** What each policy turned out to hold, shown under its ID. */
+const KIND_BADGES: Record<Exclude<PolicyKind, 'unknown'>, string> = {
+  nft: 'NFT collection',
+  token: 'Fungible token',
+  mixed: 'NFTs and tokens',
 }
 
-export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ kind, defaultData }, ref) => {
-  const isNft = kind === 'nft'
+const WEIGHT_HINT = 'The multiplier of this Policy ID (e.g. give Pass/Key/Card holders 2x more than PFP holders).'
+
+/** How long to wait after typing before looking a policy up. */
+const LOOKUP_DELAY_MS = 500
+
+export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData }, ref) => {
   const [isLoading, setIsLoading] = useState(false)
   const [errors, setErrors] = useState<{ [key: string]: string }>({ message: '' })
   const [data, setData] = useState({
@@ -42,12 +37,44 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ kind, defaul
 
   const nonEmpties = useMemo(() => data.policies.filter(({ policyId }) => !!policyId), [data.policies])
 
-  const showWeight = showsWeight(kind, nonEmpties.length)
+  // Each policy is looked up once while typing, to show the fields its holders can earn by (see `pointsPlacement`).
+  const [kinds, setKinds] = useState<Record<string, PolicyKind | 'checking'>>({})
+  const lookedUp = useRef(new Set<string>())
+  const [openPoints, setOpenPoints] = useState<Record<number, boolean>>({})
+
+  const kindOf = (policyId: string): PolicyKind => {
+    const k = kinds[policyId]
+    return !k || k === 'checking' ? 'unknown' : k
+  }
+
+  useEffect(() => {
+    const ids = data.policies.map(({ policyId }) => policyId).filter((id) => isPolicyIdShaped(id) && !lookedUp.current.has(id))
+    if (!ids.length) return
+
+    const timer = setTimeout(() => {
+      for (const id of ids) {
+        if (lookedUp.current.has(id)) continue
+        lookedUp.current.add(id)
+        setKinds((prev) => ({ ...prev, [id]: 'checking' }))
+
+        api.policy
+          .getData(id)
+          .then(({ tokens }) => setKinds((prev) => ({ ...prev, [id]: kindOfTokens(tokens) })))
+          .catch(() => {
+            // unknown shows every field; the next edit tries again, and Next still verifies the ID
+            lookedUp.current.delete(id)
+            setKinds((prev) => ({ ...prev, [id]: 'unknown' }))
+          })
+      }
+    }, LOOKUP_DELAY_MS)
+
+    return () => clearTimeout(timer)
+  }, [data.policies])
 
   useImperativeHandle(ref, () => ({
     getData: () => ({
       ...data,
-      policies: toPolicySettings(data.policies, kind),
+      policies: toPolicySettings(data.policies, kindOf),
     }),
     validate: async () => {
       if (!nonEmpties.length) {
@@ -81,7 +108,10 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ kind, defaul
 
   return (
     <>
-      <StepHeading title={HEADINGS[kind].title} description={HEADINGS[kind].description} />
+      <StepHeading
+        title='Policy IDs'
+        description='Enter the Policy IDs of the NFTs or tokens you wish to airdrop to their holders. NFT collections can also earn trait, rank and whale points.'
+      />
       {!!errors.message && <ErrorNote message={errors.message} />}
 
       {data.policies?.map(({ policyId, weight, withTraits, traitOptions, withRanks, rankOptions, withWhales, whaleOptions }, policyIdx) => (
@@ -109,11 +139,11 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ kind, defaul
               }}
             />
 
-            {showWeight && (
+            {showsWeight(kindOf(policyId), nonEmpties.length, data.policies[policyIdx]) && (
               <LabeledInput
                 label='Weight'
                 wrapperClassName='w-24'
-                hint={HEADINGS[kind].weightHint}
+                hint={WEIGHT_HINT}
                 required
                 disabled={!policyId}
                 value={weight}
@@ -145,13 +175,29 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ kind, defaul
                   else payload.policies[0] = deepClone(INIT_POLICY_SETTINGS)
                   return payload
                 })
+                setOpenPoints({})
               }}
             >
               <TrashIcon />
             </IconButton>
           </div>
 
-          {isNft && (
+          {kinds[policyId] === 'checking' ? (
+            <span className='-mt-2 flex items-center gap-1.5 text-xs text-muted'>
+              <Spinner className='text-accent' /> Checking what this policy holds...
+            </span>
+          ) : kindOf(policyId) !== 'unknown' ? (
+            <span className='-mt-2'>
+              <Badge tone='accent'>{KIND_BADGES[kindOf(policyId) as Exclude<PolicyKind, 'unknown'>]}</Badge>
+            </span>
+          ) : null}
+
+          <Disclosure
+            collapsible={pointsPlacement(kindOf(policyId)) === 'collapsed' && !hasPointsOn(data.policies[policyIdx])}
+            label='NFT points (traits, ranks, whales)'
+            open={!!openPoints[policyIdx]}
+            onToggle={() => setOpenPoints((prev) => ({ ...prev, [policyIdx]: !prev[policyIdx] }))}
+          >
             <div className='flex flex-col gap-4'>
               <div className='flex flex-col gap-3'>
                 <div className='flex items-center gap-2'>
@@ -626,7 +672,7 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ kind, defaul
                   ))}
               </div>
             </div>
-          )}
+          </Disclosure>
         </div>
       ))}
 

@@ -1,7 +1,9 @@
-// #93 parity: the old single "Holder Snapshot" form vs the split flows (NFT Holders, Token Holders, Stake Pool Delegators,
-// Custom List). Each old option combination must be reachable, give the same snapshot settings and the same snapshot output.
+// #93 / #107 parity: the old single "Holder Snapshot" form vs today's flows (Token & NFT Holders, Stake Pool Delegators,
+// DRep Delegators, Custom List). #93 split holders into NFT Holders and Token Holders; #107 merged them back into one flow
+// whose policies step adapts to what each policy holds. Each old option combination must stay reachable, give the same
+// snapshot settings and the same snapshot output; the one deliberate exception is pinned below.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AirdropSettings, PolicyHolders, PolicyRankOptions, PolicySettings, PolicyTraitOptions, PolicyWhaleOptions } from '@/@types'
+import type { AirdropSettings, PolicyHolders, PolicyKind, PolicyRankOptions, PolicySettings, PolicyTraitOptions, PolicyWhaleOptions } from '@/@types'
 
 const api = vi.hoisted(() => ({
   policy: { getData: vi.fn(), getHolders: vi.fn() },
@@ -13,8 +15,8 @@ vi.mock('@/utils/api', () => ({ default: api }))
 vi.mock('@/utils/cswap', () => ({ default: { getFarmers: vi.fn() } }))
 
 import { runSnapshot } from './helpers/run-snapshot'
-import { showsWeight, toPolicySettings } from './helpers/policy-settings'
-import { FLOWS, flowOf, holderKindOf } from './flows'
+import { kindOfTokens, pointsPlacement, showsWeight, toPolicySettings } from './helpers/policy-settings'
+import { FLOWS, flowOf } from './flows'
 import { INIT_AIRDROP_SETTINGS, INIT_POLICY_SETTINGS } from '@/constants'
 import { AirdropMethodType } from '@/@types'
 
@@ -255,18 +257,31 @@ const oldHolderSettings = (policies: Policy[], blacklist: (typeof BLACKLISTS)[st
   ...blacklist,
 })
 
-const newHolderSettings = (method: AirdropMethodType, policies: Policy[], blacklist: (typeof BLACKLISTS)[string]): AirdropSettings => ({
+/** What the policies step learns about each test policy: `kindOfTokens` over the tokens `api.policy.getData` returns. */
+const detected = (policyId: string): PolicyKind => kindOfTokens(CHAIN[policyId] || [])
+/** Before the lookup answers, or when it fails. */
+const unknown = (): PolicyKind => 'unknown'
+
+const newHolderSettings = (
+  policies: Policy[],
+  blacklist: (typeof BLACKLISTS)[string],
+  kindOf: (policyId: string) => PolicyKind = detected
+): AirdropSettings => ({
   ...structuredClone(INIT_AIRDROP_SETTINGS),
   ...TOKEN,
-  airdropMethod: method,
-  policies: toPolicySettings(structuredClone(policies), holderKindOf(method)!),
+  airdropMethod: AirdropMethodType.Holders,
+  policies: toPolicySettings(structuredClone(policies), kindOf),
   ...blacklist,
 })
 
 /** The snapshot never reads the method; strip it so old and new settings compare field by field. */
 const withoutMethod = ({ airdropMethod: _, ...rest }: AirdropSettings) => rest
 
-const usesPoints = (policies: Policy[]) => oldPoliciesGetData(policies).some((p) => p.withTraits || p.withRanks || p.withWhales)
+/** The one deliberate change: a lone token policy without points shows no Weight, and pays at weight 1. */
+const hidesWeight = (policies: Policy[], kindOf: (policyId: string) => PolicyKind) => {
+  const entered = policies.filter(({ policyId }) => !!policyId)
+  return entered.length === 1 && !showsWeight(kindOf(entered[0].policyId), 1, entered[0])
+}
 
 const snapshot = (s: AirdropSettings) => runSnapshot('', s, () => {})
 
@@ -275,57 +290,120 @@ beforeEach(() => {
   mockChain()
 })
 
-describe('NFT Holders reproduces every old Holder Snapshot combination exactly', () => {
+describe('What the policies step detects', () => {
+  it('reads a policy as NFTs, tokens or both from its tokens', () => {
+    expect(kindOfTokens([])).toBe('unknown')
+    expect(kindOfTokens([{ isFungible: false }, { isFungible: false }])).toBe('nft')
+    expect(kindOfTokens([{ isFungible: true }])).toBe('token')
+    expect(kindOfTokens([{ isFungible: false }, { isFungible: true }])).toBe('mixed')
+    expect([P.nftA, P.nftB, P.ftC, P.ftD, P.mixed, P.ftE].map(detected)).toEqual(['nft', 'nft', 'token', 'token', 'mixed', 'token'])
+  })
+
+  it('never hides the points: open for NFT and mixed policies, collapsed for tokens and unknown policies', () => {
+    expect((['nft', 'mixed', 'token', 'unknown'] as const).map(pointsPlacement)).toEqual(['open', 'open', 'collapsed', 'collapsed'])
+  })
+
+  it('shows Weight unless a lone token policy has no points on', () => {
+    for (const kind of ['nft', 'mixed', 'unknown'] as const) {
+      expect([0, 1, 2, 3].map((n) => showsWeight(kind, n, policy(P.nftA)))).toEqual([true, true, true, true])
+    }
+    expect([0, 1, 2, 3].map((n) => showsWeight('token', n, policy(P.ftC)))).toEqual([false, false, true, true])
+    for (const points of [{ withTraits: true }, { withRanks: true }, { withWhales: true }]) {
+      expect(showsWeight('token', 1, policy(P.ftC, points))).toBe(true)
+    }
+  })
+})
+
+describe('Token & NFT Holders reproduces every old Holder Snapshot combination', () => {
+  it('changes only the lone-token cases, and only their hidden weight', () => {
+    const changed = Object.entries(HOLDER_CASES)
+      .filter(([, policies]) => hidesWeight(policies, detected))
+      .map(([name]) => name)
+    expect(changed).toEqual(['one fungible token', 'one fungible token, weight 5', 'empty trailing row'])
+  })
+
   for (const [name, policies] of Object.entries(HOLDER_CASES)) {
     for (const [bl, blacklist] of Object.entries(BLACKLISTS)) {
       it(`${name} · ${bl}`, async () => {
         const before = oldHolderSettings(policies, blacklist)
-        const after = newHolderSettings(AirdropMethodType.NftHolders, policies, blacklist)
+        const after = newHolderSettings(policies, blacklist)
 
-        expect(withoutMethod(after)).toEqual(withoutMethod(before))
+        // runSnapshot sorts whale groups in place: compare the settings before running it
+        if (!hidesWeight(policies, detected)) {
+          expect(withoutMethod(after)).toEqual(withoutMethod(before))
+          const out = await snapshot(after)
+          expect(out).toEqual(await snapshot(before))
+          expect(out.length).toBeGreaterThan(0)
+          return
+        }
+
+        // a lone token policy: the hidden weight is 1, the rest is the old settings
+        const atOne = { ...before, policies: before.policies.map((p) => ({ ...p, weight: 1 })) }
+        expect(withoutMethod(after)).toEqual(withoutMethod(atOne))
         const out = await snapshot(after)
-        expect(out).toEqual(await snapshot(before))
+        expect(out).toEqual(await snapshot(atOne))
         expect(out.length).toBeGreaterThan(0)
       })
     }
   }
 })
 
-describe('Token Holders gives the same snapshot for every old combination without points', () => {
-  const tokenCases = Object.entries(HOLDER_CASES).filter(([, policies]) => !usesPoints(policies))
-
-  it('covers the token cases', () => expect(tokenCases.length).toBeGreaterThanOrEqual(8))
-
-  for (const [name, policies] of tokenCases) {
+describe('Until a policy is looked up (or when the lookup fails), every old combination is exact', () => {
+  for (const [name, policies] of Object.entries(HOLDER_CASES)) {
     for (const [bl, blacklist] of Object.entries(BLACKLISTS)) {
       it(`${name} · ${bl}`, async () => {
         const before = oldHolderSettings(policies, blacklist)
-        const after = newHolderSettings(AirdropMethodType.TokenHolders, policies, blacklist)
-        const entered = policies.filter((p) => !!p.policyId).length
-
-        if (entered >= 2) expect(withoutMethod(after)).toEqual(withoutMethod(before))
-        else expect(withoutMethod(after)).toEqual(withoutMethod({ ...before, policies: before.policies.map((p) => ({ ...p, weight: 1 })) }))
-
-        const out = await snapshot(after)
-        const old = await snapshot(before)
-        // a lone policy at weight 0 paid nobody before; with weight hidden it pays by holdings (weight 1)
-        if (entered === 1 && before.policies[0].weight === 0) expect(old).toEqual([])
-        else expect(out).toEqual(old)
+        const after = newHolderSettings(policies, blacklist, unknown)
+        expect(withoutMethod(after)).toEqual(withoutMethod(before))
+        expect(await snapshot(after)).toEqual(await snapshot(before))
       })
     }
   }
+})
 
+describe('A wrong guess keeps every option', () => {
+  // whatever a policy is taken for, its points reach the snapshot exactly as the old form sent them
+  it.each(['nft', 'token', 'mixed', 'unknown'] as const)('every combination keeps its points when read as %s', (kind) => {
+    for (const policies of Object.values(HOLDER_CASES)) {
+      const noWeight = (ps: Policy[]) => ps.map(({ weight: _, ...rest }) => rest)
+      expect(noWeight(toPolicySettings(structuredClone(policies), () => kind))).toEqual(noWeight(oldPoliciesGetData(structuredClone(policies))))
+    }
+  })
+
+  it('a lone token policy with points keeps its weight, 0 (points only) included', () => {
+    for (const weight of [0, 1, 3]) {
+      const [p] = toPolicySettings([policy(P.ftC, { weight, ...whales([1, 2, true]) })], detected)
+      expect(p.weight).toBe(weight)
+    }
+  })
+
+  it('an NFT taken for a token pays the same: its weight cancels out alone', async () => {
+    for (const weight of [1, 2, 3]) {
+      const old = await snapshot(oldHolderSettings([policy(P.nftA, { weight })], BLACKLISTS['no blacklist']))
+      const asToken = await snapshot(newHolderSettings([policy(P.nftA, { weight })], BLACKLISTS['no blacklist'], () => 'token'))
+      expect(asToken.map((r) => r.stakeKey)).toEqual(old.map((r) => r.stakeKey))
+      asToken.forEach((r, i) => expect(Math.abs(r.payout - old[i].payout)).toBeLessThanOrEqual(1))
+    }
+  })
+})
+
+describe('A lone token policy pays the exact weight-1 share', () => {
   // A lone policy's weight cancels out mathematically (held × amount / (total × w) × w), but the old form computed it in
-  // floating point and floored, so a weight other than 1 could pay 1 base unit less. Token Holders uses weight 1: the exact
-  // share, never more than the old form plus that lost unit, and never more than the total.
-  it.each([0.5, 1, 2, 3, 7, 100, 12345])('a single-policy token airdrop at weight %s pays the weight-1 share', async (weight) => {
-    for (const policyId of [P.ftC, P.ftD, P.mixed, P.ftE]) {
+  // floating point and floored, so a weight other than 1 could pay 1 base unit less. With Weight hidden the flow uses 1:
+  // the exact share, never more than the old form plus that lost unit, and never more than the total. Weight 0 paid
+  // nobody before (divider 0); hidden, it can only be a leftover from a removed second policy, so it pays by holdings.
+  it.each([0, 0.5, 1, 2, 3, 7, 100, 12345])('at an old weight of %s', async (weight) => {
+    for (const policyId of [P.ftC, P.ftD, P.ftE]) {
       for (const blacklist of Object.values(BLACKLISTS)) {
         const old = await snapshot(oldHolderSettings([policy(policyId, { weight })], blacklist))
         const atOne = await snapshot(oldHolderSettings([policy(policyId, { weight: 1 })], blacklist))
-        const viaFlow = await snapshot(newHolderSettings(AirdropMethodType.TokenHolders, [policy(policyId, { weight })], blacklist))
+        const viaFlow = await snapshot(newHolderSettings([policy(policyId, { weight })], blacklist))
         expect(viaFlow).toEqual(atOne)
         expect(viaFlow.length).toBeGreaterThan(0)
+        if (weight === 0) {
+          expect(old).toEqual([])
+          continue
+        }
         expect(viaFlow.map((r) => r.stakeKey).sort()).toEqual(old.map((r) => r.stakeKey).sort())
         for (const r of viaFlow) {
           const before = old.find((o) => o.stakeKey === r.stakeKey)!.payout
@@ -340,27 +418,19 @@ describe('Token Holders gives the same snapshot for every old combination withou
   it('pins the rounding case: 1 ADA over 8 units, 7 held, old weight 3', async () => {
     const oneAda = (s: AirdropSettings) => ({ ...s, tokenAmount: { onChain: 1_000_000, display: 1, decimals: 6 } })
     const old = await snapshot(oneAda(oldHolderSettings([policy(P.ftE, { weight: 3 })], BLACKLISTS['no blacklist'])))
-    const viaFlow = await snapshot(oneAda(newHolderSettings(AirdropMethodType.TokenHolders, [policy(P.ftE, { weight: 3 })], BLACKLISTS['no blacklist'])))
+    const viaFlow = await snapshot(oneAda(newHolderSettings([policy(P.ftE, { weight: 3 })], BLACKLISTS['no blacklist'])))
     expect(old.find((r) => r.stakeKey === stake(7))!.payout).toBe(874_999)
     expect(viaFlow.find((r) => r.stakeKey === stake(7))!.payout).toBe(875_000)
     expect(viaFlow.find((r) => r.stakeKey === stake(8))!.payout).toBe(125_000)
   })
 
   it('a weight left at 0 by a removed second policy is reset, not hidden', () => {
-    const [p] = toPolicySettings([policy(P.ftC, { weight: 0 }), policy('')], 'token')
+    const [p] = toPolicySettings([policy(P.ftC, { weight: 0 }), policy('')], detected)
     expect(p.weight).toBe(1)
   })
 
-  it('never carries points, even if handed some', () => {
-    const [p] = toPolicySettings([policy(P.ftC, { ...traits(['a', 'b', 1]), ...ranks([1, 2, 3]), ...whales([1, 2, true]) })], 'token')
-    expect(p).toMatchObject({ withTraits: false, traitOptions: [], withRanks: false, rankOptions: [], withWhales: false, whaleOptions: [] })
-  })
-})
-
-describe('Weight visibility', () => {
-  it('NFT Holders always shows it; Token Holders only with 2+ policies', () => {
-    expect([0, 1, 2, 3].map((n) => showsWeight('nft', n))).toEqual([true, true, true, true])
-    expect([0, 1, 2, 3].map((n) => showsWeight('token', n))).toEqual([false, false, true, true])
+  it('two token policies keep their weights as typed', () => {
+    expect(toPolicySettings([policy(P.ftC, { weight: 0 }), policy(P.ftD, { weight: 4 })], detected).map((p) => p.weight)).toEqual([0, 4])
   })
 })
 
@@ -381,35 +451,23 @@ describe('Stake Pool Delegators and Custom List keep their settings and output',
 })
 
 describe('Flow steps, Back locks and Finish match the old shell', () => {
-  it('every method has a flow and step 1 lists all five', () => {
+  it('every method has a flow and step 1 lists all four', () => {
     expect(Object.keys(FLOWS).sort()).toEqual(
-      [
-        AirdropMethodType.NftHolders,
-        AirdropMethodType.TokenHolders,
-        AirdropMethodType.PoolDelegators,
-        AirdropMethodType.DrepDelegators,
-        AirdropMethodType.CustomList,
-      ].sort()
+      [AirdropMethodType.Holders, AirdropMethodType.PoolDelegators, AirdropMethodType.DrepDelegators, AirdropMethodType.CustomList].sort()
     )
+    expect(Object.values(AirdropMethodType).filter((m) => m !== AirdropMethodType.EMPTY)).toHaveLength(4)
     expect(flowOf(AirdropMethodType.EMPTY)).toBeUndefined()
   })
 
   it.each([
-    [AirdropMethodType.NftHolders, 'holders', 'NFT Policy IDs'],
-    [AirdropMethodType.TokenHolders, 'holders', 'Token Policy IDs'],
-    [AirdropMethodType.PoolDelegators, 'delegators', 'Stake Pools'],
-    [AirdropMethodType.CustomList, 'custom', 'Load File'],
-  ] as const)('%s follows the old %s flow', (method, old, step3) => {
+    [AirdropMethodType.Holders, 'holders'],
+    [AirdropMethodType.PoolDelegators, 'delegators'],
+    [AirdropMethodType.CustomList, 'custom'],
+  ] as const)('%s is the old %s flow', (method, old) => {
     const flow = flowOf(method)!
-    const expected = [...OLD_FLOWS[old].steps]
-    expected[2] = step3
-    expect(flow.steps).toEqual(expected)
+    expect(flow.steps).toEqual(OLD_FLOWS[old].steps)
     expect(flow.backLocked).toEqual(OLD_FLOWS[old].backLocked)
     expect(flow.steps.length).toBe(OLD_FLOWS[old].finish)
-  })
-
-  it('only the two holder flows use the policies step', () => {
-    expect(Object.values(AirdropMethodType).map(holderKindOf)).toEqual([undefined, 'nft', 'token', undefined, undefined, undefined])
   })
 
   it('DRep Delegators (#94) follows the pool delegator flow with a DReps step', () => {
