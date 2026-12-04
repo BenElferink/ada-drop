@@ -9,5 +9,6 @@ describe('getExplorerUrl', () => {
     expect(getExplorerUrl('pool', 'pool1abc')).toBe('https://cardanoscan.io/pool/pool1abc')
     expect(getExplorerUrl('token', 'abc')).toBe('https://cardanoscan.io/token/abc')
     expect(getExplorerUrl('policy', 'abc')).toBe('https://cardanoscan.io/tokenPolicy/abc')
+    expect(getExplorerUrl('drep', 'drep1abc')).toBe('https://cardanoscan.io/drep/drep1abc')
   })
 })

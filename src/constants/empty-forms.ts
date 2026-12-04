@@ -70,6 +70,7 @@ export const INIT_AIRDROP_SETTINGS: AirdropSettings = {
 
   policies: [],
   stakePools: [],
+  dreps: [],
 
   blacklistWallets: [],
   blacklistTokens: [],

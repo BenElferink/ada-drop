@@ -7,6 +7,8 @@ export type Address = {
 export type PolicyId = string
 export type TokenId = string
 export type PoolId = string
+/** CIP-129 `drep1…` ID (see normalizeDrepId) */
+export type DrepId = string
 export type TransactionId = string
 
 export type OnScrollParams = { isTop: boolean; isBottom: boolean; clientHeight: number; scrollHeight: number; scrollTop: number }
@@ -47,6 +49,7 @@ export interface SnapshotProgressCounts {
   token?: ProgressCounts
   holder?: ProgressCounts
   pool?: ProgressCounts
+  drep?: ProgressCounts
   delegator?: ProgressCounts
 }
 

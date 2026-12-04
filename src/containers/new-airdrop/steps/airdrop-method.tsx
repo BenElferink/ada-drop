@@ -12,6 +12,7 @@ const METHODS = [
   },
   { value: AirdropMethodType.TokenHolders, description: "You'll be asked to provide Token Policy IDs, we'll handle the snapshot." },
   { value: AirdropMethodType.PoolDelegators, description: "You'll be asked to provide Stake Pool IDs, we'll handle the snapshot." },
+  { value: AirdropMethodType.DrepDelegators, description: "You'll be asked to provide DRep IDs, we'll handle the snapshot." },
   { value: AirdropMethodType.CustomList, description: 'You already have a list of recipients, skip the snapshot.' },
 ]
 
