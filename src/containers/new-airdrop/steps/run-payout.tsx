@@ -44,6 +44,7 @@ import {
   txConfirmation,
 } from "@/functions";
 import {
+  Badge,
   Button,
   Callout,
   IconButton,
@@ -55,9 +56,10 @@ import {
   TR,
   Table,
   type SegmentState,
+  type Tone,
 } from "@/ui";
 import { StepHeading } from "../components";
-import { Summary, SummaryPanel } from "../summary-panel";
+import { FooterAction, Summary, SummaryPanel } from "../summary-panel";
 import {
   ConfirmPopup,
   DownloadIcon,
@@ -653,6 +655,66 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
             : "pending",
     );
 
+    // Display only: which of the step's states to show, read from the payout's own state.
+    const batchMax = progress.batch?.max || 0;
+    const paidCount = processedRecipients.filter(({ txHash }) => !!txHash).length;
+    const isError = status.type === StatusType.Error;
+    const phase:
+      | "checking"
+      | "blocked"
+      | "ready"
+      | "running"
+      | "failed"
+      | "done" = ended
+      ? "done"
+      : started
+        ? "running"
+        : !ranPreFlightChecks
+          ? "checking"
+          : !isError
+            ? "ready"
+            : // the preflight checks stop for good once a payout has started
+              allowPreFlightChecks
+              ? "blocked"
+              : "failed";
+
+    const badge: Record<typeof phase, { tone: Tone; label: string }> = {
+      checking: { tone: "neutral", label: "Checking" },
+      blocked: { tone: "danger", label: "Can't pay yet" },
+      ready: { tone: "accent", label: "Ready" },
+      running: {
+        tone: "accent",
+        label: batchMax
+          ? `Batch ${Math.min(batchCurrent + 1, batchMax)} / ${batchMax}`
+          : "Building",
+      },
+      failed: { tone: "danger", label: "Stopped" },
+      done: isError
+        ? { tone: "warn", label: "Paid, with an error" }
+        : { tone: "ok", label: "Done" },
+    };
+
+    // One line in the footer on what happens next.
+    const nextLine = {
+      checking: "Checking your wallet covers the airdrop and fees…",
+      blocked: "Your wallet can't cover this payout yet, see above.",
+      ready:
+        status.title === "Insufficient recipients"
+          ? `${totalUnderMin.wallets} wallet(s) under ${ADA["SYMBOL"]}${MIN_ADA_PER_WALLET} are skipped unless you round them up.`
+          : "Next: your wallet asks you to sign each batch.",
+      running: !batchMax
+        ? "Building the transactions. Keep this window open."
+        : batchCurrent >= batchMax
+          ? "Every batch is submitted. Saving the history…"
+          : `Sign batch ${batchCurrent + 1} of ${batchMax} in your wallet. Keep this window open.`,
+      failed: paidCount
+        ? `${paidCount} wallet(s) paid. Build TXs again to continue.`
+        : "Nothing was sent. Build TXs again to retry.",
+      done: isError
+        ? "Every wallet is paid, but see the error above. Download the receipt, then Finish."
+        : "Every transaction is submitted. Download the receipt, then Finish.",
+    }[phase];
+
     return (
       <>
         <StepHeading
@@ -667,66 +729,67 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
             </>
           }
           action={
-            ended ? (
-              <Button
-                size="lg"
-                className="text-ok"
-                leading={<DownloadIcon />}
-                onClick={downloadReceipt}
-              >
-                Download Receipt
-              </Button>
-            ) : (
-              <Button
-                size="lg"
-                variant="primary"
-                // spinner while the preflight checks run
-                leading={
-                  ranPreFlightChecks ? (
-                    <SendIcon />
-                  ) : (
-                    <Spinner className="size-3.5" label="Running preflight checks" />
-                  )
-                }
-                loading={started}
-                disabled={!ranPreFlightChecks || started || ended}
-                onClick={() => {
-                  runPayout();
-                }}
-              >
-                {started ? "Building TXs…" : "Build TXs"}
-              </Button>
-            )
+            <Badge tone={badge[phase].tone} dot className="mt-1.5">
+              {badge[phase].label}
+            </Badge>
           }
         />
 
-        {started && !ended ? (
-          <Callout
-            className="w-full"
-            tone="warn"
-            title="Having issues?"
-            action={
-              <button
-                type="button"
-                className="text-xs font-semibold text-accent hover:underline"
-                onClick={() =>
-                  window.open(
-                    "https://bad-labs.vercel.app/airdrops",
-                    "_blank",
-                    "noopener,noreferrer",
-                  )
-                }
-              >
-                Go to Bad Labs
-              </button>
-            }
+        {/* The step's one primary action lives in the modal footer, always in view; Finish shows once it's done. */}
+        <FooterAction holdNext={!ended}>
+          <p
+            className="min-w-48 flex-1 text-xs leading-snug text-muted max-sm:min-w-0 max-sm:basis-full"
           >
-            ADA Drop isn&apos;t stable yet, you can use Bad Labs
+            {nextLine}
+          </p>
+          {ended ? (
+            <Button
+              size="lg"
+              className="text-ok"
+              leading={<DownloadIcon />}
+              onClick={downloadReceipt}
+            >
+              Download Receipt
+            </Button>
+          ) : (
+            <Button
+              size="lg"
+              variant="primary"
+              // spinner while the preflight checks run
+              leading={
+                ranPreFlightChecks ? (
+                  <SendIcon />
+                ) : (
+                  <Spinner className="size-3.5" label="Running preflight checks" />
+                )
+              }
+              loading={started}
+              disabled={!ranPreFlightChecks || started || ended}
+              onClick={() => {
+                runPayout();
+              }}
+            >
+              {!started
+                ? "Build TXs"
+                : !batchMax
+                  ? "Building TXs…"
+                  : batchCurrent >= batchMax
+                    ? "Saving…"
+                    : `Signing ${batchCurrent + 1} of ${batchMax}…`}
+            </Button>
+          )}
+        </FooterAction>
+
+        {phase === "ready" && !status.message && (
+          <Callout className="w-full" title="Ready to pay">
+            Check the list below, then click Build TXs at the bottom. Your
+            wallet asks you to sign each batch.
           </Callout>
-        ) : null}
+        )}
+
         {ended && status.type !== StatusType.Error && (
           <Callout className="w-full" tone="ok" title="Airdrop complete">
-            You can download a copy of the receipt
+            Download the receipt, then click Finish
           </Callout>
         )}
         <StatusNote
@@ -825,7 +888,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
             ]}
             total={`${totalAmount} + ${serviceFeeAda}`}
             totalHint="Network fees not included"
-            note="Keep this window open until every batch confirms. Back is locked during payout."
+            note="The list is final on this step, so Back is locked: to change it, cancel and start over. Keep this window open until every batch confirms."
           />
         </Summary>
 

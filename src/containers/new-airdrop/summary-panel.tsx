@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, type ReactNode } from 'react'
+import React, { createContext, useContext, useLayoutEffect, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { SummaryRow } from '@/ui'
 
@@ -55,3 +55,26 @@ export const SummaryPanel = ({ rows, total, totalHint, note }: SummaryPanelProps
     {note && <div className='rounded-[9px] border border-line bg-surface px-3 py-2.5 text-xs leading-normal text-muted'>{note}</div>}
   </>
 )
+
+/**
+ * The modal footer's step slot. The modal renders the slot element between Cancel and Back / Next,
+ * and hides Next / Finish while a step holds it.
+ */
+interface FooterSlot {
+  slot: HTMLElement | null
+  holdNext: (hold: boolean) => void
+}
+const FooterContext = createContext<FooterSlot>({ slot: null, holdNext: () => {} })
+
+export const FooterSlotProvider = FooterContext.Provider
+
+/** Renders a step's own action into the modal footer; `holdNext` hides the modal's Next / Finish meanwhile. */
+export const FooterAction = ({ children, holdNext }: { children: ReactNode; holdNext: boolean }) => {
+  const { slot, holdNext: setHold } = useContext(FooterContext)
+  // layout effect: Next / Finish never flashes before the step takes the footer
+  useLayoutEffect(() => {
+    setHold(holdNext)
+    return () => setHold(false)
+  }, [holdNext, setHold])
+  return slot ? createPortal(children, slot) : null
+}

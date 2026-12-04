@@ -265,14 +265,14 @@ function Components() {
         </div>
         <Callout
           tone='accent'
-          title='Having issues?'
+          title='3 wallets below ₳1.'
           action={
             <a href='#' className='text-xs font-semibold text-accent'>
-              Go to Bad Labs
+              Round up
             </a>
           }
         >
-          ADA Drop isn&apos;t stable yet, you can use Bad Labs.
+          They are skipped unless you round them up.
         </Callout>
         <Callout tone='danger' title='Snapshot failed.'>
           The chain API timed out; retry in a minute.
