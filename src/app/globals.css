@@ -38,6 +38,9 @@
   --c-sel: #fdf6ec;
   --c-scrim: rgb(28 25 23 / 0.35);
   --c-shadow: rgb(28 25 23 / 0.12);
+  /* Neon tail (src/ui/neon-tail.tsx): on a light page the brightest amber is the accent itself. */
+  --c-neon: #d97706;
+  --c-neon-head: #b45309;
 }
 
 .dark {
@@ -61,6 +64,8 @@
   --c-sel: #1c1a14;
   --c-scrim: rgb(0 0 0 / 0.7);
   --c-shadow: rgb(0 0 0 / 0.45);
+  --c-neon: #f5a524;
+  --c-neon-head: #ffe2a8;
 }
 
 @theme inline {
@@ -137,6 +142,15 @@
   }
   50% {
     opacity: 0.45;
+  }
+}
+
+@keyframes neon-run {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: -100;
   }
 }
 
@@ -271,4 +285,70 @@ input:-webkit-autofill:focus,
 input:-webkit-autofill:active {
   -webkit-transition: all 50000s ease-in-out 0s;
   transition: all 50000s ease-in-out 0s;
+}
+
+/* ---------- Neon tail (src/ui/neon-tail.tsx) ----------
+ * Unlayered so it beats the page-wide `svg { transition: all }` above.
+ * Each frame only moves stroke-dashoffset on a few thin strokes inside one small, separately
+ * composited SVG layer: no layout, and a paint of a few dashes.
+ */
+
+.neon-tail {
+  position: absolute;
+  overflow: visible;
+  pointer-events: none;
+  fill: none;
+  transition: none;
+  will-change: transform; /* own layer: repainting the dashes doesn't repaint the element under it */
+  contain: layout style;
+}
+
+.neon-tail path {
+  stroke-linecap: butt;
+  animation: neon-run var(--neon-duration) linear var(--neon-delay) var(--neon-iterations);
+}
+
+.neon-tail .neon-glow {
+  stroke: var(--c-neon);
+  stroke-width: 5px;
+  stroke-opacity: 0.16;
+}
+
+.neon-tail .neon-trail {
+  stroke: var(--c-neon);
+  stroke-width: 1.5px;
+  stroke-opacity: 0.18;
+}
+
+.neon-tail .neon-head {
+  stroke: var(--c-neon-head);
+  stroke-width: 2px;
+}
+
+.neon-tail[data-paused] path {
+  animation-play-state: paused;
+}
+
+/* trigger='hover': only while the parent is hovered or keyboard-focused; each hover starts a fresh lap. */
+.neon-tail[data-trigger='hover'] {
+  opacity: 0;
+}
+
+.neon-tail[data-trigger='hover'] path {
+  animation-name: none;
+}
+
+:is(:hover, :focus-visible) > .neon-tail[data-trigger='hover'] {
+  opacity: 1;
+  transition: opacity 200ms ease-out;
+}
+
+:is(:hover, :focus-visible) > .neon-tail[data-trigger='hover'] path {
+  animation-name: neon-run;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .neon-tail {
+    display: none;
+  }
 }

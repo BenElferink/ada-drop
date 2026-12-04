@@ -4,7 +4,11 @@ import { useId, type ReactNode } from 'react'
 import { IconButton } from './button'
 import { cn } from './cn'
 import { CloseIcon } from './icons'
+import { NeonTail, type NeonShape } from './neon-tail'
 import { useModal } from './use-modal'
+
+// The border that faces the page: one sweep of light runs along it each time the sheet opens.
+const NEON_EDGE: Record<keyof typeof SIDES, NeonShape> = { right: 'left', left: 'right', bottom: 'top' }
 
 const SIDES = {
   right: 'mr-0 ml-auto h-dvh max-h-none border-l open:animate-sheet-right',
@@ -62,6 +66,8 @@ export function Drawer({ open, onClose, title, description, side = 'right', widt
       </div>
       <div className='min-h-0 flex-1 overflow-y-auto'>{children}</div>
       {footer && <div className='flex shrink-0 items-center gap-2.5 border-t border-line px-5 py-3'>{footer}</div>}
+      {/* after the slide-in; a sheet clips its content, so the light runs just inside the border */}
+      {open && <NeonTail shape={NEON_EDGE[side]} edge='inside' loop={false} speed={900} tail={160} delay={0.16} />}
     </dialog>
   )
 }

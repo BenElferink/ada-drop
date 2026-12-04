@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { MeshProvider, useRewardAddress } from '@meshsdk/react'
-import { Button, Callout, KbdHint, Segmented, Skeleton, Spinner, Toaster } from '@/ui'
+import { Button, Callout, KbdHint, NeonTail, Segmented, Skeleton, Spinner, Toaster } from '@/ui'
 import { AirdropRow, TableHead, TableSkeleton } from './airdrop-table'
 import { monthLabel, totalCount } from './format'
 import { Inspector } from './inspector'
@@ -203,7 +203,7 @@ const Home = () => {
         <MonthNav months={months} value={month} onChange={setMonth} />
 
         <main className='@container flex min-w-0 flex-1 flex-col'>
-          <div className='flex flex-wrap items-center gap-3 border-b! border-line px-4! py-3! md:px-5!'>
+          <div className='relative flex flex-wrap items-center gap-3 border-b! border-line px-4! py-3! md:px-5!'>
             <h1 className='text-base! font-semibold!'>Airdrops</h1>
             <span className='font-mono text-xs text-muted'>{search.problem || (error && !items.length) ? '' : loading ? <Skeleton className='h-3 w-6' /> : total}</span>
             {!!stakeKey && (
@@ -219,6 +219,8 @@ const Home = () => {
             )}
             <span className='flex-1' />
             <MonthSelect months={months} value={month} onChange={setMonth} />
+            {/* one sweep along the header's line when the page opens */}
+            <NeonTail shape='bottom' loop={false} speed={800} tail={220} delay={0.3} />
           </div>
 
           <TableHead />
