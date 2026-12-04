@@ -1,0 +1,250 @@
+import path from 'node:path'
+import { PGlite } from '@electric-sql/pglite'
+import { drizzle } from 'drizzle-orm/pglite'
+import { migrate } from 'drizzle-orm/pglite/migrator'
+import type { NextApiRequest, NextApiResponse } from 'next'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import type {
+  AirdropDetailResponse,
+  AirdropListResponse,
+  AirdropMonthsResponse,
+  AirdropRecipientsResponse,
+  ApiErrorResponse,
+} from '@/@types'
+import listRoute from '@/pages/api/airdrops'
+import detailRoute from '@/pages/api/airdrops/[airdrop_id]'
+import recipientsRoute from '@/pages/api/airdrops/[airdrop_id]/recipients'
+import monthsRoute from '@/pages/api/airdrops/months'
+import { READ_CACHE_CONTROL } from './api'
+import * as schema from './schema'
+import { ALICE, BOB, HOSKY, SEED, seed } from './seed-data'
+import type { Db } from './types'
+
+let currentDb: Db | null = null
+vi.mock('@/db/client', () => ({ getDb: () => currentDb }))
+
+let client: PGlite
+let db: Db
+
+beforeAll(async () => {
+  client = new PGlite()
+  const pgliteDb = drizzle({ client, schema })
+  await migrate(pgliteDb, { migrationsFolder: path.resolve(__dirname, 'migrations') })
+  db = pgliteDb
+  await seed(db)
+})
+
+afterAll(async () => {
+  await client.close()
+})
+
+beforeEach(() => {
+  currentDb = db
+})
+
+type Handler = (req: NextApiRequest, res: NextApiResponse) => unknown
+
+const call = async <T,>(handler: Handler, query: Record<string, string | string[]> = {}, method = 'GET') => {
+  const headers: Record<string, string> = {}
+  const out = { status: 0, body: undefined as unknown, headers }
+  const res = {
+    setHeader: (k: string, v: string) => ((headers[k.toLowerCase()] = v), res),
+    status: (s: number) => ((out.status = s), res),
+    json: (b: unknown) => ((out.body = JSON.parse(JSON.stringify(b))), res),
+    end: () => res,
+  }
+  await handler({ method, query } as unknown as NextApiRequest, res as unknown as NextApiResponse)
+  return out as typeof out & { body: T }
+}
+
+const listed = SEED.airdrops.filter((a) => a.txCount > 0)
+// Expected order: newest first, ties broken by id descending
+const expectedOrder = [...listed]
+  .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : -1))
+  .map((a) => a.id)
+
+const listAll = async (query: Record<string, string>) => {
+  const ids: string[] = []
+  let cursor: string | null = null
+  do {
+    const r: { status: number; body: AirdropListResponse } = await call<AirdropListResponse>(listRoute, { ...query, ...(cursor ? { cursor } : {}) })
+    expect(r.status).toBe(200)
+    ids.push(...r.body.items.map((i) => i.id))
+    cursor = r.body.nextCursor
+  } while (cursor)
+  return ids
+}
+
+describe('migrations', () => {
+  it('apply cleanly to an empty database and create every table', async () => {
+    const fresh = new PGlite()
+    const freshDb = drizzle({ client: fresh, schema })
+    await migrate(freshDb, { migrationsFolder: path.resolve(__dirname, 'migrations') })
+    const { rows } = await fresh.query<{ table_name: string }>(
+      "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY table_name",
+    )
+    expect(rows.map((r) => r.table_name)).toEqual(['airdrop_recipients', 'airdrop_txs', 'airdrops', 'tokens'])
+    await fresh.close()
+  })
+
+  it('rejects a recipient whose airdrop_id differs from its tx', async () => {
+    await expect(
+      db.insert(schema.airdropRecipients).values({ txHash: SEED.txs[0].txHash, stakeKey: 'stake1x', airdropId: 'a-nov-10', qty: '1' }),
+    ).rejects.toThrow()
+  })
+
+  it('rejects fractional, negative, NaN and infinite quantities', async () => {
+    const base = { txHash: SEED.txs[0].txHash, airdropId: 'a-oct-05' }
+    for (const qty of ['1.5', '-1', 'NaN', 'Infinity']) {
+      await expect(db.insert(schema.airdropRecipients).values({ ...base, stakeKey: `stake1-${qty}`, qty }), qty).rejects.toThrow()
+    }
+  })
+
+  it("keeps status 'pending' exactly while an airdrop has no verified tx", async () => {
+    const row = { createdAt: new Date(), creatorStakeKey: ALICE, tokenId: 'lovelace' }
+    await expect(db.insert(schema.airdrops).values({ ...row, id: 'x-1', status: 'pending', txCount: 1 })).rejects.toThrow()
+    await expect(db.insert(schema.airdrops).values({ ...row, id: 'x-2', status: 'completed', txCount: 0 })).rejects.toThrow()
+  })
+})
+
+describe('GET /api/airdrops', () => {
+  it('returns the documented shape, newest first, listed airdrops only, with cache headers', async () => {
+    const r = await call<AirdropListResponse>(listRoute)
+    expect(r.status).toBe(200)
+    expect(r.headers['cache-control']).toBe(READ_CACHE_CONTROL)
+    expect(r.body.nextCursor).toBeNull()
+    expect(r.body.items.map((i) => i.id)).toEqual(expectedOrder)
+    expect(r.body.items.map((i) => i.id)).not.toContain('a-pending')
+    expect(r.body.items.find((i) => i.id === 'a-oct-05')).toEqual({
+      id: 'a-oct-05',
+      createdAt: '2026-10-05T12:00:00.000Z',
+      creatorStakeKey: ALICE,
+      token: { id: HOSKY, name: 'HOSKY Token', ticker: 'HOSKY', decimals: 0, thumb: 'ipfs://QmHosky' },
+      method: 'holders',
+      totalQty: '123456789012345678901234567890',
+      recipientCount: 1,
+      txCount: 1,
+    })
+    expect(r.body.items.find((i) => i.id === 'a-nov-20')?.method).toBeNull()
+  })
+
+  it('pages stably: every listed airdrop exactly once, in order, for any page size', async () => {
+    for (const limit of ['1', '2', '3']) {
+      expect(await listAll({ limit })).toEqual(expectedOrder)
+    }
+  })
+
+  it('filters by UTC month', async () => {
+    expect(await listAll({ month: '2026-11', limit: '2' })).toEqual(['a-tie-2', 'a-tie-1', 'a-nov-20', 'a-nov-10'])
+    expect(await listAll({ month: '2026-12' })).toEqual(['a-dec-01'])
+    expect(await listAll({ month: '2025-01' })).toEqual([])
+  })
+
+  it('searches token name, ticker, token/policy id and creator stake key', async () => {
+    expect(await listAll({ q: 'hosky' })).toEqual(['a-nov-20', 'a-oct-05'])
+    expect(await listAll({ q: 'token' })).toEqual(['a-nov-20', 'a-oct-05'])
+    expect(await listAll({ q: 'ADA' })).toEqual(['a-dec-01', 'a-tie-2', 'a-tie-1', 'a-nov-10'])
+    expect(await listAll({ q: HOSKY.slice(0, 56) })).toEqual(['a-nov-20', 'a-oct-05'])
+    expect(await listAll({ q: ALICE })).toEqual(['a-nov-10', 'a-oct-05'])
+    expect(await listAll({ q: '%' })).toEqual([])
+    expect(await listAll({ q: '_' })).toEqual([])
+    expect(await listAll({ q: 'hosky', month: '2026-10' })).toEqual(['a-oct-05'])
+  })
+
+  it('rejects bad params with 400 and no caching', async () => {
+    const bad: Record<string, string | string[]>[] = [{ limit: '0' }, { limit: '101' }, { limit: 'x' }, { month: '2026-13' }, { month: '9999-12' }, { month: '0099-01' }, { cursor: 'nope' },
+      { cursor: Buffer.from(JSON.stringify(['1', 'a'])).toString('base64url') },
+      { cursor: Buffer.from(JSON.stringify(['Dec 1', 'a'])).toString('base64url') }, { q: ['a', 'b'] }]
+    for (const query of bad) {
+      const r = await call<ApiErrorResponse>(listRoute, query)
+      expect(r.status, JSON.stringify(query)).toBe(400)
+      expect(r.body.error).toBeTruthy()
+      expect(r.headers['cache-control']).toBe('no-store')
+    }
+  })
+
+  it('answers 405 for other methods and 503 without a database', async () => {
+    const post = await call<ApiErrorResponse>(listRoute, {}, 'POST')
+    expect(post.status).toBe(405)
+    expect(post.headers.allow).toBe('GET')
+
+    currentDb = null
+    const r = await call<ApiErrorResponse>(listRoute)
+    expect(r.status).toBe(503)
+    expect(r.body).toEqual({ error: 'Database not configured' })
+  })
+})
+
+describe('GET /api/airdrops/months', () => {
+  it('counts listed airdrops per UTC month, newest first', async () => {
+    const r = await call<AirdropMonthsResponse>(monthsRoute)
+    expect(r.status).toBe(200)
+    expect(r.headers['cache-control']).toBe(READ_CACHE_CONTROL)
+    expect(r.body).toEqual([
+      { month: '2026-12', count: 1 },
+      { month: '2026-11', count: 4 },
+      { month: '2026-10', count: 1 },
+    ])
+  })
+})
+
+describe('GET /api/airdrops/:id', () => {
+  it('returns the summary and its txs, oldest first', async () => {
+    const r = await call<AirdropDetailResponse>(detailRoute, { airdrop_id: 'a-nov-20' })
+    expect(r.status).toBe(200)
+    expect(r.body).toMatchObject({ id: 'a-nov-20', creatorStakeKey: BOB, totalQty: '600', txCount: 2, token: { id: HOSKY } })
+    expect(r.body.txs).toEqual([
+      { txHash: SEED.txs[2].txHash, createdAt: '2026-11-20T00:01:00.000Z', recipientCount: 2, totalQty: '400' },
+      { txHash: SEED.txs[3].txHash, createdAt: '2026-11-20T00:02:00.000Z', recipientCount: 1, totalQty: '200' },
+    ])
+  })
+
+  it('is 404 for unknown and not-yet-listed airdrops', async () => {
+    expect((await call(detailRoute, { airdrop_id: 'nope' })).status).toBe(404)
+    const pending = await call(detailRoute, { airdrop_id: 'a-pending' })
+    expect(pending.status).toBe(404)
+    expect(pending.headers['cache-control']).toBe('no-store')
+  })
+})
+
+describe('GET /api/airdrops/:id/recipients', () => {
+  const all = SEED.recipients
+    .filter((r) => r.airdropId === 'a-nov-20')
+    .map(({ stakeKey, txHash, qty }) => ({ stakeKey, txHash, qty }))
+    .sort((a, b) => (a.txHash + a.stakeKey < b.txHash + b.stakeKey ? -1 : 1))
+
+  it('pages all recipients ordered by tx hash then stake key', async () => {
+    const items: AirdropRecipientsResponse['items'] = []
+    let cursor: string | null = null
+    do {
+      const r: { status: number; body: AirdropRecipientsResponse } = await call<AirdropRecipientsResponse>(recipientsRoute, {
+        airdrop_id: 'a-nov-20',
+        limit: '1',
+        ...(cursor ? { cursor } : {}),
+      })
+      expect(r.status).toBe(200)
+      items.push(...r.body.items)
+      cursor = r.body.nextCursor
+    } while (cursor)
+    expect(items).toEqual(all)
+  })
+
+  it('filters by tx', async () => {
+    const tx = SEED.txs[2].txHash
+    const r = await call<AirdropRecipientsResponse>(recipientsRoute, { airdrop_id: 'a-nov-20', tx })
+    expect(r.body).toEqual({ items: all.filter((i) => i.txHash === tx), nextCursor: null })
+  })
+
+  it('is 404 for unknown and not-yet-listed airdrops, 400 for a bad limit', async () => {
+    expect((await call(recipientsRoute, { airdrop_id: 'nope' })).status).toBe(404)
+    expect((await call(recipientsRoute, { airdrop_id: 'a-pending' })).status).toBe(404)
+    expect((await call(recipientsRoute, { airdrop_id: 'a-nov-20', limit: '1001' })).status).toBe(400)
+  })
+})
+
+describe('schema', () => {
+  it('stores quantities beyond 2^53 exactly', async () => {
+    const { rows } = await client.query<{ total: string }>("SELECT sum(qty)::text AS total FROM airdrop_recipients WHERE airdrop_id = 'a-oct-05'")
+    expect(rows[0].total).toBe('123456789012345678901234567890')
+  })
+})

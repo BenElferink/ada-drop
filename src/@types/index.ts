@@ -1,4 +1,5 @@
 export * from './airdrop'
+export * from './airdrops-api'
 export * from './chain-load'
 export * from './common'
 export * from './data-flow'
