@@ -1,23 +1,10 @@
 import React, { forwardRef, useImperativeHandle, useMemo, useState } from 'react'
-import { Selected } from '@/components'
-import Theme from '@odigos/ui-kit/theme'
 import { useConnectedWallet } from '@/hooks'
-import { StatusType } from '@odigos/ui-kit/types'
+import { CheckIcon, Segmented, TokenMark, cn } from '@/ui'
+import { ErrorNote, LabeledInput, Loading, StepHeading } from '../components'
 import { deepClone } from '@odigos/ui-kit/functions'
 import type { FormRef, PopulatedToken, TokenSelectionSettings } from '@/@types'
 import { formatTokenAmountFromChain, formatTokenAmountToChain, getTokenName, prettyNumber } from '@/functions'
-import {
-  CenterThis,
-  DataTab,
-  Divider,
-  FadeLoader,
-  Input,
-  NoDataFound,
-  NotificationNote,
-  SectionTitle,
-  Segment,
-  Text,
-} from '@odigos/ui-kit/components'
 
 type Data = TokenSelectionSettings
 
@@ -32,7 +19,6 @@ interface TokenSelectorProps {
 }
 
 export const TokenSelector = forwardRef<FormRef<Data>, TokenSelectorProps>(({ defaultData, withAmount }, ref) => {
-  const theme = Theme.useTheme()
   const [data, setData] = useState(deepClone(defaultData))
   const [errors, setErrors] = useState({
     tokenId: '',
@@ -68,22 +54,15 @@ export const TokenSelector = forwardRef<FormRef<Data>, TokenSelectorProps>(({ de
   }, [tokens, data])
 
   if (isFetching) {
-    return (
-      <CenterThis $gap={12}>
-        <FadeLoader scale={1.2} />
-        <Text>Loading balances...</Text>
-      </CenterThis>
-    )
+    return <Loading label='Loading balances...' />
   }
 
   if (!tokens.length) {
     return (
-      <CenterThis>
-        <NoDataFound
-          title='No tokens or ADA in wallet'
-          subTitle='Please send the required balance to this wallet, or try connecting another wallet'
-        />
-      </CenterThis>
+      <div className='flex w-full flex-col items-center gap-1 py-10 text-center'>
+        <span className='font-semibold'>No tokens or ADA in wallet</span>
+        <span className='text-muted'>Please send the required balance to this wallet, or try connecting another wallet</span>
+      </div>
     )
   }
 
@@ -152,100 +131,81 @@ export const TokenSelector = forwardRef<FormRef<Data>, TokenSelectorProps>(({ de
 
   return (
     <>
-      <SectionTitle title='Choose Token to Airdrop' description='You can airdrop ADA or any Fungible Tokens.' />
-      {(!!errors.tokenId || !!errors.tokenAmount) && (
-        <div style={{ width: '100%' }}>
-          <NotificationNote type={StatusType.Error} title={errors.tokenId || errors.tokenAmount} />
-        </div>
-      )}
-      <Divider />
+      <StepHeading title='Choose Token to Airdrop' description='You can airdrop ADA or any Fungible Tokens.' />
+      {(!!errors.tokenId || !!errors.tokenAmount) && <ErrorNote message={errors.tokenId || errors.tokenAmount} />}
 
-      {tokens.map((t) => {
-        const { tokenId, tokenName, tokenAmount, image } = t
-        const isSelected = data.tokenId === tokenId
+      <div className='flex w-full flex-col gap-2'>
+        {tokens.map((t) => {
+          const { tokenId, tokenName, tokenAmount, image } = t
+          const isSelected = data.tokenId === tokenId
 
-        if (!!data.tokenId && !isSelected && withAmount) {
-          return null
-        }
+          if (!!data.tokenId && !isSelected && withAmount) {
+            return null
+          }
 
-        return (
-          <DataTab
-            key={tokenId}
-            title={getTokenName(tokenName)}
-            subTitle={prettyNumber(tokenAmount.display)}
-            iconProps={{ iconSrcs: [image.url] }}
-            onClick={() => {
-              handleClick(isSelected, t)
-              setErrors({ tokenId: '', tokenAmount: '' })
-            }}
-            checkboxProps={{
-              withCheckbox: true,
-              isChecked: isSelected,
-              onCheckboxChange: () => {
+          return (
+            <button
+              key={tokenId}
+              type='button'
+              aria-pressed={isSelected}
+              onClick={() => {
                 handleClick(isSelected, t)
                 setErrors({ tokenId: '', tokenAmount: '' })
-              },
-            }}
-            visualProps={{
-              status: errors.tokenId ? StatusType.Error : undefined,
-              bgColor: isSelected ? theme.colors.majestic_blue + Theme.opacity.hex['030'] : undefined,
-              bgColorHover: isSelected ? theme.colors.majestic_blue + Theme.opacity.hex['040'] : undefined,
-            }}
-            renderActions={isSelected ? Selected : undefined}
-          />
-        )
-      })}
+              }}
+              className={cn(
+                'flex w-full items-center gap-3 rounded-[10px] border px-3.5 py-2.5 text-left transition-colors',
+                isSelected ? 'border-accent bg-accent-soft' : errors.tokenId ? 'border-danger hover:bg-hover' : 'border-line hover:bg-hover'
+              )}
+            >
+              <TokenMark label={getTokenName(tokenName)} src={image.url} size={28} />
+              <span className='min-w-0 flex-1 truncate font-medium'>{getTokenName(tokenName)}</span>
+              <span className='font-mono text-xs text-muted'>{prettyNumber(tokenAmount.display)}</span>
+              <CheckIcon className={cn('shrink-0 text-accent', !isSelected && 'invisible')} />
+            </button>
+          )
+        })}
+      </div>
 
       {!!data.tokenId && withAmount && (
-        <>
-          <Text>Choose amount to airdrop</Text>
+        <div className='flex w-full flex-col gap-2.5'>
+          <span className='font-medium'>Choose amount to airdrop</span>
 
-          <div style={{ width: '100%' }}>
-            <Segment
-              selected={amountType}
-              setSelected={setAmountType}
-              options={[
-                {
-                  label: 'Fixed Amount',
-                  value: AmountType.Fixed,
-                  selectedBgColor: theme.colors.majestic_blue,
-                },
-                {
-                  label: 'Percent Amount',
-                  value: AmountType.Percent,
-                  selectedBgColor: theme.colors.majestic_blue,
-                },
-              ]}
-            />
-          </div>
+          <Segmented
+            aria-label='Amount type'
+            className='self-start'
+            value={amountType}
+            onChange={setAmountType}
+            options={[
+              { value: AmountType.Fixed, label: 'Fixed Amount' },
+              { value: AmountType.Percent, label: 'Percent Amount' },
+            ]}
+          />
 
-          <div style={{ width: '100%' }}>
-            <Input
-              errorMessage={errors.tokenAmount ? 'Invalid amount' : undefined}
-              value={
-                amountType === AmountType.Fixed
-                  ? prettyNumber(data.tokenAmount.display)
-                  : amountType === AmountType.Percent
+          <LabeledInput
+            label='Amount'
+            mono
+            error={errors.tokenAmount ? 'Invalid amount' : undefined}
+            value={
+              amountType === AmountType.Fixed
+                ? prettyNumber(data.tokenAmount.display)
+                : amountType === AmountType.Percent
                   ? `${Math.round((100 / (maxTokenAmount?.display || 0)) * data.tokenAmount.display)}%`
                   : 0
-              }
-              onChange={(e) => {
-                handleAmountChange(e.target.value.replace('%', '').replaceAll(',', ''))
-                setErrors({ tokenId: '', tokenAmount: '' })
-              }}
-            />
+            }
+            onChange={(e) => {
+              handleAmountChange(e.target.value.replace('%', '').replaceAll(',', ''))
+              setErrors({ tokenId: '', tokenAmount: '' })
+            }}
+          />
 
-            {amountType === AmountType.Fixed && !errors.tokenAmount ? (
-              <Text size={12} style={{ padding: '4px 0' }}>
-                Translates to: {Math.round((100 / (maxTokenAmount?.display || 0)) * data.tokenAmount.display)}%
-              </Text>
-            ) : amountType === AmountType.Percent && !errors.tokenAmount ? (
-              <Text size={12} style={{ padding: '4px 0' }}>
-                Translates to: {prettyNumber(data.tokenAmount.display)} {getTokenName(data.tokenName)}
-              </Text>
-            ) : null}
-          </div>
-        </>
+          {amountType === AmountType.Fixed && !errors.tokenAmount ? (
+            <span className='text-xs text-muted'>Translates to: {Math.round((100 / (maxTokenAmount?.display || 0)) * data.tokenAmount.display)}%</span>
+          ) : amountType === AmountType.Percent && !errors.tokenAmount ? (
+            <span className='text-xs text-muted'>
+              Translates to: {prettyNumber(data.tokenAmount.display)} {getTokenName(data.tokenName)}
+            </span>
+          ) : null}
+        </div>
       )}
     </>
   )

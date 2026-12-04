@@ -1,14 +1,11 @@
-import React, { type Dispatch, forwardRef, type SetStateAction, useImperativeHandle, useRef, useState } from 'react'
+import React, { type Dispatch, forwardRef, type SetStateAction, useImperativeHandle, useState } from 'react'
 import api from '@/utils/api'
 import { read, utils } from 'xlsx'
-import { UploadIcon } from '@/icons'
-import Theme from '@odigos/ui-kit/theme'
-import { ProgressBar } from '@/components'
 import { StatusType } from '@odigos/ui-kit/types'
-import { getStatusIcon } from '@odigos/ui-kit/functions'
+import { Callout, FileDrop, Progress, TD, TH, THead, TR, Table, WarnIcon } from '@/ui'
+import { StepHeading } from '../components'
 import { formatTokenAmountToChain } from '@/functions'
 import type { AirdropSettings, FormRef, PayoutRecipient } from '@/@types'
-import { Button, Divider, FlexColumn, InteractiveTable, NotificationNote, SectionTitle, Text } from '@odigos/ui-kit/components'
 
 type Data = AirdropSettings
 
@@ -19,15 +16,13 @@ interface LoadFileProps {
 }
 
 export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData, payoutRecipients, setPayoutRecipients }, ref) => {
-  const theme = Theme.useTheme()
-
   const [fileErrors, setFileErrors] = useState<{ row: number; type: StatusType; message: string; origin: string }[]>([])
   const [status, setStatus] = useState({ type: StatusType.Info, title: '', message: '' })
   const [started, setStarted] = useState(false)
   const [ended, setEnded] = useState(false)
   const [progress, setProgress] = useState({ row: { current: 0, max: 0 } })
-
-  const fileInputRef = useRef<HTMLInputElement>(null)
+  // kept apart from `status`, so a rejected drop doesn't change what `validate` says
+  const [isWrongType, setIsWrongType] = useState(false)
 
   useImperativeHandle(ref, () => ({
     getData: () => defaultData,
@@ -51,9 +46,13 @@ export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData,
     },
   }))
 
-  const handleFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0]
+  const handleFile = async (file?: File) => {
+    // drag-and-drop skips the input's `accept`, so check the extension here too
     if (!file) return
+
+    const isSpreadsheet = /\.xlsx?$/i.test(file.name)
+    setIsWrongType(!isSpreadsheet)
+    if (!isSpreadsheet) return
 
     setPayoutRecipients([])
     setFileErrors([])
@@ -108,10 +107,7 @@ export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData,
                 const { stakeKey, addresses } = await api.wallet.getData(val)
 
                 if (addresses[0].address.indexOf('addr1') !== 0) {
-                  setFileErrors((prev) => [
-                    ...prev,
-                    { row: i + 1, type: StatusType.Error, message: 'Address is not on Cardano', origin: addresses[0].address },
-                  ])
+                  setFileErrors((prev) => [...prev, { row: i + 1, type: StatusType.Error, message: 'Address is not on Cardano', origin: addresses[0].address }])
                 } else if (addresses[0].isScript) {
                   // !! ignore script wallets
                 } else if (!stakeKey) {
@@ -175,100 +171,108 @@ export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData,
     }
   }
 
+  const isLoaded = started || (ended && !fileErrors.length)
+  const percent = progress.row.max ? Math.round((100 / progress.row.max) * progress.row.current) : 0
+
   return (
     <>
-      <FlexColumn $gap={16} style={{ width: '100%', alignItems: 'unset' }}>
-        <SectionTitle
-          title='Upload File'
-          description='Load an Excel Spreadsheet with receiving wallets'
-          actionButton={
-            <>
-              <Button
-                variant='tertiary'
-                disabled={started || (ended && !fileErrors.length)}
-                onClick={() => fileInputRef.current?.click()}
-                style={{ textDecoration: 'none' }}
-              >
-                <UploadIcon size={24} fill={theme.text.info} />
-                <Text color={theme.text.info} family='secondary'>
-                  Upload File
-                </Text>
-              </Button>
+      <StepHeading title='Upload File' description='Load an Excel Spreadsheet with receiving wallets' />
 
-              <input ref={fileInputRef} type='file' accept='.xlsx, .xls' multiple={false} onChange={handleFile} style={{ display: 'none' }} />
-            </>
-          }
-        />
-        <div style={{ width: '100%' }}>
-          {!started && !ended ? (
-            <NotificationNote type={StatusType.Info} title='The columns must be named "Amount" and "Wallet"' />
-          ) : started ? (
-            <NotificationNote type={StatusType.Info} title='"Script" wallets not included, for example:' message='jpg.store, Mutant Labs, etc.' />
-          ) : ended && status.type !== StatusType.Error && !fileErrors.length ? (
-            <NotificationNote type={StatusType.Success} title='File loaded successfully' message='You can proceed to the next step' />
-          ) : null}
-        </div>
-        {(!!status.title || !!status.message) && (
-          <div style={{ width: '100%' }}>
-            <NotificationNote type={status.type} title={status.title} message={status.message} />
-          </div>
-        )}
-        {(started || (ended && !fileErrors.length)) && <Divider />}
-      </FlexColumn>
-
-      {started || (ended && !fileErrors.length) ? (
-        <ProgressBar label='File Rows' max={progress.row.max} current={progress.row.current} />
-      ) : !started && !ended ? (
-        <div style={{ width: '100%' }}>
-          <InteractiveTable
-            columns={[
-              { key: 'amount', title: 'Amount' },
-              { key: 'wallet', title: 'Wallet' },
-            ]}
-            rows={[
-              {
-                cells: [
-                  { columnKey: 'amount', value: '11' },
-                  { columnKey: 'wallet', value: 'addr1... / stake1... / $handle' },
-                ],
-              },
-              {
-                cells: [
-                  { columnKey: 'amount', value: '420.69' },
-                  { columnKey: 'wallet', value: 'addr1... / stake1... / $handle' },
-                ],
-              },
-              {
-                cells: [
-                  { columnKey: 'amount', value: '555,555.5' },
-                  { columnKey: 'wallet', value: 'addr1... / stake1... / $handle' },
-                ],
-              },
-            ]}
-          />
-        </div>
+      {!started && !ended ? (
+        <Callout className='w-full' title='The columns must be named "Amount" and "Wallet"' />
+      ) : started ? (
+        <Callout className='w-full' title='"Script" wallets not included, for example:'>
+          jpg.store, Mutant Labs, etc.
+        </Callout>
+      ) : ended && status.type !== StatusType.Error && !fileErrors.length ? (
+        <Callout className='w-full' tone='ok' title='File loaded successfully'>
+          You can proceed to the next step
+        </Callout>
       ) : null}
+      {(!!status.title || !!status.message) && (
+        <div role='alert' className='w-full'>
+          <Callout
+            className='w-full'
+            tone={status.type === StatusType.Error ? 'danger' : status.type === StatusType.Warning ? 'warn' : 'neutral'}
+            title={status.title}
+          >
+            {status.message}
+          </Callout>
+        </div>
+      )}
+
+      {isWrongType && (
+        <div role='alert' className='w-full'>
+          <Callout className='w-full' tone='danger' title='Only .xlsx or .xls files' />
+        </div>
+      )}
+
+      <FileDrop
+        accept='.xlsx, .xls'
+        label='Upload File'
+        hint='Drop an .xlsx / .xls file here, or click to browse'
+        disabled={isLoaded}
+        onFiles={(files) => handleFile(files[0])}
+      />
+
+      {isLoaded && !!progress.row.max && (
+        <div className='flex w-full flex-col gap-2'>
+          <div className='flex justify-between text-xs'>
+            <span className='text-muted'>File Rows</span>
+            <span className='font-mono'>
+              {progress.row.current} / {progress.row.max} · {percent}%
+            </span>
+          </div>
+          <Progress label='File Rows' tone={percent === 100 ? 'ok' : 'accent'} value={progress.row.current / progress.row.max} />
+        </div>
+      )}
+
+      {!started && !ended && (
+        <Table>
+          <THead>
+            <tr>
+              <TH>Amount</TH>
+              <TH>Wallet</TH>
+            </tr>
+          </THead>
+          <tbody>
+            {['11', '420.69', '555,555.5'].map((amount) => (
+              <TR key={amount}>
+                <TD mono>{amount}</TD>
+                <TD mono muted>
+                  addr1... / stake1... / $handle
+                </TD>
+              </TR>
+            ))}
+          </tbody>
+        </Table>
+      )}
 
       {!!fileErrors.length && (
-        <div style={{ width: '100%' }}>
-          <InteractiveTable
-            columns={[
-              { key: 'status', title: '' },
-              { key: 'row', title: 'File Row' },
-              { key: 'msg', title: 'Problem' },
-              { key: 'src', title: 'Value' },
-            ]}
-            rows={fileErrors.map((e) => ({
-              status: e.type,
-              cells: [
-                { columnKey: 'status', icon: getStatusIcon(e.type, theme) },
-                { columnKey: 'row', value: e.row },
-                { columnKey: 'msg', value: e.message + ':' },
-                { columnKey: 'src', value: e.origin },
-              ],
-            }))}
-          />
-        </div>
+        <Table minWidth={480}>
+          <THead>
+            <tr>
+              <TH aria-label='Status' />
+              <TH>File Row</TH>
+              <TH>Problem</TH>
+              <TH>Value</TH>
+            </tr>
+          </THead>
+          <tbody>
+            {fileErrors.map((e, i) => (
+              <TR key={i}>
+                <TD>
+                  <WarnIcon className='text-danger' />
+                </TD>
+                <TD mono>{e.row}</TD>
+                <TD>{e.message}:</TD>
+                <TD mono className='break-all'>
+                  {e.origin}
+                </TD>
+              </TR>
+            ))}
+          </tbody>
+        </Table>
       )}
     </>
   )
