@@ -1,44 +1,75 @@
 import { INIT_POLICY_SETTINGS } from '@/constants'
-import type { HolderKind, PolicyRankOptions, PolicySettings, PolicyTraitOptions, PolicyWhaleOptions } from '@/@types'
+import type { BaseToken, PolicyKind, PolicyRankOptions, PolicySettings, PolicyTraitOptions, PolicyWhaleOptions } from '@/@types'
 
 type Policy = PolicySettings['policies'][number]
 
-/**
- * Whether the policies step shows Weight. A lone policy's weight cancels out of its share
- * (held × amount / (total held × weight) × weight), so Token Holders shows it only with 2+ policies.
- * NFT points don't scale with weight, and weight 0 means points only, so NFT Holders always shows it.
- */
-export const showsWeight = (kind: HolderKind, policyCount: number) => kind === 'nft' || policyCount >= 2
+/** A Cardano policy ID: 28 bytes as hex. Only these are looked up while typing. */
+export const isPolicyIdShaped = (policyId: string) => /^[0-9a-f]{56}$/i.test(policyId)
 
 /**
- * What the policies step hands to the snapshot: rows without a policy ID dropped, and incomplete point rows dropped
- * (the `with*` flags follow what's left). NFT Holders is the old Holder Snapshot as it was. Token Holders has no
- * points, and a hidden weight is the default, so a 0 left from a removed second policy can't zero every payout.
+ * The kind of a policy from the tokens `api.policy.getData` returns (its first page; burned tokens left out).
+ * `isFungible` means "supply above 1", so an edition NFT reads as a token and a supply-1 token as an NFT:
+ * the kind is a hint for what to show first, never a reason to drop an option.
  */
-export const toPolicySettings = (policies: Policy[], kind: HolderKind): Policy[] => {
+export const kindOfTokens = (tokens: Pick<BaseToken, 'isFungible'>[]): PolicyKind => {
+  if (!tokens.length) return 'unknown'
+
+  const fungibles = tokens.filter(({ isFungible }) => isFungible).length
+
+  return fungibles === 0 ? 'nft' : fungibles === tokens.length ? 'token' : 'mixed'
+}
+
+/** Whether trait, rank or whale points are switched on for a policy (complete rows or not). */
+export const hasPointsOn = ({ withTraits, withRanks, withWhales }: Policy) => !!withTraits || !!withRanks || !!withWhales
+
+/**
+ * Where the trait, rank and whale points sit: open for NFT and mixed policies, under a collapsed section for
+ * tokens and policies not known yet. Never hidden, so a wrong guess leaves every option reachable.
+ */
+export const pointsPlacement = (kind: PolicyKind): 'open' | 'collapsed' => (kind === 'nft' || kind === 'mixed' ? 'open' : 'collapsed')
+
+/**
+ * Whether the policies step shows a policy's Weight. A lone policy's weight cancels out of its share
+ * (held × amount / (total held × weight) × weight), so a lone token policy without points hides it.
+ * Weight 0 means "points only", so it stays visible whenever points are on, and for NFT, mixed and unknown policies.
+ */
+export const showsWeight = (kind: PolicyKind, policyCount: number, policy: Policy) => kind !== 'token' || policyCount >= 2 || hasPointsOn(policy)
+
+/** Per row, whether the policies step shows Weight. The step renders from this, and `toPolicySettings` sends from it. */
+export const weightVisibility = (policies: Policy[], kindOf: (policyId: string) => PolicyKind): boolean[] => {
+  const count = policies.filter(({ policyId }) => !!policyId).length
+  return policies.map((obj) => showsWeight(kindOf(obj.policyId), count, obj))
+}
+
+/**
+ * What the policies step hands to the snapshot: the old Holder Snapshot rules, unchanged. Rows without a policy ID
+ * are dropped, incomplete point rows are dropped and the `with*` flags follow what's left, whatever the policy's kind.
+ * One addition: a weight the step doesn't show (a lone token policy without points) is 1, so a 0 left from a removed
+ * second policy can't zero every payout, and the share is the exact one.
+ */
+export const toPolicySettings = (policies: Policy[], kindOf: (policyId: string) => PolicyKind): Policy[] => {
   const nonEmpties = policies.filter(({ policyId }) => !!policyId)
-  const withPoints = kind === 'nft'
-  const showWeight = showsWeight(kind, nonEmpties.length)
+  const shown = weightVisibility(nonEmpties, kindOf)
 
-  return nonEmpties.map((obj) => {
+  return nonEmpties.map((obj, idx) => {
     let traitOptions: PolicyTraitOptions[] = []
-    if (withPoints && obj.withTraits && obj.traitOptions) {
+    if (obj.withTraits && obj.traitOptions) {
       traitOptions = obj.traitOptions.filter((obj) => !!obj.category && !!obj.trait && !!obj.amount)
     }
 
     let rankOptions: PolicyRankOptions[] = []
-    if (withPoints && obj.withRanks && obj.rankOptions) {
+    if (obj.withRanks && obj.rankOptions) {
       rankOptions = obj.rankOptions.filter((obj) => !!obj.minRange && !!obj.maxRange && !!obj.amount)
     }
 
     let whaleOptions: PolicyWhaleOptions[] = []
-    if (withPoints && obj.withWhales && obj.whaleOptions) {
+    if (obj.withWhales && obj.whaleOptions) {
       whaleOptions = obj.whaleOptions.filter((obj) => !!obj.groupSize && !!obj.amount)
     }
 
     return {
       ...obj,
-      weight: showWeight ? obj.weight : INIT_POLICY_SETTINGS.weight,
+      weight: shown[idx] ? obj.weight : INIT_POLICY_SETTINGS.weight,
       withTraits: !!traitOptions.length,
       traitOptions,
       withRanks: !!rankOptions.length,

@@ -15,7 +15,7 @@ import { AirdropMethodType, type FormRef, type PayoutRecipient, type AirdropSett
 import { Button as UiButton, Dialog, IconButton, CloseIcon, Stepper, cn, useTheme } from '@/ui'
 import { createModalHandlers } from '@/ui/use-modal'
 import { FooterSlotProvider, SummaryLayout } from './summary-panel'
-import { UNPICKED_STEPS, flowOf, holderKindOf } from './flows'
+import { UNPICKED_STEPS, flowOf } from './flows'
 
 interface NewAirdropProps {
   /** The button that opens the flow; `start` opens the Unfrack prompt. The caller checks the wallet. */
@@ -69,7 +69,6 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
   }
 
   const flow = flowOf(settings.airdropMethod)
-  const holderKind = holderKindOf(settings.airdropMethod)
 
   const stepData = useMemo(() => {
     if (step === 1) return UNPICKED_STEPS
@@ -109,6 +108,13 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
         incrementStep()
       }
     })
+  }
+
+  // Step 1: a method card starts its flow at once, from fresh settings (what "Next" does there)
+  const onPick = (airdropMethod: AirdropMethodType) => {
+    setSettings({ ...deepClone<AirdropSettings>(INIT_AIRDROP_SETTINGS), airdropMethod })
+    setPayoutRecipients([])
+    incrementStep()
   }
 
   // Enter confirms the cancel dialog (registered before "Next", same order as before)
@@ -164,11 +170,10 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
                 <SummaryLayout>
                   <div className='mx-auto flex w-full max-w-[680px] flex-col items-center gap-4'>
                     {step === 1 ? (
-                      <AirdropMethod ref={formRef} defaultData={settings} />
-                    ) : holderKind ? (
+                      <AirdropMethod ref={formRef} defaultData={settings} onPick={onPick} />
+                    ) : settings.airdropMethod === AirdropMethodType.Holders ? (
                       <HoldersJourney
                         ref={formRef}
-                        kind={holderKind}
                         step={step}
                         defaultData={settings}
                         payoutRecipients={payoutRecipients}

@@ -1,4 +1,4 @@
-import { AirdropMethodType, type HolderKind } from '@/@types'
+import { AirdropMethodType } from '@/@types'
 
 type Method = Exclude<AirdropMethodType, AirdropMethodType.EMPTY>
 
@@ -9,12 +9,12 @@ interface Flow {
   backLocked: number[]
 }
 
-const HOLDER_STEPS = (policies: string) => ['Airdrop Method', 'Choose Token', policies, 'Blacklist', 'Run Snapshot', 'Run Payout']
-
 /** One entry per method: what the step-1 card leads to. */
 export const FLOWS: Record<Method, Flow> = {
-  [AirdropMethodType.NftHolders]: { steps: HOLDER_STEPS('NFT Policy IDs'), backLocked: [5, 6] },
-  [AirdropMethodType.TokenHolders]: { steps: HOLDER_STEPS('Token Policy IDs'), backLocked: [5, 6] },
+  [AirdropMethodType.Holders]: {
+    steps: ['Airdrop Method', 'Choose Token', 'Policy IDs', 'Blacklist', 'Run Snapshot', 'Run Payout'],
+    backLocked: [5, 6],
+  },
   [AirdropMethodType.PoolDelegators]: {
     steps: ['Airdrop Method', 'Choose Token', 'Stake Pools', 'Blacklist', 'Run Snapshot', 'Run Payout'],
     backLocked: [5, 6],
@@ -34,7 +34,3 @@ export const UNPICKED_STEPS = [
 ]
 
 export const flowOf = (method: AirdropMethodType): Flow | undefined => (method === AirdropMethodType.EMPTY ? undefined : FLOWS[method])
-
-/** The holder flows share one journey; this says which kind of holders it pays. */
-export const holderKindOf = (method: AirdropMethodType): HolderKind | undefined =>
-  method === AirdropMethodType.NftHolders ? 'nft' : method === AirdropMethodType.TokenHolders ? 'token' : undefined
