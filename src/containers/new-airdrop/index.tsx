@@ -8,6 +8,7 @@ import { HoldersJourney } from './journeys/holders'
 import { deepClone } from '@/functions/deepClone'
 import { AirdropMethod } from './steps/airdrop-method'
 import { DelegatorsJourney } from './journeys/delegators'
+import { DrepDelegatorsJourney } from './journeys/drep-delegators'
 import { CustomListJourney } from './journeys/custom-list'
 
 import { AirdropMethodType, type FormRef, type PayoutRecipient, type AirdropSettings } from '@/@types'
@@ -168,6 +169,14 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
                       />
                     ) : settings.airdropMethod === AirdropMethodType.PoolDelegators ? (
                       <DelegatorsJourney
+                        ref={formRef}
+                        step={step}
+                        defaultData={settings}
+                        payoutRecipients={payoutRecipients}
+                        setPayoutRecipients={setPayoutRecipients}
+                      />
+                    ) : settings.airdropMethod === AirdropMethodType.DrepDelegators ? (
+                      <DrepDelegatorsJourney
                         ref={formRef}
                         step={step}
                         defaultData={settings}

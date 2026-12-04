@@ -39,6 +39,10 @@ export const RunSnapshot = forwardRef<FormRef<Data>, RunSnapshotProps>(({ defaul
       current: !!payoutRecipients.length ? defaultData.stakePools.length || 0 : 0,
       max: defaultData.stakePools.length || 0,
     },
+    drep: {
+      current: !!payoutRecipients.length ? defaultData.dreps?.length || 0 : 0,
+      max: defaultData.dreps?.length || 0,
+    },
     delegator: {
       current: 0,
       max: 0,
@@ -139,7 +143,12 @@ export const RunSnapshot = forwardRef<FormRef<Data>, RunSnapshotProps>(({ defaul
         <ProgressRow label='Asset Holders' max={progress.holder?.max || 0} current={progress.holder?.current || 0} />
 
         <ProgressRow label='Stake Pools' max={progress.pool?.max || 0} current={progress.pool?.current || 0} />
-        <ProgressRow label='Pool Delegators' max={progress.delegator?.max || 0} current={progress.delegator?.current || 0} />
+        <ProgressRow label='DReps' max={progress.drep?.max || 0} current={progress.drep?.current || 0} />
+        <ProgressRow
+          label={defaultData.dreps?.length ? 'DRep Delegators' : 'Pool Delegators'}
+          max={progress.delegator?.max || 0}
+          current={progress.delegator?.current || 0}
+        />
       </div>
     </>
   )

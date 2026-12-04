@@ -1,5 +1,5 @@
 import { getQueryStringFromQueryOptions, getWithRetry } from '@/functions'
-import type { PolicyInfo, PoolInfo, PoolDelegators, PopulatedToken, TokenOwners, Transaction, Wallet, EpochInfo, PolicyHolders } from '@/@types'
+import type { DrepDelegators, DrepInfo, PolicyInfo, PoolInfo, PoolDelegators, PopulatedToken, TokenOwners, Transaction, Wallet, EpochInfo, PolicyHolders } from '@/@types'
 
 class Api {
   baseUrl: string
@@ -100,6 +100,24 @@ class Api {
       const uri = `${this.baseUrl}/pool/${poolId}/delegators` + getQueryStringFromQueryOptions(queryOptions)
 
       return getWithRetry<PoolDelegators>(uri)
+    },
+  }
+
+  drep = {
+    getData: (drepId: string): Promise<DrepInfo> => {
+      const uri = `${this.baseUrl}/drep/${encodeURIComponent(drepId)}`
+
+      return getWithRetry<DrepInfo>(uri)
+    },
+    getDelegators: (
+      drepId: string,
+      queryOptions?: {
+        page?: number
+      }
+    ): Promise<DrepDelegators> => {
+      const uri = `${this.baseUrl}/drep/${encodeURIComponent(drepId)}/delegators` + getQueryStringFromQueryOptions(queryOptions)
+
+      return getWithRetry<DrepDelegators>(uri)
     },
   }
 

@@ -19,6 +19,10 @@ export const FLOWS: Record<Method, Flow> = {
     steps: ['Airdrop Method', 'Choose Token', 'Stake Pools', 'Blacklist', 'Run Snapshot', 'Run Payout'],
     backLocked: [5, 6],
   },
+  [AirdropMethodType.DrepDelegators]: {
+    steps: ['Airdrop Method', 'Choose Token', 'DReps', 'Blacklist', 'Run Snapshot', 'Run Payout'],
+    backLocked: [5, 6],
+  },
   [AirdropMethodType.CustomList]: { steps: ['Airdrop Method', 'Choose Token', 'Load File', 'Run Payout'], backLocked: [4] },
 }
 

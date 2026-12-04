@@ -73,6 +73,7 @@ const METHOD_CODES: Record<AirdropMethodType, AirdropMethodCode | null> = {
   [AirdropMethodType.NftHolders]: "holders",
   [AirdropMethodType.TokenHolders]: "holders",
   [AirdropMethodType.PoolDelegators]: "delegators",
+  [AirdropMethodType.DrepDelegators]: "delegators",
   [AirdropMethodType.CustomList]: "custom",
 };
 

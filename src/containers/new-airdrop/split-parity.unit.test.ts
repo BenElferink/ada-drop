@@ -381,9 +381,15 @@ describe('Stake Pool Delegators and Custom List keep their settings and output',
 })
 
 describe('Flow steps, Back locks and Finish match the old shell', () => {
-  it('every method has a flow and step 1 lists all four', () => {
+  it('every method has a flow and step 1 lists all five', () => {
     expect(Object.keys(FLOWS).sort()).toEqual(
-      [AirdropMethodType.NftHolders, AirdropMethodType.TokenHolders, AirdropMethodType.PoolDelegators, AirdropMethodType.CustomList].sort()
+      [
+        AirdropMethodType.NftHolders,
+        AirdropMethodType.TokenHolders,
+        AirdropMethodType.PoolDelegators,
+        AirdropMethodType.DrepDelegators,
+        AirdropMethodType.CustomList,
+      ].sort()
     )
     expect(flowOf(AirdropMethodType.EMPTY)).toBeUndefined()
   })
@@ -403,6 +409,12 @@ describe('Flow steps, Back locks and Finish match the old shell', () => {
   })
 
   it('only the two holder flows use the policies step', () => {
-    expect(Object.values(AirdropMethodType).map(holderKindOf)).toEqual([undefined, 'nft', 'token', undefined, undefined])
+    expect(Object.values(AirdropMethodType).map(holderKindOf)).toEqual([undefined, 'nft', 'token', undefined, undefined, undefined])
+  })
+
+  it('DRep Delegators (#94) follows the pool delegator flow with a DReps step', () => {
+    const expected = [...OLD_FLOWS.delegators.steps]
+    expected[2] = 'DReps'
+    expect(flowOf(AirdropMethodType.DrepDelegators)).toEqual({ steps: expected, backLocked: OLD_FLOWS.delegators.backLocked })
   })
 })
