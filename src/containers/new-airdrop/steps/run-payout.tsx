@@ -12,10 +12,14 @@ import { ProgressBar } from "@/components";
 import { useWallet } from "@meshsdk/react";
 import { utils, writeFileXLSX } from "xlsx";
 import { useConnectedWallet } from "@/hooks";
-import { firestore } from "@/utils/firebase";
 import { PlusIcon } from "@odigos/ui-kit/icons";
 import { StatusType } from "@odigos/ui-kit/types";
 import { runBatchedPayout } from "@/functions/payout";
+import {
+  completeAirdropRecord,
+  createAirdropRecord,
+  recordAirdropTx,
+} from "@/functions/recordAirdropTx";
 import { DownloadIcon, TransactionIcon } from "@/icons";
 import { deepClone, getStatusIcon } from "@odigos/ui-kit/functions";
 import { verifyMinRequiredAda } from "../helpers/verify-min-required-ada";
@@ -26,8 +30,9 @@ import {
   MIN_LOVELACES_PER_WALLET,
   WALLETS,
 } from "@/constants";
+import { AirdropMethodType } from "@/@types";
 import type {
-  Airdrop,
+  AirdropMethodCode,
   AirdropSettings,
   FormRef,
   PayoutProgressCounts,
@@ -57,6 +62,18 @@ import {
 } from "@odigos/ui-kit/components";
 
 type Data = AirdropSettings;
+
+const METHOD_CODES: Record<AirdropMethodType, AirdropMethodCode | null> = {
+  [AirdropMethodType.EMPTY]: null,
+  [AirdropMethodType.HolderSnapshot]: "holders",
+  [AirdropMethodType.DelegatorSnapshot]: "delegators",
+  [AirdropMethodType.CustomList]: "custom",
+};
+
+type PaidBatch = {
+  txHash: string;
+  recipients: { stakeKey: StakeKey; quantity: number }[];
+};
 
 interface RunPayoutProps {
   defaultData: Data;
@@ -96,14 +113,16 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
     const devPayed = useRef(false);
     /** Stake keys successfully submitted on-chain this run — survives recursive retries (unlike React state). */
     const paidStakeKeysRef = useRef<Set<StakeKey>>(new Set());
-    /** Accumulators for Firestore — must persist across size-retry calls. */
+    /** Recipients paid so far — must persist across size-retry calls. */
     const dbRecipientsRef = useRef<
       { stakeKey: StakeKey; txHash: string; quantity: number }[]
     >([]);
-    /** Single airdrop doc for this run — created once, then updated on later saves. */
-    const airdropDocIdRef = useRef<string | null>(null);
-    /** Keep the first write's timestamp so updates don't reshuffle time-sorted lists. */
-    const airdropTimestampRef = useRef<number | null>(null);
+    /** Server-side airdrop record for this run — created with the first paid batch. */
+    const airdropIdRef = useRef<string | null>(null);
+    /** Batch recordings run one after another, in the background of the payout. */
+    const recordingRef = useRef<Promise<void>>(Promise.resolve());
+    /** Batches the server couldn't record yet; retried when the payout stops. */
+    const unrecordedRef = useRef<PaidBatch[]>([]);
     const ticker = useMemo(
       () =>
         defaultData.tokenName.ticker ||
@@ -245,57 +264,60 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       defaultData,
     ]);
 
-    const saveAirdrop = useCallback(
-      async (
-        recipients: { stakeKey: StakeKey; txHash: string; quantity: number }[],
-      ) => {
+    // The server verifies each tx on-chain before storing it (#54).
+    const recordBatch = useCallback(
+      async ({ txHash, recipients }: PaidBatch) => {
         if (!recipients.length) return;
 
-        const totalPayout = recipients.reduce(
-          (prev, curr) => prev + curr.quantity,
-          0,
-        );
-        if (!airdropTimestampRef.current)
-          airdropTimestampRef.current = Date.now();
-
-        const airdrop: Airdrop = {
-          stakeKey,
-          timestamp: airdropTimestampRef.current,
-
-          tokenId: defaultData.tokenId,
-          tokenName: defaultData.tokenName,
-          tokenAmount: {
-            decimals: defaultData.tokenAmount.decimals,
-            onChain: totalPayout,
-            display: formatTokenAmountFromChain(
-              totalPayout,
-              defaultData.tokenAmount.decimals,
-            ),
-          },
-          thumb: defaultData.thumb,
-
-          recipients,
-        };
-
         try {
-          const collection = firestore.collection("airdrops");
-
-          if (airdropDocIdRef.current) {
-            await collection.doc(airdropDocIdRef.current).set(airdrop);
-            console.log(
-              "Airdrop updated in Firestore",
-              airdropDocIdRef.current,
-            );
-          } else {
-            const doc = await collection.add(airdrop);
-            airdropDocIdRef.current = doc.id;
-            console.log("Airdrop saved to Firestore", doc.id);
+          if (!airdropIdRef.current) {
+            airdropIdRef.current = await createAirdropRecord({
+              creatorStakeKey: stakeKey,
+              tokenId: defaultData.tokenId,
+              method: METHOD_CODES[defaultData.airdropMethod] ?? null,
+            });
           }
+          await recordAirdropTx(airdropIdRef.current, txHash, recipients);
+          console.log("Airdrop tx recorded", airdropIdRef.current, txHash);
         } catch (error) {
-          console.error("Error saving airdrop to Firestore:", error);
+          console.error("Error recording airdrop tx:", txHash, error);
+          unrecordedRef.current.push({ txHash, recipients });
         }
       },
       [defaultData, stakeKey],
+    );
+
+    const queueRecordBatch = useCallback(
+      (batch: PaidBatch) => {
+        recordingRef.current = recordingRef.current.then(() =>
+          recordBatch(batch),
+        );
+      },
+      [recordBatch],
+    );
+
+    /** Waits for queued recordings, retries failed ones once, then optionally completes the airdrop. */
+    const finishRecording = useCallback(
+      async (complete: boolean): Promise<number> => {
+        await recordingRef.current;
+
+        for (const batch of unrecordedRef.current.splice(0)) {
+          await recordBatch(batch);
+        }
+
+        if (
+          complete &&
+          airdropIdRef.current &&
+          !unrecordedRef.current.length
+        ) {
+          await completeAirdropRecord(airdropIdRef.current).catch((error) =>
+            console.error("Error completing airdrop record:", error),
+          );
+        }
+
+        return unrecordedRef.current.length;
+      },
+      [recordBatch],
     );
 
     const seedPaidStateFromRecipients = useCallback(
@@ -323,8 +345,8 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       // Seed from any wallets already marked paid (resume after partial failure).
       seedPaidStateFromRecipients(processedRecipients);
       if (!paidStakeKeysRef.current.size) {
-        airdropDocIdRef.current = null;
-        airdropTimestampRef.current = null;
+        airdropIdRef.current = null;
+        unrecordedRef.current = [];
       }
 
       const result = await runBatchedPayout({
@@ -357,6 +379,8 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           setProgress({ batch: { current: 0, max: batchCount } });
         },
         onBatchSubmitted: async ({
+          txHash,
+          batchRecipients,
           allPaidRecipients,
           batchIndex,
           batchCount,
@@ -376,7 +400,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
             }),
           );
 
-          await saveAirdrop(allPaidRecipients);
+          queueRecordBatch({ txHash, recipients: batchRecipients });
           setProgress({ batch: { current: batchIndex + 1, max: batchCount } });
         },
       });
@@ -411,23 +435,29 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
         setProgress({ batch: { current: 0, max: 0 } });
         setStarted(false);
 
-        if (partial.length) {
-          await saveAirdrop(partial);
-        }
+        await finishRecording(!!result.ended);
         if (result.ended) setEnded(true);
         return;
       }
 
       setStatus({ type: StatusType.Info, title: "", message: "" });
+      const unrecorded = await finishRecording(true);
+      if (unrecorded) {
+        setStatus({
+          type: StatusType.Warning,
+          title: "",
+          message: `Payout finished, but ${unrecorded} transaction(s) could not be saved to the airdrop history`,
+        });
+      }
       setStarted(false);
       setEnded(true);
-      await saveAirdrop(result.paidRecipients);
     }, [
       defaultData,
       processedRecipients,
       devFee,
       wallet,
-      saveAirdrop,
+      queueRecordBatch,
+      finishRecording,
       seedPaidStateFromRecipients,
     ]);
 

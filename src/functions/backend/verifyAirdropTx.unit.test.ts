@@ -1,0 +1,116 @@
+import { describe, expect, it } from 'vitest'
+import { baseAddressOf, enterpriseAddressOf, lovelace, payoutTx, stakeKeyOf, token, TOKEN } from '@/db/testing/chainFixtures'
+import type { ChainTx } from './chainTx'
+import { decodeShelleyAddress } from './decodeShelleyAddress'
+import recorded from './fixtures/preprod-payout-txs.json'
+import { verifyAirdropTx } from './verifyAirdropTx'
+
+// Real transactions recorded on Cardano preprod: one batched 1.5 ADA payout in two txs from the
+// test wallet (the creator) to three other accounts, and the tx that swept the funds back.
+const { payout1, payout2, sweep } = recorded as unknown as Record<'payout1' | 'payout2' | 'sweep', ChainTx>
+
+const stakeOf = (address: string) => decodeShelleyAddress(address)!.stakeAddress
+const CREATOR = stakeOf(payout1.inputs[0].address)
+const paidIn = (tx: ChainTx) =>
+  tx.outputs.map((o) => stakeOf(o.address)).filter((s) => s !== CREATOR)
+const [R1, R2] = paidIn(payout1)
+const [R3] = paidIn(payout2)
+
+const verify = (tx: ChainTx, recipients: { stakeKey: string; qty: string }[], tokenId = 'lovelace', creatorStakeKey = CREATOR) =>
+  verifyAirdropTx({ tx, tokenId, creatorStakeKey, recipients })
+
+describe('verifyAirdropTx on recorded preprod txs', () => {
+  it('fixtures are what the tests assume', () => {
+    expect(new Set([CREATOR, R1, R2, R3]).size).toBe(4)
+    expect(CREATOR.startsWith('stake_test1')).toBe(true)
+  })
+
+  it('accepts a claim matching the outputs', () => {
+    expect(verify(payout1, [{ stakeKey: R1, qty: '1500000' }, { stakeKey: R2, qty: '1500000' }])).toEqual({ ok: true, totalQty: '3000000' })
+    expect(verify(payout2, [{ stakeKey: R3, qty: '1500000' }])).toEqual({ ok: true, totalQty: '1500000' })
+  })
+
+  it('accepts claiming part of a tx', () => {
+    expect(verify(payout1, [{ stakeKey: R2, qty: '1500000' }])).toEqual({ ok: true, totalQty: '1500000' })
+  })
+
+  it('rejects a wrong quantity', () => {
+    expect(verify(payout1, [{ stakeKey: R1, qty: '1500001' }])).toMatchObject({ ok: false })
+    expect(verify(payout1, [{ stakeKey: R1, qty: '1500000' }, { stakeKey: R2, qty: '1499999' }])).toMatchObject({ ok: false })
+  })
+
+  it('rejects the wrong token (an ADA payout claimed as a token airdrop)', () => {
+    expect(verify(payout1, [{ stakeKey: R1, qty: '1500000' }], TOKEN)).toMatchObject({ ok: false, reason: expect.stringContaining('No output pays') })
+  })
+
+  it('rejects a recipient the tx did not pay', () => {
+    expect(verify(payout2, [{ stakeKey: R1, qty: '1500000' }])).toMatchObject({ ok: false })
+  })
+
+  it('rejects the wrong sender', () => {
+    expect(verify(payout1, [{ stakeKey: R1, qty: '1500000' }], 'lovelace', R3)).toMatchObject({
+      ok: false,
+      reason: "Transaction was not paid from the airdrop creator's wallet",
+    })
+    // The sweep was paid from the recipients' accounts, not the creator's.
+    expect(verify(sweep, [{ stakeKey: CREATOR, qty: sweep.outputs[0].amount[0].quantity }])).toMatchObject({ ok: false })
+  })
+
+  it('rejects a claim for the creator\'s own change output only when the amount differs', () => {
+    const change = payout1.outputs.find((o) => stakeOf(o.address) === CREATOR)!.amount[0].quantity
+    expect(verify(payout1, [{ stakeKey: CREATOR, qty: change }])).toMatchObject({ ok: true })
+    expect(verify(payout1, [{ stakeKey: CREATOR, qty: '1' }])).toMatchObject({ ok: false })
+  })
+})
+
+describe('verifyAirdropTx rules', () => {
+  const A = stakeKeyOf(11)
+  const B = stakeKeyOf(12)
+
+  it('checks token quantities, ignoring the min-ADA that travels with them', () => {
+    const tx = payoutTx('t', 1, TOKEN, [{ stake: 11, qty: '500' }])
+    expect(verify(tx, [{ stakeKey: A, qty: '500' }], TOKEN, stakeKeyOf(1))).toEqual({ ok: true, totalQty: '500' })
+    expect(verify(tx, [{ stakeKey: A, qty: '1200000' }], 'lovelace', stakeKeyOf(1))).toMatchObject({ ok: true }) // its ADA, if the airdrop were ADA
+  })
+
+  it('keeps quantities beyond 2^53 exact', () => {
+    const big = '98765432109876543210987654321'
+    const tx = payoutTx('t', 1, TOKEN, [{ stake: 11, qty: big }])
+    expect(verify(tx, [{ stakeKey: A, qty: big }], TOKEN, stakeKeyOf(1))).toEqual({ ok: true, totalQty: big })
+    expect(verify(tx, [{ stakeKey: A, qty: '98765432109876543210987654320' }], TOKEN, stakeKeyOf(1))).toMatchObject({ ok: false })
+  })
+
+  it('sums a token split over several assets entries of one output', () => {
+    const tx: ChainTx = {
+      txHash: 't',
+      inputs: [{ address: baseAddressOf(1), amount: [lovelace(9_000_000)] }],
+      outputs: [{ address: baseAddressOf(11), amount: [lovelace(1_200_000), token('2'), token('3')] }],
+    }
+    expect(verify(tx, [{ stakeKey: A, qty: '5' }], TOKEN, stakeKeyOf(1))).toMatchObject({ ok: true })
+  })
+
+  it('rejects if any input is not the creator\'s, including enterprise addresses', () => {
+    const tx = payoutTx('t', 1, TOKEN, [{ stake: 11, qty: '5' }])
+    const mixed = { ...tx, inputs: [...tx.inputs, { address: baseAddressOf(2), amount: [lovelace(1)] }] }
+    const enterprise = { ...tx, inputs: [{ address: enterpriseAddressOf(1), amount: [lovelace(1)] }] }
+    expect(verify(mixed, [{ stakeKey: A, qty: '5' }], TOKEN, stakeKeyOf(1))).toMatchObject({ ok: false })
+    expect(verify(enterprise, [{ stakeKey: A, qty: '5' }], TOKEN, stakeKeyOf(1))).toMatchObject({ ok: false })
+  })
+
+  it('does not credit outputs to an address without that stake key', () => {
+    const tx: ChainTx = {
+      txHash: 't',
+      inputs: [{ address: baseAddressOf(1), amount: [lovelace(9_000_000)] }],
+      outputs: [{ address: enterpriseAddressOf(11), amount: [lovelace(1_200_000), token('5')] }],
+    }
+    expect(verify(tx, [{ stakeKey: A, qty: '5' }], TOKEN, stakeKeyOf(1))).toMatchObject({ ok: false })
+  })
+
+  it('rejects empty, failed, duplicate and non-positive claims', () => {
+    const tx = payoutTx('t', 1, TOKEN, [{ stake: 11, qty: '5' }, { stake: 12, qty: '5' }])
+    expect(verify(tx, [], TOKEN, stakeKeyOf(1))).toMatchObject({ ok: false })
+    expect(verify({ txHash: 't', inputs: [], outputs: [] }, [{ stakeKey: A, qty: '5' }], TOKEN, stakeKeyOf(1))).toMatchObject({ ok: false })
+    expect(verify(tx, [{ stakeKey: A, qty: '5' }, { stakeKey: A, qty: '5' }], TOKEN, stakeKeyOf(1))).toMatchObject({ ok: false })
+    expect(verify(tx, [{ stakeKey: B, qty: '0' }], TOKEN, stakeKeyOf(1))).toMatchObject({ ok: false })
+  })
+})
