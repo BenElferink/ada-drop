@@ -6,6 +6,8 @@ const withTM = transpileModules(["@xyflow/react"]);
 
 const nextConfig: NextConfig = withTM({
   reactStrictMode: true,
+  // Bundled (not left to Node at runtime) so the server-only alias in webpack() below applies.
+  transpilePackages: ["server-only"],
   images: {
     unoptimized: true,
   },
@@ -17,6 +19,13 @@ const nextConfig: NextConfig = withTM({
       ...config.resolve.alias,
       "@odigos/ui-kit": path.resolve(__dirname, "src/odigos-ui-kit"),
     };
+
+    // `server-only` (src/db) resolves to its empty build only under the App Router's react-server
+    // condition; give server bundles (pages/api included) the empty module. Importing it from client
+    // code still fails the build (Next's own server-only check).
+    if (isServer) {
+      config.resolve.alias["server-only$"] = path.join(path.dirname(require.resolve("server-only")), "empty.js");
+    }
 
     config.experiments = {
       asyncWebAssembly: true,

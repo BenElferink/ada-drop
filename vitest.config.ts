@@ -11,6 +11,8 @@ export default defineConfig({
     alias: {
       "@": path.resolve(__dirname, "./src"),
       "@odigos/ui-kit": path.resolve(__dirname, "./src/odigos-ui-kit"),
+      // The real module throws outside React Server bundles; tests run server code directly.
+      "server-only": path.resolve(__dirname, "./src/db/testing/server-only-stub.ts"),
     },
   },
 });

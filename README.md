@@ -36,3 +36,55 @@ New UI is built with Tailwind v4 and the components in `src/ui/` (import from `@
 | `Progress`, `SegmentedProgress`, `Skeleton`, `Spinner` | Loading and progress (one segment per TX batch). |
 | `Callout`, `Stat`, `SummaryRow`, `TokenMark` | Notices, mono figures, summary rows, token avatars. |
 | `FileDrop` | Click, keyboard or drag-and-drop file picker. |
+
+## Database
+
+Airdrops live in Postgres ([Neon](https://neon.tech) in production), read and written only by server
+routes through [Drizzle](https://orm.drizzle.team). The browser never sees the connection string.
+
+| Variable | Description |
+|---|---|
+| `DATABASE_URL` | Postgres connection string, server-only (never `NEXT_PUBLIC_`). A `*.neon.tech` host uses Neon's serverless driver, any other host `node-postgres`. Unset: the app still builds and runs, and the `/api/airdrops` routes answer `503`. |
+
+- Schema: [`src/db/schema.ts`](./src/db/schema.ts); SQL migrations in [`src/db/migrations`](./src/db/migrations).
+- Server code gets the database from `getDb()` in [`src/db/client.ts`](./src/db/client.ts), which imports
+  `server-only`, so a client component that imports it fails the build.
+- Quantities are on-chain base units (lovelace, or the token's smallest unit) stored as `numeric`.
+
+### Local database (no Neon account)
+
+With a local Postgres (for example `brew install postgresql@18 && brew services start postgresql@18`):
+
+```bash
+createdb ada_drop
+echo 'DATABASE_URL=postgres://localhost:5432/ada_drop' >> .env.local
+export DATABASE_URL=postgres://localhost:5432/ada_drop
+npm run db:migrate   # apply src/db/migrations
+npm run db:seed      # optional sample airdrops; refuses Neon URLs
+npm run dev
+```
+
+After changing `src/db/schema.ts`, run `npm run db:generate` and commit the new migration.
+The route tests (`npm test`) run against an in-memory [PGlite](https://pglite.dev) database and need no server.
+
+## Read API
+
+Public, `GET` only, cached at the CDN (`Cache-Control: public, s-maxage=60, stale-while-revalidate=300`).
+Response types are exported from [`src/@types/airdrops-api.ts`](./src/@types/airdrops-api.ts).
+
+- Quantities (`totalQty`, `qty`) are base-unit decimal strings: format them with `token.decimals`.
+- Timestamps are ISO 8601 UTC strings. Months are UTC.
+- An airdrop is listed only once at least one of its transactions is verified on-chain; other airdrops are `404`.
+- Paged routes return `{ items, nextCursor }`; pass `nextCursor` back as `cursor` until it is `null`.
+- Errors: `{ error }` with `400` (bad params), `404`, `405`, `503` (no `DATABASE_URL`) or `500`.
+
+| Route | Params | Returns |
+|---|---|---|
+| `GET /api/airdrops` | `cursor`, `limit` (1–100, default 50), `month` (`YYYY-MM`), `q` | `{ items: [{ id, createdAt, creatorStakeKey, token: { id, name, ticker, decimals, thumb }, method, totalQty, recipientCount, txCount }], nextCursor }`, newest first |
+| `GET /api/airdrops/months` | — | `[{ month: 'YYYY-MM', count }]`, newest first |
+| `GET /api/airdrops/:id` | — | the list item plus `txs: [{ txHash, createdAt, recipientCount, totalQty }]`, oldest first |
+| `GET /api/airdrops/:id/recipients` | `tx`, `cursor`, `limit` (1–1000, default 100) | `{ items: [{ stakeKey, txHash, qty }], nextCursor }`, by `txHash` then `stakeKey` |
+
+`q` matches the token name or ticker (case-insensitive substring), the start of the token id (so a policy id
+works), or an exact creator stake key. `method` is `holders`, `delegators`, `custom`, or `null` for airdrops
+recorded before the method was stored.
