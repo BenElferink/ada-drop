@@ -1,10 +1,12 @@
-import React, { type Dispatch, forwardRef, type SetStateAction, useImperativeHandle, useState } from 'react'
+import React, { type Dispatch, forwardRef, type SetStateAction, useImperativeHandle, useMemo, useState } from 'react'
 import api from '@/utils/api'
-import { read, utils } from 'xlsx'
+import { read, utils, writeFile } from 'xlsx'
 import { StatusType } from '@/@types/status'
-import { Callout, FileDrop, Progress, Spinner, TD, TH, THead, TR, Table, WarnIcon } from '@/ui'
+import { Button, Callout, FileDrop, Progress, Spinner, SummaryRow, TD, TH, THead, TR, Table, WarnIcon } from '@/ui'
 import { StepHeading } from '../components'
-import { formatTokenAmountToChain } from '@/functions'
+import { Summary } from '../summary-panel'
+import { getTokenName } from '@/functions'
+import { parseRecipientRows, type RowError } from '../helpers/recipient-rows'
 import type { AirdropSettings, FormRef, PayoutRecipient } from '@/@types'
 
 type Data = AirdropSettings
@@ -15,12 +17,26 @@ interface LoadFileProps {
   setPayoutRecipients: Dispatch<SetStateAction<PayoutRecipient[]>>
 }
 
+const EXAMPLE_ROWS = [
+  { Amount: 11, Wallet: 'addr1...' },
+  { Amount: 420.69, Wallet: 'stake1...' },
+  { Amount: 555555.5, Wallet: '$handle' },
+]
+
+/** A starter sheet with the two columns the step reads. */
+const downloadTemplate = () => {
+  const wb = utils.book_new()
+  utils.book_append_sheet(wb, utils.json_to_sheet(EXAMPLE_ROWS), 'Recipients')
+  writeFile(wb, 'ada-drop-custom-list.xlsx')
+}
+
 export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData, payoutRecipients, setPayoutRecipients }, ref) => {
-  const [fileErrors, setFileErrors] = useState<{ row: number; type: StatusType; message: string; origin: string }[]>([])
+  const [fileErrors, setFileErrors] = useState<RowError[]>([])
   const [status, setStatus] = useState({ type: StatusType.Info, title: '', message: '' })
   const [started, setStarted] = useState(false)
   const [ended, setEnded] = useState(false)
   const [progress, setProgress] = useState({ row: { current: 0, max: 0 } })
+  const [fileName, setFileName] = useState('')
   // kept apart from `status`, so a rejected drop doesn't change what `validate` says
   const [isWrongType, setIsWrongType] = useState(false)
 
@@ -54,6 +70,7 @@ export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData,
     setIsWrongType(!isSpreadsheet)
     if (!isSpreadsheet) return
 
+    setFileName(file.name)
     setPayoutRecipients([])
     setFileErrors([])
     setStarted(true)
@@ -64,101 +81,15 @@ export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData,
     try {
       const buffer = await file.arrayBuffer()
       const wb = read(buffer, { type: 'buffer' })
-
       const rows: Record<string, any>[] = utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]])
-      const payload: PayoutRecipient[] = []
 
-      const walletKeys = ['wallet', 'address', 'stakekey', 'stake-key', 'stake key', 'handle', 'adahandle', 'ada-handle', 'ada handle']
-      const amountKeys = ['amount']
+      const { recipients } = await parseRecipientRows(rows, defaultData.tokenAmount.decimals, {
+        getWallet: (id) => api.wallet.getData(id),
+        onError: (e) => setFileErrors((prev) => [...prev, e]),
+        onRow: (current, max) => setProgress({ row: { current, max } }),
+      })
 
-      for (let i = 0; i < rows.length; i++) {
-        const row = rows[i]
-        const detectedKeys = { wallet: false, amount: false }
-        const payoutWallet: PayoutRecipient = { stakeKey: '', address: '', txHash: '', payout: 0 }
-
-        for await (const [objKey, keyVal] of Object.entries(row)) {
-          const key = objKey?.toString().trim().toLowerCase()
-          const val = keyVal?.toString().trim()
-
-          if (walletKeys.concat(amountKeys).includes(key)) {
-            if (amountKeys.includes(key) && !detectedKeys['amount']) {
-              detectedKeys['amount'] = true
-
-              const n = Number(
-                val
-                  .replace(/[^\d.]/g, '') // remove everything except digits and dots
-                  .replace(/^\.*/g, '') // remove leading dots
-                  .replace(/\.{2,}/g, '.') // collapse multiple dots
-                  .replace(/(\..*)\./g, '$1') // keep only the first dot
-              )
-
-              if (isNaN(n) || n <= 0) {
-                setFileErrors((prev) => [...prev, { row: i + 1, type: StatusType.Error, message: 'Amount is invalid', origin: val }])
-              } else {
-                const amountOnChain = formatTokenAmountToChain(n, defaultData.tokenAmount.decimals)
-                payoutWallet['payout'] = amountOnChain
-              }
-            }
-
-            if (walletKeys.includes(key) && !detectedKeys['wallet']) {
-              detectedKeys['wallet'] = true
-
-              try {
-                const { stakeKey, addresses } = await api.wallet.getData(val)
-
-                if (addresses[0].address.indexOf('addr1') !== 0) {
-                  setFileErrors((prev) => [...prev, { row: i + 1, type: StatusType.Error, message: 'Address is not on Cardano', origin: addresses[0].address }])
-                } else if (addresses[0].isScript) {
-                  // !! ignore script wallets
-                } else if (!stakeKey) {
-                  // TODO: undo this and rely on an address ??
-                  setFileErrors((prev) => [
-                    ...prev,
-                    { row: i + 1, type: StatusType.Error, message: 'Address has no registered Stake Key', origin: addresses[0].address },
-                  ])
-                } else {
-                  payoutWallet['address'] = addresses[0].address
-                  payoutWallet['stakeKey'] = stakeKey
-                }
-              } catch (error: any) {
-                const errMsg = error?.response?.data || error?.message || error?.toString() || 'UNKNOWN ERROR'
-                setFileErrors((prev) => [
-                  ...prev,
-                  {
-                    row: i + 1,
-                    type: StatusType.Error,
-                    message: errMsg.includes('provide a valid wallet') ? 'Invalid wallet identifier' : errMsg,
-                    origin: val,
-                  },
-                ])
-              }
-            }
-          }
-        }
-
-        if (!detectedKeys['wallet'] || !detectedKeys['amount']) {
-          setFileErrors((prev) => [
-            ...prev,
-            {
-              row: i + 1,
-              type: StatusType.Error,
-              message: 'Row is missing required columns',
-              origin:
-                (!detectedKeys['wallet'] ? 'wallet' : '') +
-                (!detectedKeys['wallet'] && !detectedKeys['amount'] ? ' & ' : '') +
-                (!detectedKeys['amount'] ? 'amount' : ''),
-            },
-          ])
-        }
-
-        payload.push(payoutWallet)
-        setProgress((prev) => ({
-          ...prev,
-          row: { ...prev.row, current: prev.row.current + 1, max: rows.length },
-        }))
-      }
-
-      setPayoutRecipients(payload.filter(({ payout }) => !!payout).sort((a, b) => b.payout - a.payout))
+      setPayoutRecipients(recipients)
       setStarted(false)
       setEnded(true)
       setStatus({ type: StatusType.Info, title: '', message: '' })
@@ -171,24 +102,41 @@ export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData,
     }
   }
 
-  const isLoaded = started || (ended && !fileErrors.length)
+  const ticker = getTokenName(defaultData.tokenName)
+  const decimals = defaultData.tokenAmount.decimals
+  const isLoadedOk = ended && status.type !== StatusType.Error && !fileErrors.length
   const percent = progress.row.max ? Math.round((100 / progress.row.max) * progress.row.current) : 0
+  // rows of script wallets stay in the list without an address (old rule): counted apart, never as paid wallets
+  const paying = useMemo(() => payoutRecipients.filter(({ address }) => !!address), [payoutRecipients])
+  const noAddress = payoutRecipients.length - paying.length
+  const total = useMemo(() => paying.reduce((sum, { payout }) => sum + payout, 0), [paying])
+  const rowsWithProblems = useMemo(() => new Set(fileErrors.map(({ row }) => row)).size, [fileErrors])
+  const fmt = (onChain: number) => (onChain / 10 ** decimals).toLocaleString('en-US', { maximumFractionDigits: decimals })
 
   return (
     <>
-      <StepHeading title='Upload File' description='Load an Excel Spreadsheet with receiving wallets' />
+      <StepHeading
+        title='Upload Your List'
+        description={
+          <>
+            An Excel sheet (.xlsx or .xls) with one row per wallet: an <b>Amount</b> column in {ticker}, and a <b>Wallet</b> column with an address,
+            stake key or $handle.
+          </>
+        }
+        action={
+          !started && (
+            <Button size='sm' onClick={downloadTemplate}>
+              Download template
+            </Button>
+          )
+        }
+      />
 
-      {!started && !ended ? (
-        <Callout className='w-full' title='The columns must be named "Amount" and "Wallet"' />
-      ) : started ? (
-        <Callout className='w-full' title='"Script" wallets not included, for example:'>
-          jpg.store, Mutant Labs, etc.
-        </Callout>
-      ) : ended && status.type !== StatusType.Error && !fileErrors.length ? (
+      {isLoadedOk && (
         <Callout className='w-full' tone='ok' title='File loaded successfully'>
-          You can proceed to the next step
+          {paying.length} wallets will receive {fmt(total)} {ticker}.{noAddress ? ` ${noAddress} script wallet ${noAddress === 1 ? 'row has' : 'rows have'} no payout address.` : ''} You can proceed to the next step.
         </Callout>
-      ) : null}
+      )}
       {(!!status.title || !!status.message) && (
         <div role='alert' className='w-full'>
           <Callout
@@ -200,87 +148,112 @@ export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData,
           </Callout>
         </div>
       )}
-
       {isWrongType && (
         <div role='alert' className='w-full'>
-          <Callout className='w-full' tone='danger' title='Only .xlsx or .xls files' />
+          <Callout className='w-full' tone='danger' title='Only .xlsx or .xls files'>
+            {ended && !!payoutRecipients.length ? 'The file loaded before is kept.' : undefined}
+          </Callout>
         </div>
       )}
 
-      <FileDrop
-        accept='.xlsx, .xls'
-        label='Upload File'
-        hint='Drop an .xlsx / .xls file here, or click to browse'
-        disabled={isLoaded}
-        onFiles={(files) => handleFile(files[0])}
-      />
-
-      {started && !progress.row.max && (
-        <div role='status' className='flex items-center gap-2 text-xs text-muted'>
-          <Spinner className='text-accent' />
-          Reading file…
-        </div>
-      )}
-
-      {isLoaded && !!progress.row.max && (
-        <div className='flex w-full flex-col gap-2'>
-          <div className='flex justify-between text-xs'>
-            <span className='text-muted'>File Rows</span>
-            <span className='font-mono'>
-              {progress.row.current} / {progress.row.max} · {percent}%
+      {started ? (
+        <div className='flex w-full flex-col gap-2 rounded-[10px] border border-line px-4 py-3.5'>
+          <div className='flex items-center justify-between gap-3 text-xs'>
+            <span className='flex min-w-0 items-center gap-2'>
+              <Spinner className='text-accent' />
+              <span className='truncate'>{progress.row.max ? `Checking the wallets in ${fileName}` : `Reading ${fileName}…`}</span>
             </span>
+            {!!progress.row.max && (
+              <span className='font-mono'>
+                {progress.row.current} / {progress.row.max} · {percent}%
+              </span>
+            )}
           </div>
-          <Progress label='File Rows' tone={percent === 100 ? 'ok' : 'accent'} value={progress.row.current / progress.row.max} />
+          {!!progress.row.max && <Progress label='File Rows' tone='accent' value={progress.row.current / progress.row.max} />}
+          <span className='text-xs text-muted'>&quot;Script&quot; wallets (for example jpg.store, Mutant Labs) are not included.</span>
         </div>
+      ) : (
+        <FileDrop
+          accept='.xlsx, .xls'
+          label={ended ? `Use another file (loaded: ${fileName})` : 'Upload File'}
+          hint='Drop an .xlsx / .xls file here, or click to browse'
+          onFiles={(files) => handleFile(files[0])}
+        />
       )}
 
       {!started && !ended && (
-        <Table>
-          <THead>
-            <tr>
-              <TH>Amount</TH>
-              <TH>Wallet</TH>
-            </tr>
-          </THead>
-          <tbody>
-            {['11', '420.69', '555,555.5'].map((amount) => (
-              <TR key={amount}>
-                <TD mono>{amount}</TD>
-                <TD mono muted>
-                  addr1... / stake1... / $handle
-                </TD>
-              </TR>
-            ))}
-          </tbody>
-        </Table>
+        <div className='flex w-full flex-col gap-2'>
+          <span className='text-xs font-medium text-muted'>Example</span>
+          <Table>
+            <THead>
+              <tr>
+                <TH>Amount</TH>
+                <TH>Wallet</TH>
+              </tr>
+            </THead>
+            <tbody>
+              {['11', '420.69', '555,555.5'].map((amount) => (
+                <TR key={amount}>
+                  <TD mono>{amount}</TD>
+                  <TD mono muted>
+                    addr1... / stake1... / $handle
+                  </TD>
+                </TR>
+              ))}
+            </tbody>
+          </Table>
+          <span className='text-xs text-muted'>
+            Other accepted wallet column names: Address, Stake Key, Handle, ADA Handle. Column names ignore case.
+          </span>
+        </div>
       )}
 
       {!!fileErrors.length && (
-        <Table minWidth={480}>
-          <THead>
-            <tr>
-              <TH aria-label='Status' />
-              <TH>File Row</TH>
-              <TH>Problem</TH>
-              <TH>Value</TH>
-            </tr>
-          </THead>
-          <tbody>
-            {fileErrors.map((e, i) => (
-              <TR key={i}>
-                <TD>
-                  <WarnIcon className='text-danger' />
-                </TD>
-                <TD mono>{e.row}</TD>
-                <TD>{e.message}:</TD>
-                <TD mono className='break-all'>
-                  {e.origin}
-                </TD>
-              </TR>
-            ))}
-          </tbody>
-        </Table>
+        <div className='flex w-full flex-col gap-2'>
+          <span className='font-medium'>
+            {rowsWithProblems} {rowsWithProblems === 1 ? 'row needs' : 'rows need'} fixing
+            <span className='font-normal text-muted'> · fix them in the file, then upload it again</span>
+          </span>
+          <Table minWidth={480}>
+            <THead>
+              <tr>
+                <TH aria-label='Status' />
+                <TH>File Row</TH>
+                <TH>Problem</TH>
+                <TH>Value</TH>
+              </tr>
+            </THead>
+            <tbody>
+              {fileErrors.map((e, i) => (
+                <TR key={i}>
+                  <TD>
+                    <WarnIcon className='text-danger' />
+                  </TD>
+                  <TD mono>{e.row}</TD>
+                  <TD>{e.message}:</TD>
+                  <TD mono className='break-all'>
+                    {e.origin}
+                  </TD>
+                </TR>
+              ))}
+            </tbody>
+          </Table>
+        </div>
       )}
+
+      <Summary>
+        <span className='text-2xs tracking-[0.06em] text-muted uppercase'>Summary</span>
+        <SummaryRow label='Token' value={ticker} />
+        <SummaryRow label='File' value={fileName || '—'} className='min-w-0 [&>span:last-child]:truncate' />
+        <SummaryRow label='Rows read' value={progress.row.max ? `${progress.row.current} / ${progress.row.max}` : '—'} />
+        <SummaryRow label='Rows to fix' value={rowsWithProblems ? <span className='text-danger'>{rowsWithProblems}</span> : '—'} />
+        <SummaryRow label='Wallets' value={ended ? paying.length : '—'} />
+        {ended && !!noAddress && <SummaryRow label='Script wallets' value={noAddress} />}
+        <div className='flex items-baseline justify-between gap-3 pt-1'>
+          <span className='font-semibold'>Total</span>
+          <span className='text-right font-mono text-[15px] font-medium'>{ended ? `${fmt(total)} ${ticker}` : '—'}</span>
+        </div>
+      </Summary>
     </>
   )
 })

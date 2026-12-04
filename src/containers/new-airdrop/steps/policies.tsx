@@ -1,18 +1,34 @@
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
+import { type ReactNode, forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import Image from 'next/image'
 import api from '@/utils/api'
-import { Badge, Button, Checkbox, IconButton, Spinner, Toggle } from '@/ui'
+import { Badge, Button, Checkbox, IconButton, Spinner, SummaryRow, Toggle } from '@/ui'
 import { Disclosure, ErrorNote, Hint, LabeledInput, Loading, PlusIcon, StepHeading, TrashIcon } from '../components'
+import { Summary } from '../summary-panel'
 import { deepClone } from '@/functions/deepClone'
+import { getTokenName } from '@/functions'
 import { INIT_POLICY_SETTINGS, INIT_RANK_POINTS, INIT_TRAIT_POINTS, INIT_WHALE_POINTS } from '@/constants'
-import type { FormRef, PolicyKind, PolicyRankOptions, PolicySettings, PolicyTraitOptions, PolicyWhaleOptions } from '@/@types'
-import { hasPointsOn, isPolicyIdShaped, kindOfTokens, pointsPlacement, toPolicySettings, weightVisibility } from '../helpers/policy-settings'
+import type { FormRef, PolicyKind, PolicySettings, TokenSelectionSettings } from '@/@types'
+import {
+  hasPointsOn,
+  isPolicyIdShaped,
+  isRankRowComplete,
+  isTraitRowComplete,
+  isWhaleRowComplete,
+  kindOfTokens,
+  pointsPlacement,
+  pointsRowsOnToggle,
+  withoutPointsRow,
+  toPolicySettings,
+  weightVisibility,
+} from '../helpers/policy-settings'
 
 type Data = PolicySettings
+type Policy = Data['policies'][number]
 
 interface PoliciesProps {
-  defaultData: Data
+  /** The whole airdrop settings; the token only names the points' unit. */
+  defaultData: Data & Partial<TokenSelectionSettings>
 }
 
 /** What each policy turned out to hold, shown under its ID. */
@@ -23,9 +39,120 @@ const KIND_BADGES: Record<Exclude<PolicyKind, 'unknown'>, string> = {
 }
 
 const WEIGHT_HINT = 'The multiplier of this Policy ID (e.g. give Pass/Key/Card holders 2x more than PFP holders).'
+const POINTS_HINT = 'Applies only to NFTs. Additional to the base weight!'
 
 /** How long to wait after typing before looking a policy up. */
 const LOOKUP_DELAY_MS = 500
+
+const shortId = (id: string) => (id.length > 20 ? `${id.slice(0, 8)}…${id.slice(-6)}` : id)
+
+/** A number field's old rule: not a number or below 0 leaves the value as it was. */
+const asPoints = (v: string): number | null => {
+  const n = Number(v)
+  return isNaN(n) || n < 0 ? null : n
+}
+
+type OptionsKey = 'traitOptions' | 'rankOptions' | 'whaleOptions'
+
+interface Field<Row> {
+  key: keyof Row
+  label: string
+  placeholder: string
+  numeric?: boolean
+  narrow?: boolean
+}
+
+interface PointsListProps<Row> {
+  label: string
+  description: ReactNode
+  on: boolean
+  disabled: boolean
+  rows: Row[]
+  fields: Field<Row>[]
+  /** The whale rows' "Stackable" box. */
+  stack?: { key: keyof Row; label: string; hint: string }
+  isComplete: (row: Row) => boolean
+  incompleteHint: string
+  onToggle: (on: boolean) => void
+  onChangeRow: (idx: number, key: keyof Row, value: unknown) => void
+  onAddRow: () => void
+  onRemoveRow: (idx: number) => void
+}
+
+/** One kind of bonus points: a switch, then rows of fields. Rows that aren't complete are kept but said to be ignored. */
+function PointsList<Row extends object>({
+  label,
+  description,
+  on,
+  disabled,
+  rows,
+  fields,
+  stack,
+  isComplete,
+  incompleteHint,
+  onToggle,
+  onChangeRow,
+  onAddRow,
+  onRemoveRow,
+}: PointsListProps<Row>) {
+  return (
+    <div className='flex flex-col gap-3 rounded-[9px] border border-line bg-surface-2 px-3.5 py-3'>
+      <div className='flex flex-wrap items-center gap-x-3 gap-y-1'>
+        <div className='flex items-center gap-2'>
+          <Toggle label={label} disabled={disabled} checked={on} onChange={(e) => onToggle(e.target.checked)} />
+          <Hint text={POINTS_HINT} />
+        </div>
+        <span className={`text-xs text-muted ${disabled ? 'opacity-55' : ''}`}>{description}</span>
+      </div>
+
+      {on &&
+        rows.map((row, rowIdx) => {
+          const incomplete = !isComplete(row)
+
+          return (
+            <div key={`${label}-${rowIdx}-${rows.length}`} className='flex flex-col gap-1'>
+              <div className='flex flex-wrap items-end gap-2'>
+                {fields.map(({ key, label: fieldLabel, placeholder, numeric, narrow }) => (
+                  <LabeledInput
+                    key={String(key)}
+                    label={fieldLabel}
+                    wrapperClassName={narrow ? 'w-24' : 'min-w-24 flex-1'}
+                    placeholder={placeholder}
+                    required
+                    inputMode={numeric ? 'decimal' : undefined}
+                    value={(row[key] as string | number) || ''}
+                    onChange={(e) => {
+                      if (!numeric) return onChangeRow(rowIdx, key, e.target.value)
+                      const n = asPoints(e.target.value)
+                      if (n !== null) onChangeRow(rowIdx, key, n)
+                    }}
+                  />
+                ))}
+
+                {stack && (
+                  <div className='flex h-[34px] items-center gap-1.5'>
+                    <Checkbox label={stack.label} checked={!!row[stack.key]} onChange={(e) => onChangeRow(rowIdx, stack.key, e.target.checked)} />
+                    <Hint text={stack.hint} />
+                  </div>
+                )}
+
+                <IconButton aria-label='Remove row' variant='ghost' className='ml-auto' onClick={() => onRemoveRow(rowIdx)}>
+                  <TrashIcon />
+                </IconButton>
+              </div>
+              {incomplete && <span className='text-xs text-muted'>{incompleteHint}</span>}
+            </div>
+          )
+        })}
+
+      {on && (
+        <Button size='sm' variant='ghost' className='self-start' leading={<PlusIcon />} onClick={onAddRow}>
+          Add row
+        </Button>
+      )}
+    </div>
+  )
+}
 
 export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData }, ref) => {
   const [isLoading, setIsLoading] = useState(false)
@@ -37,6 +164,7 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
   })
 
   const nonEmpties = useMemo(() => data.policies.filter(({ policyId }) => !!policyId), [data.policies])
+  const unit = defaultData.tokenName ? getTokenName(defaultData.tokenName) : 'tokens'
 
   // Each policy is looked up once while typing, to show the fields its holders can earn by (see `pointsPlacement`).
   const [kinds, setKinds] = useState<Record<string, PolicyKind | 'checking'>>({})
@@ -96,7 +224,6 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
 
       setIsLoading(true)
       setNotice('')
-      // setErrors({ message: '' })
 
       let isOk = true
       for await (const { policyId } of nonEmpties) {
@@ -124,6 +251,31 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
     },
   }))
 
+  /** Changes one policy, as every field of the old step did: a deep copy with that policy's fields replaced. */
+  const updatePolicy = (policyIdx: number, change: (policy: Policy) => Partial<Policy>) =>
+    setData((prev) => {
+      const payload = deepClone(prev)
+      payload.policies[policyIdx] = { ...payload.policies[policyIdx], ...change(payload.policies[policyIdx]) }
+      return payload
+    })
+
+  /** The add / remove / edit rules shared by the three kinds of points rows. */
+  const rowsOf = <K extends OptionsKey>(policyIdx: number, key: K, init: NonNullable<Policy[K]>[number]) => ({
+    onChangeRow: (rowIdx: number, field: PropertyKey, value: unknown) =>
+      updatePolicy(policyIdx, (p) => {
+        const arr = deepClone((p[key] || []) as object[]) as Record<PropertyKey, unknown>[]
+        arr[rowIdx][field] = value
+        return { [key]: arr } as Partial<Policy>
+      }),
+    onAddRow: () =>
+      setData((prev) => {
+        const payload = deepClone<PolicySettings>(prev)
+        ;(payload.policies[policyIdx][key] as object[] | undefined)?.push(deepClone(init))
+        return payload
+      }),
+    onRemoveRow: (rowIdx: number) => updatePolicy(policyIdx, (p) => ({ [key]: withoutPointsRow((p[key] || []) as object[], rowIdx, init) }) as Partial<Policy>),
+  })
+
   if (isLoading) {
     return <Loading label='Verifying Data...' />
   }
@@ -132,582 +284,176 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
     <>
       <StepHeading
         title='Policy IDs'
-        description='Enter the Policy IDs of the NFTs or tokens you wish to airdrop to their holders. NFT collections can also earn trait, rank and whale points.'
+        description='Enter the Policy IDs of the NFTs or tokens whose holders receive the airdrop. Each holder gets a share by how much they hold; NFT collections can also earn bonus points.'
       />
       {!!errors.message && <ErrorNote message={errors.message} />}
       {!!notice && <ErrorNote message={notice} />}
 
-      {data.policies?.map(({ policyId, weight, withTraits, traitOptions, withRanks, rankOptions, withWhales, whaleOptions }, policyIdx) => (
-        <div
-          key={`policy-${policyIdx}-${data.policies.length}`}
-          className='flex w-full flex-col gap-4 rounded-[10px] border border-line p-4'
-          // Enter on the "NFT points" toggle opens it, instead of reaching the modal's "Next" key handler
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.target as HTMLElement).hasAttribute('aria-expanded')) e.stopPropagation()
-          }}
-        >
-          <div className='flex flex-wrap items-start gap-3'>
-            <LabeledInput
-              label='Policy ID'
-              required
-              mono
-              wrapperClassName='min-w-56 flex-1'
-              error={errors[policyId] || errors.message}
-              value={policyId}
-              onChange={(e) => {
-                const v = e.target.value
+      {data.policies?.map((policy, policyIdx) => {
+        const { policyId, weight, withTraits, traitOptions, withRanks, rankOptions, withWhales, whaleOptions } = policy
+        const kind = kindOf(policyId)
+        const looksWrong = !!policyId && !isPolicyIdShaped(policyId)
 
-                setData((prev) => {
-                  const payload = deepClone(prev)
-                  payload.policies[policyIdx] = {
-                    ...payload.policies[policyIdx],
-                    policyId: v,
-                  }
-                  return payload
-                })
-                setErrors((prev) => ({ ...prev, message: '' }))
-              }}
-            />
-
-            {shownWeights[policyIdx] && (
-              <LabeledInput
-                label='Weight'
-                wrapperClassName='w-24'
-                hint={WEIGHT_HINT}
-                required
-                disabled={!policyId}
-                value={weight}
-                onChange={(e) => {
-                  const v = e.target.value
-                  const n = Number(v)
-                  if (isNaN(n) || n < 0) return
-
-                  setData((prev) => {
-                    const payload: PolicySettings = deepClone(prev)
-                    payload.policies[policyIdx] = {
-                      ...payload.policies[policyIdx],
-                      weight: n,
-                    }
-                    return payload
-                  })
-                }}
-              />
-            )}
-
-            <IconButton
-              aria-label='Remove Policy ID'
-              variant='ghost'
-              className='mt-[22px]'
-              onClick={() => {
-                setData((prev) => {
-                  const payload = deepClone(prev)
-                  if (data.policies.length > 1) payload.policies.splice(policyIdx, 1)
-                  else payload.policies[0] = deepClone(INIT_POLICY_SETTINGS)
-                  return payload
-                })
-                setOpenPoints({})
-              }}
-            >
-              <TrashIcon />
-            </IconButton>
-          </div>
-
-          {kinds[policyId] === 'checking' ? (
-            <span className='-mt-2 flex items-center gap-1.5 text-xs text-muted'>
-              <Spinner className='text-accent' /> Checking what this policy holds...
-            </span>
-          ) : kindOf(policyId) !== 'unknown' ? (
-            <span className='-mt-2'>
-              <Badge tone='accent'>{KIND_BADGES[kindOf(policyId) as Exclude<PolicyKind, 'unknown'>]}</Badge>
-            </span>
-          ) : null}
-
-          <Disclosure
-            collapsible={pointsPlacement(kindOf(policyId)) === 'collapsed'}
-            label='NFT points (traits, ranks, whales)'
-            // points that are on are never hidden
-            open={!!openPoints[policyIdx] || hasPointsOn(data.policies[policyIdx])}
-            onToggle={() => {
-              if (!hasPointsOn(data.policies[policyIdx])) setOpenPoints((prev) => ({ ...prev, [policyIdx]: !prev[policyIdx] }))
+        return (
+          <div
+            key={`policy-${policyIdx}-${data.policies.length}`}
+            className='flex w-full flex-col gap-4 rounded-[10px] border border-line p-4'
+            // Enter on the "NFT points" toggle opens it, instead of reaching the modal's "Next" key handler
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (e.target as HTMLElement).hasAttribute('aria-expanded')) e.stopPropagation()
             }}
           >
-            <div className='flex flex-col gap-4'>
-              <div className='flex flex-col gap-3'>
-                <div className='flex items-center gap-2'>
-                  <Toggle
-                    label='Trait Points'
-                    disabled={!policyId}
-                    checked={!!withTraits}
-                    onChange={(e) => {
-                      const bool = e.target.checked
-                      setData((prev) => {
-                        const payload = deepClone(prev)
-                        payload.policies[policyIdx] = {
-                          ...payload.policies[policyIdx],
-                          withTraits: bool,
-                          traitOptions: bool ? [deepClone(INIT_TRAIT_POINTS)] : [],
-                        }
-                        return payload
-                      })
-                    }}
-                  />
-                  <Hint text='Applies only to NFTs. Additional to the base weight!' />
-                </div>
-
-                {withTraits &&
-                  traitOptions?.map(({ category, trait, amount }, rewardingTraitsIdx) => (
-                    <div
-                      key={`policy-${policyIdx}-${data.policies.length}-trait-${rewardingTraitsIdx}-${traitOptions.length}`}
-                      className='flex flex-wrap items-end gap-2'
-                    >
-                      <LabeledInput
-                        label='Category'
-                        wrapperClassName='min-w-24 flex-1'
-                        placeholder='e.g. Eyewear'
-                        required
-                        disabled={!withTraits}
-                        value={category || ''}
-                        onChange={(e) => {
-                          const v = e.target.value
-
-                          setData((prev) => {
-                            const payload = deepClone<PolicySettings>(prev)
-                            const arr = deepClone<PolicyTraitOptions[]>(payload.policies[policyIdx].traitOptions || [])
-
-                            arr[rewardingTraitsIdx].category = v
-                            payload.policies[policyIdx] = {
-                              ...payload.policies[policyIdx],
-                              traitOptions: arr,
-                            }
-
-                            return payload
-                          })
-                        }}
-                      />
-
-                      <LabeledInput
-                        label='Value'
-                        wrapperClassName='min-w-24 flex-1'
-                        placeholder='e.g. 3D Glasses'
-                        required
-                        disabled={!withTraits}
-                        value={trait || ''}
-                        onChange={(e) => {
-                          const v = e.target.value
-
-                          setData((prev) => {
-                            const payload: PolicySettings = deepClone(prev)
-                            const arr = deepClone<PolicyTraitOptions[]>(payload.policies[policyIdx].traitOptions || [])
-
-                            arr[rewardingTraitsIdx].trait = v
-                            payload.policies[policyIdx] = {
-                              ...payload.policies[policyIdx],
-                              traitOptions: arr,
-                            }
-
-                            return payload
-                          })
-                        }}
-                      />
-
-                      <LabeledInput
-                        label='Points'
-                        wrapperClassName='w-24'
-                        placeholder='e.g. 5'
-                        required
-                        disabled={!withTraits}
-                        value={amount || ''}
-                        onChange={(e) => {
-                          const v = e.target.value
-                          const n = Number(v)
-                          if (isNaN(n) || n < 0) return
-
-                          setData((prev) => {
-                            const payload: PolicySettings = deepClone(prev)
-                            const arr = deepClone<PolicyTraitOptions[]>(payload.policies[policyIdx].traitOptions || [])
-
-                            arr[rewardingTraitsIdx].amount = n
-                            payload.policies[policyIdx] = {
-                              ...payload.policies[policyIdx],
-                              traitOptions: arr,
-                            }
-
-                            return payload
-                          })
-                        }}
-                      />
-
-                      <div>
-                        <IconButton
-                          aria-label='Add row'
-                          variant='ghost'
-                          onClick={() =>
-                            setData((prev) => {
-                              const payload = deepClone<PolicySettings>(prev)
-                              payload.policies[policyIdx].traitOptions?.push(deepClone(INIT_TRAIT_POINTS))
-                              return payload
-                            })
-                          }
-                        >
-                          <PlusIcon />
-                        </IconButton>
-                      </div>
-
-                      <div>
-                        <IconButton
-                          aria-label='Remove row'
-                          variant='ghost'
-                          onClick={() => {
-                            setData((prev) => {
-                              const payload = deepClone(prev)
-                              const arr = deepClone<PolicyTraitOptions[]>(payload.policies[policyIdx].traitOptions || [])
-
-                              if (arr.length > 1) {
-                                arr.splice(rewardingTraitsIdx, 1)
-                                payload.policies[policyIdx] = {
-                                  ...payload.policies[policyIdx],
-                                  traitOptions: arr,
-                                }
-                              } else {
-                                payload.policies[policyIdx] = {
-                                  ...payload.policies[policyIdx],
-                                  traitOptions: [deepClone(INIT_TRAIT_POINTS)],
-                                }
-                              }
-                              return payload
-                            })
-                          }}
-                        >
-                          <TrashIcon />
-                        </IconButton>
-                      </div>
-                    </div>
-                  ))}
-              </div>
-
-              <div className='flex flex-col gap-3'>
-                <div className='flex flex-col gap-1'>
-                  <div className='flex items-center gap-2'>
-                    <Toggle
-                      label='Rank Points'
-                      disabled={!policyId}
-                      checked={!!withRanks}
-                      onChange={(e) => {
-                        const bool = e.target.checked
-                        setData((prev) => {
-                          const payload = deepClone(prev)
-                          payload.policies[policyIdx] = {
-                            ...payload.policies[policyIdx],
-                            withRanks: bool,
-                            rankOptions: bool ? [deepClone(INIT_RANK_POINTS)] : [],
-                          }
-                          return payload
-                        })
-                      }}
-                    />
-                    <Hint text='Applies only to NFTs. Additional to the base weight!' />
-                  </div>
-
-                  <div className={`flex items-center gap-1.5 text-xs text-muted ${!policyId ? 'opacity-55' : ''}`}>
-                    <span>Ranks are obtained from</span>
-                    <Image src='/assets/cnfttools.png' alt='' width={12} height={12} priority unoptimized />
-                    <Link href='https://cnft.tools' target='_blank' rel='noopener noreferrer'>
-                      <span className='text-fg underline'>cnft.tools</span>
-                    </Link>
-                  </div>
-                </div>
-
-                {withRanks &&
-                  rankOptions?.map(({ minRange, maxRange, amount }, rewardingRanksIdx) => (
-                    <div
-                      key={`policy-${policyIdx}-${data.policies.length}-rank-${rewardingRanksIdx}-${rankOptions.length}`}
-                      className='flex flex-wrap items-end gap-2'
-                    >
-                      <LabeledInput
-                        label='Min. Range'
-                        wrapperClassName='min-w-24 flex-1'
-                        placeholder='e.g. 1'
-                        required
-                        disabled={!withRanks}
-                        value={minRange || ''}
-                        onChange={(e) => {
-                          const v = e.target.value
-                          const n = Number(v)
-                          if (isNaN(n) || n < 0) return
-
-                          setData((prev) => {
-                            const payload = deepClone<PolicySettings>(prev)
-                            const arr = deepClone<PolicyRankOptions[]>(prev.policies[policyIdx].rankOptions || [])
-
-                            arr[rewardingRanksIdx].minRange = n
-                            payload.policies[policyIdx] = {
-                              ...payload.policies[policyIdx],
-                              rankOptions: arr,
-                            }
-
-                            return payload
-                          })
-                        }}
-                      />
-
-                      <LabeledInput
-                        label='Max. Range'
-                        wrapperClassName='min-w-24 flex-1'
-                        placeholder='e.g. 1000'
-                        required
-                        disabled={!withRanks}
-                        value={maxRange || ''}
-                        onChange={(e) => {
-                          const v = e.target.value
-                          const n = Number(v)
-                          if (isNaN(n) || n < 0) return
-
-                          setData((prev) => {
-                            const payload = deepClone<PolicySettings>(prev)
-                            const arr = deepClone<PolicyRankOptions[]>(prev.policies[policyIdx].rankOptions || [])
-
-                            arr[rewardingRanksIdx].maxRange = n
-                            payload.policies[policyIdx] = {
-                              ...payload.policies[policyIdx],
-                              rankOptions: arr,
-                            }
-
-                            return payload
-                          })
-                        }}
-                      />
-
-                      <LabeledInput
-                        label='Points'
-                        wrapperClassName='w-24'
-                        placeholder='e.g. 5'
-                        required
-                        disabled={!withRanks}
-                        value={amount || ''}
-                        onChange={(e) => {
-                          const v = e.target.value
-                          const n = Number(v)
-                          if (isNaN(n) || n < 0) return
-
-                          setData((prev) => {
-                            const payload = deepClone<PolicySettings>(prev)
-                            const arr = deepClone<PolicyRankOptions[]>(prev.policies[policyIdx].rankOptions || [])
-
-                            arr[rewardingRanksIdx].amount = n
-                            payload.policies[policyIdx] = {
-                              ...payload.policies[policyIdx],
-                              rankOptions: arr,
-                            }
-
-                            return payload
-                          })
-                        }}
-                      />
-
-                      <div>
-                        <IconButton
-                          aria-label='Add row'
-                          variant='ghost'
-                          onClick={() =>
-                            setData((prev) => {
-                              const payload = deepClone<PolicySettings>(prev)
-                              payload.policies[policyIdx].rankOptions?.push(deepClone(INIT_RANK_POINTS))
-                              return payload
-                            })
-                          }
-                        >
-                          <PlusIcon />
-                        </IconButton>
-                      </div>
-
-                      <div>
-                        <IconButton
-                          aria-label='Remove row'
-                          variant='ghost'
-                          onClick={() => {
-                            setData((prev) => {
-                              const payload = deepClone(prev)
-                              const arr = deepClone<PolicyRankOptions[]>(prev.policies[policyIdx].rankOptions || [])
-
-                              if (arr.length > 1) {
-                                arr.splice(rewardingRanksIdx, 1)
-                                payload.policies[policyIdx] = {
-                                  ...payload.policies[policyIdx],
-                                  rankOptions: arr,
-                                }
-                              } else {
-                                payload.policies[policyIdx] = {
-                                  ...payload.policies[policyIdx],
-                                  rankOptions: [deepClone(INIT_RANK_POINTS)],
-                                }
-                              }
-                              return payload
-                            })
-                          }}
-                        >
-                          <TrashIcon />
-                        </IconButton>
-                      </div>
-                    </div>
-                  ))}
-              </div>
-
-              <div className='flex flex-col gap-3'>
-                <div className='flex items-center gap-2'>
-                  <Toggle
-                    label='Whale Points'
-                    disabled={!policyId}
-                    checked={!!withWhales}
-                    onChange={(e) => {
-                      const bool = e.target.checked
-                      setData((prev) => {
-                        const payload = deepClone(prev)
-                        payload.policies[policyIdx] = {
-                          ...payload.policies[policyIdx],
-                          withWhales: bool,
-                          whaleOptions: bool ? [deepClone(INIT_WHALE_POINTS)] : [],
-                        }
-                        return payload
-                      })
-                    }}
-                  />
-                  <Hint text='Applies only to NFTs. Additional to the base weight!' />
-                </div>
-
-                {withWhales &&
-                  whaleOptions?.map(({ shouldStack, groupSize, amount }, rewardingWhalesIdx) => (
-                    <div
-                      key={`policy-${policyIdx}-${data.policies.length}-whale-${rewardingWhalesIdx}-${whaleOptions.length}`}
-                      className='flex flex-wrap items-end gap-2'
-                    >
-                      <LabeledInput
-                        label='Group Size'
-                        placeholder='e.g. 50+'
-                        required
-                        disabled={!withWhales}
-                        value={groupSize || ''}
-                        onChange={(e) => {
-                          const v = e.target.value
-                          const n = Number(v)
-                          if (isNaN(n) || n < 0) return
-
-                          setData((prev) => {
-                            const payload = deepClone<PolicySettings>(prev)
-                            const arr = deepClone<PolicyWhaleOptions[]>(prev.policies[policyIdx].whaleOptions || [])
-
-                            arr[rewardingWhalesIdx].groupSize = n
-                            payload.policies[policyIdx] = {
-                              ...payload.policies[policyIdx],
-                              whaleOptions: arr,
-                            }
-
-                            return payload
-                          })
-                        }}
-                        wrapperClassName='min-w-24 flex-1'
-                      />
-
-                      <LabeledInput
-                        label='Points'
-                        placeholder='e.g. 5'
-                        required
-                        disabled={!withWhales}
-                        value={amount || ''}
-                        onChange={(e) => {
-                          const v = e.target.value
-                          const n = Number(v)
-                          if (isNaN(n) || n < 0) return
-
-                          setData((prev) => {
-                            const payload = deepClone<PolicySettings>(prev)
-                            const arr = deepClone<PolicyWhaleOptions[]>(prev.policies[policyIdx].whaleOptions || [])
-
-                            arr[rewardingWhalesIdx].amount = n
-                            payload.policies[policyIdx] = {
-                              ...payload.policies[policyIdx],
-                              whaleOptions: arr,
-                            }
-
-                            return payload
-                          })
-                        }}
-                        wrapperClassName='min-w-24 flex-1'
-                      />
-
-                      <div className='flex h-[34px] items-center'>
-                        <Checkbox
-                          label='Stackable'
-                          disabled={!withWhales}
-                          checked={!!shouldStack}
-                          onChange={(e) => {
-                            const bool = e.target.checked
-                            setData((prev) => {
-                              const payload = deepClone<PolicySettings>(prev)
-                              const arr = deepClone<PolicyWhaleOptions[]>(prev.policies[policyIdx].whaleOptions || [])
-
-                              arr[rewardingWhalesIdx].shouldStack = bool
-                              payload.policies[policyIdx] = {
-                                ...payload.policies[policyIdx],
-                                whaleOptions: arr,
-                              }
-
-                              return payload
-                            })
-                          }}
-                        />
-                      </div>
-
-                      <div className='ml-auto'>
-                        <IconButton
-                          aria-label='Add row'
-                          variant='ghost'
-                          onClick={() =>
-                            setData((prev) => {
-                              const payload = deepClone<PolicySettings>(prev)
-                              payload.policies[policyIdx].whaleOptions?.push(deepClone(INIT_WHALE_POINTS))
-                              return payload
-                            })
-                          }
-                        >
-                          <PlusIcon />
-                        </IconButton>
-                      </div>
-
-                      <div>
-                        <IconButton
-                          aria-label='Remove row'
-                          variant='ghost'
-                          onClick={() => {
-                            setData((prev) => {
-                              const payload = deepClone(prev)
-                              const arr = deepClone<PolicyWhaleOptions[]>(payload.policies[policyIdx].whaleOptions || [])
-
-                              if (arr.length > 1) {
-                                arr.splice(rewardingWhalesIdx, 1)
-                                payload.policies[policyIdx] = {
-                                  ...payload.policies[policyIdx],
-                                  whaleOptions: arr,
-                                }
-                              } else {
-                                payload.policies[policyIdx] = {
-                                  ...payload.policies[policyIdx],
-                                  whaleOptions: [deepClone(INIT_WHALE_POINTS)],
-                                }
-                              }
-                              return payload
-                            })
-                          }}
-                        >
-                          <TrashIcon />
-                        </IconButton>
-                      </div>
-                    </div>
-                  ))}
-              </div>
+            <div className='flex items-center gap-2'>
+              <span className='text-2xs tracking-[0.06em] text-muted uppercase'>Policy {policyIdx + 1}</span>
+              {kinds[policyId] === 'checking' ? (
+                <span className='flex items-center gap-1.5 text-xs text-muted'>
+                  <Spinner className='text-accent' /> Checking what this policy holds...
+                </span>
+              ) : kind !== 'unknown' ? (
+                <Badge tone='accent'>{KIND_BADGES[kind]}</Badge>
+              ) : null}
+              <span className='flex-1' />
+              <IconButton
+                aria-label='Remove Policy ID'
+                variant='ghost'
+                onClick={() => {
+                  setData((prev) => {
+                    const payload = deepClone(prev)
+                    if (data.policies.length > 1) payload.policies.splice(policyIdx, 1)
+                    else payload.policies[0] = deepClone(INIT_POLICY_SETTINGS)
+                    return payload
+                  })
+                  setOpenPoints({})
+                }}
+              >
+                <TrashIcon />
+              </IconButton>
             </div>
-          </Disclosure>
-        </div>
-      ))}
+
+            <div className='-mt-2 flex flex-wrap items-start gap-3'>
+              <div className='flex min-w-56 flex-1 flex-col gap-1'>
+                <LabeledInput
+                  label='Policy ID'
+                  required
+                  mono
+                  placeholder='56 characters, 0-9 and a-f'
+                  error={errors[policyId] || errors.message}
+                  value={policyId}
+                  onChange={(e) => {
+                    const v = e.target.value
+                    updatePolicy(policyIdx, () => ({ policyId: v }))
+                    setErrors((prev) => ({ ...prev, message: '' }))
+                  }}
+                />
+                {looksWrong && !errors[policyId] && !errors.message && (
+                  <span className='text-xs text-warn'>A policy ID is 56 characters of 0-9 and a-f ({policyId.length} typed).</span>
+                )}
+              </div>
+
+              {shownWeights[policyIdx] && (
+                <LabeledInput
+                  label='Weight'
+                  wrapperClassName='w-24'
+                  hint={WEIGHT_HINT}
+                  required
+                  inputMode='decimal'
+                  disabled={!policyId}
+                  value={weight}
+                  onChange={(e) => {
+                    const n = asPoints(e.target.value)
+                    if (n !== null) updatePolicy(policyIdx, () => ({ weight: n }))
+                  }}
+                />
+              )}
+            </div>
+
+            {shownWeights[policyIdx] && weight === 0 && !!policyId && (
+              <span className='-mt-2 text-xs text-muted'>Weight 0: these holders get no base share, only the bonus points below.</span>
+            )}
+
+            <Disclosure
+              collapsible={pointsPlacement(kind) === 'collapsed'}
+              label='NFT points (traits, ranks, whales)'
+              // points that are on are never hidden
+              open={!!openPoints[policyIdx] || hasPointsOn(data.policies[policyIdx])}
+              onToggle={() => {
+                if (!hasPointsOn(data.policies[policyIdx])) setOpenPoints((prev) => ({ ...prev, [policyIdx]: !prev[policyIdx] }))
+              }}
+            >
+              <div className='flex flex-col gap-2.5'>
+                {pointsPlacement(kind) === 'open' && (
+                  <span className='text-xs text-muted'>
+                    Bonus points (optional), in {unit}, paid on top of the share: trait and rank points per NFT held, whale points per holder.
+                  </span>
+                )}
+
+                <PointsList
+                  label='Trait Points'
+                  description='For NFTs with a given trait.'
+                  on={!!withTraits}
+                  disabled={!policyId}
+                  rows={traitOptions || []}
+                  fields={[
+                    { key: 'category', label: 'Category', placeholder: 'e.g. Eyewear' },
+                    { key: 'trait', label: 'Value', placeholder: 'e.g. 3D Glasses' },
+                    { key: 'amount', label: 'Points', placeholder: 'e.g. 5', numeric: true, narrow: true },
+                  ]}
+                  isComplete={isTraitRowComplete}
+                  incompleteHint='Ignored until Category, Value and Points are filled.'
+                  onToggle={(bool) => updatePolicy(policyIdx, () => ({ withTraits: bool, traitOptions: pointsRowsOnToggle(bool, INIT_TRAIT_POINTS) }))}
+                  {...rowsOf(policyIdx, 'traitOptions', INIT_TRAIT_POINTS)}
+                />
+
+                <PointsList
+                  label='Rank Points'
+                  description={
+                    <span className='inline-flex items-center gap-1.5'>
+                      For NFTs within a rarity rank range, from
+                      <Image src='/assets/cnfttools.png' alt='' width={12} height={12} priority unoptimized />
+                      <Link href='https://cnft.tools' target='_blank' rel='noopener noreferrer'>
+                        <span className='text-fg underline'>cnft.tools</span>
+                      </Link>
+                    </span>
+                  }
+                  on={!!withRanks}
+                  disabled={!policyId}
+                  rows={rankOptions || []}
+                  fields={[
+                    { key: 'minRange', label: 'Min. Range', placeholder: 'e.g. 1', numeric: true },
+                    { key: 'maxRange', label: 'Max. Range', placeholder: 'e.g. 1000', numeric: true },
+                    { key: 'amount', label: 'Points', placeholder: 'e.g. 5', numeric: true, narrow: true },
+                  ]}
+                  isComplete={isRankRowComplete}
+                  incompleteHint='Ignored until Min. Range (from 1), Max. Range and Points are filled.'
+                  onToggle={(bool) => updatePolicy(policyIdx, () => ({ withRanks: bool, rankOptions: pointsRowsOnToggle(bool, INIT_RANK_POINTS) }))}
+                  {...rowsOf(policyIdx, 'rankOptions', INIT_RANK_POINTS)}
+                />
+
+                <PointsList
+                  label='Whale Points'
+                  description='For holders of many NFTs.'
+                  on={!!withWhales}
+                  disabled={!policyId}
+                  rows={whaleOptions || []}
+                  fields={[
+                    { key: 'groupSize', label: 'Group Size', placeholder: 'e.g. 50+', numeric: true },
+                    { key: 'amount', label: 'Points', placeholder: 'e.g. 5', numeric: true },
+                  ]}
+                  stack={{
+                    key: 'shouldStack',
+                    label: 'Stackable',
+                    hint: 'Off: a holder gets the points of the largest group size they reach, once. On: the points for every full group they hold.',
+                  }}
+                  isComplete={isWhaleRowComplete}
+                  incompleteHint='Ignored until Group Size and Points are filled.'
+                  onToggle={(bool) => updatePolicy(policyIdx, () => ({ withWhales: bool, whaleOptions: pointsRowsOnToggle(bool, INIT_WHALE_POINTS) }))}
+                  {...rowsOf(policyIdx, 'whaleOptions', INIT_WHALE_POINTS)}
+                />
+              </div>
+            </Disclosure>
+          </div>
+        )
+      })}
 
       <Button
         className='self-start'
@@ -723,6 +469,39 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
       >
         Add another Policy ID
       </Button>
+
+      {!!nonEmpties.length && (
+        <Summary>
+          <span className='text-2xs tracking-[0.06em] text-muted uppercase'>Summary</span>
+          {data.policies.map((p, idx) => {
+            if (!p.policyId) return null
+            const k = kindOf(p.policyId)
+            const points = [
+              p.withTraits && `${(p.traitOptions || []).filter(isTraitRowComplete).length} trait`,
+              p.withRanks && `${(p.rankOptions || []).filter(isRankRowComplete).length} rank`,
+              p.withWhales && `${(p.whaleOptions || []).filter(isWhaleRowComplete).length} whale`,
+            ].filter(Boolean)
+
+            return (
+              <div key={idx} className='flex flex-col gap-1.5 border-b border-dashed border-line pb-3'>
+                <span className='font-mono text-xs' title={p.policyId}>
+                  {shortId(p.policyId)}
+                </span>
+                <span className='text-xs text-muted'>
+                  {k === 'unknown' ? 'Not checked yet' : KIND_BADGES[k]}
+                  {shownWeights[idx] && ` · weight ${p.weight}`}
+                  {!!points.length && ` · ${points.join(', ')} rows`}
+                </span>
+              </div>
+            )
+          })}
+          <SummaryRow label='Policies' value={nonEmpties.length} />
+          <span className='flex-1' />
+          <div className='rounded-[9px] border border-line bg-surface px-3 py-2.5 text-xs leading-normal text-muted'>
+            Holders share the amount by how much they hold{nonEmpties.length > 1 ? ', times each policy’s weight' : ''}. Bonus points are paid on top.
+          </div>
+        </Summary>
+      )}
     </>
   )
 })

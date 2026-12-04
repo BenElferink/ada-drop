@@ -1,4 +1,5 @@
 import { INIT_POLICY_SETTINGS } from '@/constants'
+import { deepClone } from '@/functions/deepClone'
 import type { BaseToken, PolicyKind, PolicyRankOptions, PolicySettings, PolicyTraitOptions, PolicyWhaleOptions } from '@/@types'
 
 type Policy = PolicySettings['policies'][number]
@@ -41,6 +42,24 @@ export const weightVisibility = (policies: Policy[], kindOf: (policyId: string) 
   return policies.map((obj) => showsWeight(kindOf(obj.policyId), count, obj))
 }
 
+/** A points row the snapshot uses: every field filled, none 0 (so a rank range starting at 0 is left out). */
+export const isTraitRowComplete = ({ category, trait, amount }: PolicyTraitOptions) => !!category && !!trait && !!amount
+export const isRankRowComplete = ({ minRange, maxRange, amount }: PolicyRankOptions) => !!minRange && !!maxRange && !!amount
+export const isWhaleRowComplete = ({ groupSize, amount }: PolicyWhaleOptions) => !!groupSize && !!amount
+
+/** A points list switched on starts with one empty row; switched off, it has none. */
+export const pointsRowsOnToggle = <Row>(on: boolean, init: Row): Row[] => (on ? [deepClone(init)] : [])
+
+/** A points list without one row: the last row is emptied, not removed. */
+export const withoutPointsRow = <Row>(rows: Row[], idx: number, init: Row): Row[] => {
+  const arr = deepClone(rows)
+  if (arr.length > 1) {
+    arr.splice(idx, 1)
+    return arr
+  }
+  return [deepClone(init)]
+}
+
 /**
  * What the policies step hands to the snapshot: the old Holder Snapshot rules, unchanged. Rows without a policy ID
  * are dropped, incomplete point rows are dropped and the `with*` flags follow what's left, whatever the policy's kind.
@@ -54,17 +73,17 @@ export const toPolicySettings = (policies: Policy[], kindOf: (policyId: string) 
   return nonEmpties.map((obj, idx) => {
     let traitOptions: PolicyTraitOptions[] = []
     if (obj.withTraits && obj.traitOptions) {
-      traitOptions = obj.traitOptions.filter((obj) => !!obj.category && !!obj.trait && !!obj.amount)
+      traitOptions = obj.traitOptions.filter(isTraitRowComplete)
     }
 
     let rankOptions: PolicyRankOptions[] = []
     if (obj.withRanks && obj.rankOptions) {
-      rankOptions = obj.rankOptions.filter((obj) => !!obj.minRange && !!obj.maxRange && !!obj.amount)
+      rankOptions = obj.rankOptions.filter(isRankRowComplete)
     }
 
     let whaleOptions: PolicyWhaleOptions[] = []
     if (obj.withWhales && obj.whaleOptions) {
-      whaleOptions = obj.whaleOptions.filter((obj) => !!obj.groupSize && !!obj.amount)
+      whaleOptions = obj.whaleOptions.filter(isWhaleRowComplete)
     }
 
     return {
