@@ -372,4 +372,24 @@ describe('runMigration', () => {
     expect(totalChanges(run.counts)).toBeGreaterThan(0)
     expect(await snapshot()).toEqual(before)
   })
+
+  it('flags zero-total documents that still record recipients, and unparseable quantities, as diffs', async () => {
+    const odd = decodeDocuments([
+      ...SOURCE,
+      airdrop('z1', 1_700_000_800_000, [{ stakeKey: ALICE, txHash: tx(10), quantity: 4 }], { onChain: 0 }),
+    ])
+    const plan = transform(odd)
+    expect(plan.report.skipped).toContainEqual({ id: 'z1', reason: 'zero-total', detail: 'tokenAmount.onChain is 0 (hidden on the homepage); 1 recipients' })
+
+    const failed = await runMigration(db, odd, { dryRun: false, accept: ACCEPT })
+    expect(failed.verification.diffs).toEqual(['z1: skipped as zero-total (tokenAmount.onChain 0), but records 1 recipients'])
+    expect(failed.committed).toBe(false)
+    const ok = await runMigration(db, odd, { dryRun: false, accept: [...ACCEPT, 'zero-total-with-recipients'] })
+    expect(ok.committed).toBe(true)
+
+    // a quantity verify can't parse (transform would skip the doc as invalid; here the report is forged to migrate it)
+    const report = { ...plan.report, skipped: plan.report.skipped.filter((x) => x.id !== 'a7') }
+    const v = await verify(db, odd, report, { accept: ACCEPT })
+    expect(v.diffs).toContain('a7: unparseable quantity 1.5')
+  })
 })

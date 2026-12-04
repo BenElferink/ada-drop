@@ -8,7 +8,7 @@ import type { Decoded, SourceDoc } from './firestore-rest'
 import type { MigrationReport } from './transform'
 
 /** Diff kinds a run may accept explicitly (they are then listed, not failed). */
-export const ACCEPTABLE = ['invalid', 'shared-diff'] as const
+export const ACCEPTABLE = ['invalid', 'shared-diff', 'zero-total-with-recipients'] as const
 export type Acceptable = (typeof ACCEPTABLE)[number]
 
 export interface VerifyResult {
@@ -72,6 +72,19 @@ export const verify = async (
   const accepted: string[] = []
   const warnings: string[] = []
   const flag = (kind: Acceptable, msg: string) => (accept.has(kind) ? accepted : diffs).push(msg)
+  // rawTxs once per document; a quantity this side can't parse is a diff, not a crash
+  const txsCache = new Map<string, Map<string, QtyMap>>()
+  const txsOf = (doc: SourceDoc) => {
+    if (!txsCache.has(doc.id)) {
+      try {
+        txsCache.set(doc.id, rawTxs(doc))
+      } catch (error) {
+        diffs.push(`${doc.id}: ${(error as Error).message}`)
+        txsCache.set(doc.id, new Map())
+      }
+    }
+    return new Map(txsCache.get(doc.id))
+  }
   const checked = { airdrops: 0, txs: 0, recipients: 0, tokens: 0 }
 
   const skips = new Map(report.skipped.map((s) => [s.id, s]))
@@ -111,7 +124,7 @@ export const verify = async (
   // ---- Every tx the report says was dropped must exist, identical, under the airdrop that kept it ----
   for (const s of report.sharedTxs) {
     const source = sourceById.get(s.droppedFrom)
-    const droppedCopy = source ? rawTxs(source).get(s.txHash) : undefined
+    const droppedCopy = source ? txsOf(source).get(s.txHash) : undefined
     const keptCopy = pgRecipients.get(s.keptIn)?.get(s.txHash)
     if (!droppedCopy) diffs.push(`${s.droppedFrom}: report drops tx ${s.txHash}, which the source document does not have`)
     else if (!keptCopy) diffs.push(`${s.droppedFrom}: tx ${s.txHash} dropped as kept in ${s.keptIn}, but Postgres has no such tx there`)
@@ -133,10 +146,12 @@ export const verify = async (
       if (a) diffs.push(`${id}: skipped (${skip.reason}) but present in Postgres`)
       if (skip.reason === 'invalid') flag('invalid', `${id}: not migrated, invalid document: ${skip.detail}`)
       if (skip.reason === 'zero-total' && !zeroTotal(doc)) diffs.push(`${id}: skipped as zero-total, but tokenAmount.onChain is ${String(at(doc.data.tokenAmount, 'onChain'))}`)
+      if (skip.reason === 'zero-total' && rawRecipients(doc).length)
+        flag('zero-total-with-recipients', `${id}: skipped as zero-total (tokenAmount.onChain ${String(at(doc.data.tokenAmount, 'onChain'))}), but records ${rawRecipients(doc).length} recipients`)
       if (skip.reason === 'no-recipients' && (zeroTotal(doc) || rawRecipients(doc).length))
         diffs.push(`${id}: skipped as no-recipients, but it has ${rawRecipients(doc).length} recipients and a total of ${String(at(doc.data.tokenAmount, 'onChain'))}`)
       if (skip.reason === 'duplicate') {
-        const txs = [...rawTxs(doc).keys()]
+        const txs = [...txsOf(doc).keys()]
         const keptElsewhere = dropped.get(id) ?? new Set()
         if (!txs.length || txs.some((t) => !keptElsewhere.has(t))) diffs.push(`${id}: skipped as duplicate, but not every tx is recorded by an earlier airdrop`)
       }
@@ -144,7 +159,7 @@ export const verify = async (
     }
 
     if (zeroTotal(doc)) diffs.push(`${id}: migrated, but tokenAmount.onChain is zero`)
-    const txsExpected = rawTxs(doc)
+    const txsExpected = txsOf(doc)
     for (const t of dropped.get(id) ?? []) txsExpected.delete(t)
     if (!txsExpected.size) diffs.push(`${id}: migrated without any tx of its own`)
     migratedTokenIds.add(str(doc.data.tokenId))

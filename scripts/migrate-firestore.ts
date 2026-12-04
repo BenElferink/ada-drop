@@ -11,7 +11,9 @@
 //   --report <file>   write the full report (skips, merges, dropped txs, total gaps) as JSON
 //   --accept <kinds>  comma-separated diff kinds to accept instead of failing: invalid (documents
 //                     that could not be parsed), shared-diff (a tx recorded by two documents with
-//                     different recipients; the earlier one's copy is kept). Review them first.
+//                     different recipients; the earlier one's copy is kept), zero-total-with-recipients
+//                     (a document with a zero or missing total that still records recipients is left
+//                     out). Review them first.
 //   --allow-remote    required when DATABASE_URL is not on localhost (e.g. Neon)
 //
 // Run it only before the app writes airdrops to Postgres: a run rewrites the airdrops it copied
@@ -83,9 +85,9 @@ const printVerification = (v: VerifyResult) => {
   const c = v.checked
   console.log(`Verify:   ${v.ok ? 'OK' : `${v.diffs.length} DIFFS`} (checked ${c.airdrops} airdrops, ${c.txs} txs, ${c.recipients} recipients, ${c.tokens} tokens)`)
   for (const d of v.diffs.slice(0, 50)) console.log(`  ${d}`)
+  if (v.diffs.length > 50) console.log(`  … ${v.diffs.length - 50} more (see --report)`)
   for (const a of v.accepted) console.log(`  accepted: ${a}`)
   for (const w of v.warnings) console.log(`  warning: ${w}`)
-  if (v.diffs.length > 50) console.log(`  … ${v.diffs.length - 50} more (see --report)`)
 }
 
 const main = async () => {
