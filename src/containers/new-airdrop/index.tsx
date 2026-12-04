@@ -1,4 +1,4 @@
-import React, { Fragment, useMemo, useRef, useState } from 'react'
+import React, { Fragment, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import Image from 'next/image'
 import { useAirdrops } from '@/hooks'
@@ -19,7 +19,14 @@ import { Button, Tooltip } from '@odigos/ui-kit/components'
 import { Button as UiButton, Dialog, IconButton, CloseIcon, Stepper, cn } from '@/ui'
 import { createModalHandlers } from '@/ui/use-modal'
 
-export const NewAirdrop = () => {
+interface NewAirdropProps {
+  /** Replaces the default button; `start` opens the Unfrack prompt. The caller checks the wallet. */
+  renderTrigger?: (start: () => void) => ReactNode
+  /** Called after "Finish". */
+  onFinished?: () => void
+}
+
+export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps = {}) => {
   const theme = Theme.useTheme()
   // the console surfaces follow the page's dark mode, so the not-yet-restyled steps stay readable
   const { darkMode } = useDarkMode()
@@ -125,6 +132,7 @@ export const NewAirdrop = () => {
         } else if (nextIsComplete) {
           handleClose()
           refetch()
+          onFinished?.()
         } else {
           setSettings((prev) => ({ ...prev, ...formRef.current.getData() }))
         }
@@ -151,19 +159,23 @@ export const NewAirdrop = () => {
 
   return (
     <Fragment>
-      <Tooltip text={!connected ? 'Wallet must be connected to process a new airdrop' : ''}>
-        <Button
-          variant='primary'
-          onClick={() => {
-            // toggleIsOpen()
-            toggleIsUnfrackOpen()
-          }}
-          disabled={!connected}
-        >
-          <PlusIcon fill={!connected ? theme.text.secondary : theme.text.primary} size={20} />
-          {'New Airdrop'}
-        </Button>
-      </Tooltip>
+      {renderTrigger ? (
+        renderTrigger(toggleIsUnfrackOpen)
+      ) : (
+        <Tooltip text={!connected ? 'Wallet must be connected to process a new airdrop' : ''}>
+          <Button
+            variant='primary'
+            onClick={() => {
+              // toggleIsOpen()
+              toggleIsUnfrackOpen()
+            }}
+            disabled={!connected}
+          >
+            <PlusIcon fill={!connected ? theme.text.secondary : theme.text.primary} size={20} />
+            {'New Airdrop'}
+          </Button>
+        </Tooltip>
+      )}
 
       {/* Not a native <dialog>: the payout step's own popups render into <body> and must stay above this. */}
       {isOpen &&
