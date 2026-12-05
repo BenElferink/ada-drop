@@ -5,7 +5,7 @@ import { skipUnfrackPrompt } from './helpers/unfrack-reminder'
 interface BeforeYouStartProps {
   open: boolean
   onClose: () => void
-  /** "Ignore": go on to the flow. */
+  /** Go on to the flow: "Ignore", or after "Unfrack.it" opens its tab, so the user comes back to the method choice. */
   onIgnore: () => void
 }
 
@@ -24,6 +24,13 @@ export const BeforeYouStart = ({ open, onClose, onIgnore }: BeforeYouStartProps)
     onIgnore()
   }
 
+  // the tick is not saved: unfracking is not ignoring the advice
+  const unfrack = () => {
+    window.open('https://unfrack.it', '_blank', 'noopener noreferrer')
+    setRemember(false)
+    onIgnore()
+  }
+
   return (
     <Dialog
       open={open}
@@ -32,7 +39,7 @@ export const BeforeYouStart = ({ open, onClose, onIgnore }: BeforeYouStartProps)
       title='Before you start'
       footer={
         <>
-          <Button size='lg' variant='primary' onClick={() => window.open('https://unfrack.it', '_blank', 'noopener noreferrer')}>
+          <Button size='lg' variant='primary' onClick={unfrack}>
             Unfrack.it ↗
           </Button>
           <Checkbox label={<span className='text-xs text-muted min-[360px]:whitespace-nowrap'>Remember for 30 days</span>} checked={remember} onChange={(e) => setRemember(e.target.checked)} className='ml-auto items-center' />
