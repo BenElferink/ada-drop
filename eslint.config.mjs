@@ -34,8 +34,6 @@ const eslintConfig = defineConfig([
     "build/**",
     "next-env.d.ts",
     "node_modules/**",
-    // Vendored UI kit copy — not maintained to app lint standards
-    "src/odigos-ui-kit/**",
   ]),
 ]);
 

@@ -19,6 +19,9 @@ import type {
   TokenOwners,
 } from '@/@types'
 
+/** DRep delegator pages fetched side by side (each one is a full scan on the chain API). */
+export const DREP_PAGES_AT_ONCE = 4
+
 // !! must handle catch outside
 export const runSnapshot = async (
   stakeKey: StakeKey,
@@ -28,6 +31,7 @@ export const runSnapshot = async (
   if (!settings) return []
 
   const { tokenAmount, policies, stakePools, blacklistWallets, blacklistTokens } = settings
+  const dreps = settings.dreps || []
   const knownWallet = knownWallets.find((w) => w.wallets.includes(stakeKey))
 
   const holders: SnapshotHolder[] = []
@@ -280,61 +284,107 @@ export const runSnapshot = async (
   }))
 
   const delegators: Delegator[] = []
+  // A stake key delegates to one DRep, so a key listed twice (a page repeated by the chain API) is paid once
+  const seenDrepDelegators = new Set<StakeKey>()
 
-  for (let sIdx = 0; sIdx < stakePools.length; sIdx++) {
-    const poolId = stakePools[sIdx]
-
-    setProgress((prev) => ({
-      ...prev,
-      pool: { ...prev.pool, current: sIdx, max: stakePools.length },
-    }))
-
-    let continueLoop = true
-    const allFetched: Delegator[] = []
-    for (let page = 1; continueLoop; page++) {
-      const fetched = await api.stakePool.getDelegators(poolId, { page })
+  /**
+   * Adds every delegator of each pool or DRep, page by page, with its payout address (the stake key's first
+   * address). Zero-stake and blacklisted delegators are skipped. Pages are fetched `pagesAtOnce` side by side
+   * and read in page order up to the first empty page; with 1 this is the plain one-page-at-a-time loop.
+   */
+  const addDelegators = async <Id extends string>({
+    ids,
+    progressKey,
+    pagesAtOnce,
+    fetchPage,
+    seen,
+  }: {
+    ids: Id[]
+    progressKey: 'pool' | 'drep'
+    pagesAtOnce: number
+    fetchPage: (id: Id, page: number) => Promise<Delegator[]>
+    seen?: Set<StakeKey>
+  }) => {
+    for (let sIdx = 0; sIdx < ids.length; sIdx++) {
+      const id = ids[sIdx]
 
       setProgress((prev) => ({
         ...prev,
-        delegator: { ...prev.delegator, current: prev.delegator?.current || 0, max: (prev.delegator?.max || 0) + fetched.delegators.length },
+        [progressKey]: { ...prev[progressKey], current: sIdx, max: ids.length },
       }))
 
-      allFetched.push(...fetched.delegators)
-      if (!fetched.delegators.length) continueLoop = false
-    }
+      let continueLoop = true
+      let allFetched: Delegator[] = []
+      for (let page = 1; continueLoop; page += pagesAtOnce) {
+        const wave = await Promise.all(Array.from({ length: pagesAtOnce }, (_, i) => fetchPage(id, page + i)))
 
-    await eachLimit<typeof allFetched>(chunk<(typeof allFetched)[0]>(allFetched || [], 10), CHAIN_API_CONCURRENCY, async (items) => {
-      for (let dIdx = 0; dIdx < items.length; dIdx++) {
-        const { stakeKey, delegatedLovelaces } = items[dIdx]
-        const isBlacklisted = !!blacklistWallets.find((str) => str === stakeKey)
+        for (const fetched of wave) {
+          setProgress((prev) => ({
+            ...prev,
+            delegator: { ...prev.delegator, current: prev.delegator?.current || 0, max: (prev.delegator?.max || 0) + fetched.length },
+          }))
 
-        setProgress((prev) => ({
-          ...prev,
-          delegator: { ...prev.delegator, current: (prev.delegator?.current || 0) + 1, max: allFetched.length },
-        }))
-
-        if (!!delegatedLovelaces && !isBlacklisted) {
-          const { addresses } = await api.wallet.getData(stakeKey)
-
-          delegators.push({
-            stakeKey,
-            address: addresses[0].address,
-            delegatedLovelaces,
-          })
+          allFetched.push(...fetched)
+          if (!fetched.length) {
+            continueLoop = false
+            break
+          }
         }
       }
-    })
+
+      if (seen) {
+        allFetched = allFetched.filter(({ stakeKey }) => !seen.has(stakeKey) && !!seen.add(stakeKey))
+      }
+
+      await eachLimit<typeof allFetched>(chunk<(typeof allFetched)[0]>(allFetched || [], 10), CHAIN_API_CONCURRENCY, async (items) => {
+        for (let dIdx = 0; dIdx < items.length; dIdx++) {
+          const { stakeKey, delegatedLovelaces } = items[dIdx]
+          const isBlacklisted = !!blacklistWallets.find((str) => str === stakeKey)
+
+          setProgress((prev) => ({
+            ...prev,
+            delegator: { ...prev.delegator, current: (prev.delegator?.current || 0) + 1, max: allFetched.length },
+          }))
+
+          if (!!delegatedLovelaces && !isBlacklisted) {
+            const { addresses } = await api.wallet.getData(stakeKey)
+
+            delegators.push({
+              stakeKey,
+              address: addresses[0].address,
+              delegatedLovelaces,
+            })
+          }
+        }
+      })
+
+      setProgress((prev) => ({
+        ...prev,
+        delegator: { ...prev.delegator, current: allFetched.length, max: allFetched.length },
+      }))
+    }
 
     setProgress((prev) => ({
       ...prev,
-      delegator: { ...prev.delegator, current: allFetched.length, max: allFetched.length },
+      [progressKey]: { ...prev[progressKey], current: ids.length, max: ids.length },
     }))
   }
 
-  setProgress((prev) => ({
-    ...prev,
-    pool: { ...prev.pool, current: stakePools.length, max: stakePools.length },
-  }))
+  await addDelegators({
+    ids: stakePools,
+    progressKey: 'pool',
+    pagesAtOnce: 1,
+    fetchPage: async (poolId, page) => (await api.stakePool.getDelegators(poolId, { page })).delegators,
+  })
+
+  await addDelegators({
+    ids: dreps,
+    progressKey: 'drep',
+    // each page is a full scan on the chain API (~6 s at any depth), so fetch a few side by side
+    pagesAtOnce: DREP_PAGES_AT_ONCE,
+    fetchPage: async (drepId, page) => (await api.drep.getDelegators(drepId, { page })).delegators,
+    seen: seenDrepDelegators,
+  })
 
   let divider = 0
 
@@ -343,7 +393,8 @@ export const runSnapshot = async (
       const policyWeight = policies.find((item) => item.policyId === policyId)?.weight || 0
       divider += count * policyWeight
     })
-  } else if (stakePools.length) {
+  } else if (stakePools.length || dreps.length) {
+    // pool and DRep delegators alike: each one's share is its delegated stake
     for (const { delegatedLovelaces } of delegators) {
       divider += formatTokenAmountFromChain(delegatedLovelaces, ADA['DECIMALS'])
     }
@@ -423,7 +474,7 @@ export const runSnapshot = async (
             txHash: '',
           }
         })
-      : stakePools.length
+      : stakePools.length || dreps.length
       ? delegators.map(({ stakeKey, address, delegatedLovelaces }) => {
           const amountForStake = formatTokenAmountFromChain(delegatedLovelaces, ADA['DECIMALS']) * sharePerToken
           const payout = Math.floor(amountForStake)

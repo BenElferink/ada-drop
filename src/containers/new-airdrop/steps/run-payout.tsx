@@ -7,17 +7,17 @@ import {
   useRef,
   useState,
 } from "react";
-import Theme from "@odigos/ui-kit/theme";
-import { ProgressBar } from "@/components";
 import { useWallet } from "@meshsdk/react";
 import { utils, writeFileXLSX } from "xlsx";
 import { useConnectedWallet } from "@/hooks";
-import { firestore } from "@/utils/firebase";
-import { PlusIcon } from "@odigos/ui-kit/icons";
-import { StatusType } from "@odigos/ui-kit/types";
+import { StatusType } from "@/@types/status";
 import { runBatchedPayout } from "@/functions/payout";
-import { DownloadIcon, TransactionIcon } from "@/icons";
-import { deepClone, getStatusIcon } from "@odigos/ui-kit/functions";
+import {
+  completeAirdropRecord,
+  createAirdropRecord,
+  recordAirdropTx,
+} from "@/functions/recordAirdropTx";
+import { deepClone } from "@/functions/deepClone";
 import { verifyMinRequiredAda } from "../helpers/verify-min-required-ada";
 import { verifyMinRequiredBalance } from "../helpers/verify-min-required-balance";
 import {
@@ -26,8 +26,9 @@ import {
   MIN_LOVELACES_PER_WALLET,
   WALLETS,
 } from "@/constants";
+import { AirdropMethodType } from "@/@types";
 import type {
-  Airdrop,
+  AirdropMethodCode,
   AirdropSettings,
   FormRef,
   PayoutProgressCounts,
@@ -43,20 +44,45 @@ import {
   txConfirmation,
 } from "@/functions";
 import {
+  Badge,
   Button,
-  FlexColumn,
-  FlexRow,
+  Callout,
   IconButton,
-  IconWrapped,
-  InteractiveTable,
-  NotificationNote,
-  SectionTitle,
-  Text,
-  Tooltip,
-  WarningModal,
-} from "@odigos/ui-kit/components";
+  SegmentedProgress,
+  Spinner,
+  TD,
+  TH,
+  THead,
+  TR,
+  Table,
+  type SegmentState,
+  type Tone,
+} from "@/ui";
+import { StepHeading } from "../components";
+import { FooterAction, Summary, SummaryPanel } from "../summary-panel";
+import {
+  ConfirmPopup,
+  DownloadIcon,
+  PlusIcon,
+  RowStatus,
+  SendIcon,
+  StatusNote,
+} from "../run-ui";
 
 type Data = AirdropSettings;
+
+const METHOD_CODES: Record<AirdropMethodType, AirdropMethodCode | null> = {
+  [AirdropMethodType.EMPTY]: null,
+  [AirdropMethodType.Holders]: "holders",
+  [AirdropMethodType.PoolDelegators]: "delegators",
+  [AirdropMethodType.DrepDelegators]: "delegators",
+  [AirdropMethodType.CustomList]: "custom",
+};
+
+type PaidBatch = {
+  txHash: string;
+  recipients: { stakeKey: StakeKey; quantity: number }[];
+};
 
 interface RunPayoutProps {
   defaultData: Data;
@@ -65,7 +91,6 @@ interface RunPayoutProps {
 
 export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
   ({ defaultData, payoutRecipients }, ref) => {
-    const theme = Theme.useTheme();
     const { wallet } = useWallet();
     const { stakeKey, lovelaces, tokens } = useConnectedWallet();
 
@@ -96,14 +121,16 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
     const devPayed = useRef(false);
     /** Stake keys successfully submitted on-chain this run — survives recursive retries (unlike React state). */
     const paidStakeKeysRef = useRef<Set<StakeKey>>(new Set());
-    /** Accumulators for Firestore — must persist across size-retry calls. */
+    /** Recipients paid so far — must persist across size-retry calls. */
     const dbRecipientsRef = useRef<
       { stakeKey: StakeKey; txHash: string; quantity: number }[]
     >([]);
-    /** Single airdrop doc for this run — created once, then updated on later saves. */
-    const airdropDocIdRef = useRef<string | null>(null);
-    /** Keep the first write's timestamp so updates don't reshuffle time-sorted lists. */
-    const airdropTimestampRef = useRef<number | null>(null);
+    /** Server-side airdrop record for this run — created with the first paid batch. */
+    const airdropIdRef = useRef<string | null>(null);
+    /** Batch recordings run one after another, in the background of the payout. */
+    const recordingRef = useRef<Promise<void>>(Promise.resolve());
+    /** Batches the server couldn't record yet; retried when the payout stops. */
+    const unrecordedRef = useRef<PaidBatch[]>([]);
     const ticker = useMemo(
       () =>
         defaultData.tokenName.ticker ||
@@ -245,57 +272,73 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       defaultData,
     ]);
 
-    const saveAirdrop = useCallback(
-      async (
-        recipients: { stakeKey: StakeKey; txHash: string; quantity: number }[],
-      ) => {
-        if (!recipients.length) return;
-
-        const totalPayout = recipients.reduce(
-          (prev, curr) => prev + curr.quantity,
-          0,
-        );
-        if (!airdropTimestampRef.current)
-          airdropTimestampRef.current = Date.now();
-
-        const airdrop: Airdrop = {
-          stakeKey,
-          timestamp: airdropTimestampRef.current,
-
-          tokenId: defaultData.tokenId,
-          tokenName: defaultData.tokenName,
-          tokenAmount: {
-            decimals: defaultData.tokenAmount.decimals,
-            onChain: totalPayout,
-            display: formatTokenAmountFromChain(
-              totalPayout,
-              defaultData.tokenAmount.decimals,
-            ),
-          },
-          thumb: defaultData.thumb,
-
-          recipients,
-        };
+    // The server verifies each tx on-chain before storing it (#54).
+    const recordBatch = useCallback(
+      async ({ txHash, recipients }: PaidBatch, timeoutMs?: number) => {
+        // A payout to the creator's own wallet can't be told apart from change, so it isn't claimed.
+        const claimed = recipients.filter((r) => r.stakeKey !== stakeKey);
+        if (!claimed.length) return;
 
         try {
-          const collection = firestore.collection("airdrops");
-
-          if (airdropDocIdRef.current) {
-            await collection.doc(airdropDocIdRef.current).set(airdrop);
-            console.log(
-              "Airdrop updated in Firestore",
-              airdropDocIdRef.current,
-            );
-          } else {
-            const doc = await collection.add(airdrop);
-            airdropDocIdRef.current = doc.id;
-            console.log("Airdrop saved to Firestore", doc.id);
+          if (!airdropIdRef.current) {
+            airdropIdRef.current = await createAirdropRecord({
+              creatorStakeKey: stakeKey,
+              tokenId: defaultData.tokenId,
+              method: METHOD_CODES[defaultData.airdropMethod] ?? null,
+            });
           }
+          await recordAirdropTx(airdropIdRef.current, txHash, claimed, {
+            timeoutMs,
+          });
+          console.log("Airdrop tx recorded", airdropIdRef.current, txHash);
         } catch (error) {
-          console.error("Error saving airdrop to Firestore:", error);
+          console.error("Error recording airdrop tx:", txHash, error);
+          unrecordedRef.current.push({ txHash, recipients });
         }
       },
       [defaultData, stakeKey],
+    );
+
+    const queueRecordBatch = useCallback(
+      (batch: PaidBatch) => {
+        recordingRef.current = recordingRef.current.then(() =>
+          recordBatch(batch),
+        );
+      },
+      [recordBatch],
+    );
+
+    /** Waits for queued recordings, retries failed ones once, then optionally completes the airdrop. */
+    const finishRecording = useCallback(
+      async (complete: boolean): Promise<number> => {
+        setStatus((prev) =>
+          prev.message
+            ? prev
+            : {
+                type: StatusType.Info,
+                title: "",
+                message: "Saving airdrop history...",
+              },
+        );
+        await recordingRef.current;
+
+        for (const batch of unrecordedRef.current.splice(0)) {
+          await recordBatch(batch, 2 * 60_000);
+        }
+
+        if (
+          complete &&
+          airdropIdRef.current &&
+          !unrecordedRef.current.length
+        ) {
+          await completeAirdropRecord(airdropIdRef.current).catch((error) =>
+            console.error("Error completing airdrop record:", error),
+          );
+        }
+
+        return unrecordedRef.current.length;
+      },
+      [recordBatch],
     );
 
     const seedPaidStateFromRecipients = useCallback(
@@ -323,8 +366,8 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       // Seed from any wallets already marked paid (resume after partial failure).
       seedPaidStateFromRecipients(processedRecipients);
       if (!paidStakeKeysRef.current.size) {
-        airdropDocIdRef.current = null;
-        airdropTimestampRef.current = null;
+        airdropIdRef.current = null;
+        unrecordedRef.current = [];
       }
 
       const result = await runBatchedPayout({
@@ -357,6 +400,8 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           setProgress({ batch: { current: 0, max: batchCount } });
         },
         onBatchSubmitted: async ({
+          txHash,
+          batchRecipients,
           allPaidRecipients,
           batchIndex,
           batchCount,
@@ -376,7 +421,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
             }),
           );
 
-          await saveAirdrop(allPaidRecipients);
+          queueRecordBatch({ txHash, recipients: batchRecipients });
           setProgress({ batch: { current: batchIndex + 1, max: batchCount } });
         },
       });
@@ -411,23 +456,31 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
         setProgress({ batch: { current: 0, max: 0 } });
         setStarted(false);
 
-        if (partial.length) {
-          await saveAirdrop(partial);
-        }
+        await finishRecording(!!result.ended);
         if (result.ended) setEnded(true);
         return;
       }
 
       setStatus({ type: StatusType.Info, title: "", message: "" });
+      const unrecorded = await finishRecording(true);
+      setStatus(
+        unrecorded
+          ? {
+              type: StatusType.Warning,
+              title: "",
+              message: `Payout finished, but ${unrecorded} transaction(s) could not be saved to the airdrop history`,
+            }
+          : { type: StatusType.Info, title: "", message: "" },
+      );
       setStarted(false);
       setEnded(true);
-      await saveAirdrop(result.paidRecipients);
     }, [
       defaultData,
       processedRecipients,
       devFee,
       wallet,
-      saveAirdrop,
+      queueRecordBatch,
+      finishRecording,
       seedPaidStateFromRecipients,
     ]);
 
@@ -512,58 +565,27 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
                 : "Pending Payment";
 
             return {
+              stakeKey: item.stakeKey,
               status,
-              cells: [
-                {
-                  columnKey: "amount",
-                  value: prettyNumber(
-                    formatTokenAmountFromChain(
-                      item.payout,
-                      defaultData.tokenAmount.decimals,
-                      false,
-                    ),
-                  ),
-                },
-                {
-                  columnKey: "stakeKey",
-                  value: truncateStringInMiddle(item.stakeKey, 11),
-                },
-                {
-                  columnKey: "txHash",
-                  value: truncateStringInMiddle(item.txHash, 11) || "-",
-                },
-                {
-                  columnKey: "status",
-                  component: () => {
-                    return (
-                      <FlexRow>
-                        <Tooltip text={statusText}>
-                          <IconWrapped icon={getStatusIcon(status, theme)} />
-                        </Tooltip>
-                        {status === StatusType.Error && (
-                          <IconButton
-                            withPing
-                            pingColor={theme.colors.majestic_blue}
-                            onClick={() =>
-                              setWarn({ isOpen: true, stakeKey: item.stakeKey })
-                            }
-                          >
-                            <PlusIcon size={24} />
-                          </IconButton>
-                        )}
-                      </FlexRow>
-                    );
-                  },
-                },
-              ],
+              statusText,
+              amount: prettyNumber(
+                formatTokenAmountFromChain(
+                  item.payout,
+                  defaultData.tokenAmount.decimals,
+                  false,
+                ),
+              ),
+              stakeKeyShort: truncateStringInMiddle(item.stakeKey, 11),
+              txHash: item.txHash,
+              txHashShort: truncateStringInMiddle(item.txHash, 11) || "-",
             };
           }),
-      [processedRecipients, defaultData, theme],
+      [processedRecipients, defaultData],
     );
 
-    const serviceFee = useMemo(
+    const serviceFeeAda = useMemo(
       () =>
-        `${ADA["SYMBOL"]}${prettyNumber(formatTokenAmountFromChain(devFee, ADA["DECIMALS"], false))} service fee`,
+        `${ADA["SYMBOL"]}${prettyNumber(formatTokenAmountFromChain(devFee, ADA["DECIMALS"], false))}`,
       [devFee],
     );
 
@@ -594,164 +616,319 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       return { wallets: filtered.length, amount: reduced };
     }, [processedRecipients, defaultData]);
 
+    const walletsLabel = `${processedRecipients.length - totalUnderMin.wallets}${
+      !!totalUnderMin.wallets ? `/${processedRecipients.length}` : ""
+    }`;
+
+    // Display only: the smallest and largest payout, from the same list the payout sends.
+    const perWallet = useMemo(() => {
+      if (!processedRecipients.length) return "-";
+      const fmt = (n: number) => {
+        const amount = prettyNumber(
+          formatTokenAmountFromChain(
+            n,
+            defaultData.tokenAmount.decimals,
+            false,
+          ),
+        );
+        return ticker === "ADA" ? `${ADA["SYMBOL"]}${amount}` : amount;
+      };
+      let min = processedRecipients[0].payout;
+      let max = min;
+      for (const { payout } of processedRecipients) {
+        if (payout < min) min = payout;
+        if (payout > max) max = payout;
+      }
+      const range = min === max ? fmt(min) : `${fmt(min)} – ${fmt(max)}`;
+      return ticker === "ADA" ? range : `${range} ${ticker}`;
+    }, [processedRecipients, defaultData, ticker]);
+
+    const batchCurrent = progress.batch?.current || 0;
+    const batchSegments: SegmentState[] = Array.from(
+      { length: progress.batch?.max || 0 },
+      (_, i) =>
+        i < batchCurrent
+          ? "done"
+          : i === batchCurrent && started
+            ? "active"
+            : "pending",
+    );
+
+    // Display only: which of the step's states to show, read from the payout's own state.
+    const batchMax = progress.batch?.max || 0;
+    const paidCount = processedRecipients.filter(({ txHash }) => !!txHash).length;
+    const isError = status.type === StatusType.Error;
+    const phase:
+      | "checking"
+      | "blocked"
+      | "ready"
+      | "running"
+      | "failed"
+      | "done" = ended
+      ? "done"
+      : started
+        ? "running"
+        : !ranPreFlightChecks
+          ? "checking"
+          : !isError
+            ? "ready"
+            : // the preflight checks stop for good once a payout has started
+              allowPreFlightChecks
+              ? "blocked"
+              : "failed";
+
+    const badge: Record<typeof phase, { tone: Tone; label: string }> = {
+      checking: { tone: "neutral", label: "Checking" },
+      blocked: { tone: "danger", label: "Can't pay yet" },
+      ready: { tone: "accent", label: "Ready" },
+      running: {
+        tone: "accent",
+        label: batchMax
+          ? `Batch ${Math.min(batchCurrent + 1, batchMax)} / ${batchMax}`
+          : "Building",
+      },
+      failed: { tone: "danger", label: "Stopped" },
+      done: isError
+        ? { tone: "warn", label: "Paid, with an error" }
+        : { tone: "ok", label: "Done" },
+    };
+
+    // One line in the footer on what happens next.
+    const nextLine = {
+      checking: "Checking your wallet covers the airdrop and fees…",
+      blocked: "Your wallet can't cover this payout yet, see above.",
+      ready:
+        status.title === "Insufficient recipients"
+          ? `${totalUnderMin.wallets} wallet(s) under ${ADA["SYMBOL"]}${MIN_ADA_PER_WALLET} are skipped unless you round them up.`
+          : "Next: your wallet asks you to sign each batch.",
+      running: !batchMax
+        ? "Building the transactions. Keep this window open."
+        : batchCurrent >= batchMax
+          ? "Every batch is submitted. Saving the history…"
+          : `Sign batch ${batchCurrent + 1} of ${batchMax} in your wallet. Keep this window open.`,
+      failed: paidCount
+        ? `${paidCount} wallet(s) paid. Build TXs again to continue.`
+        : "Nothing was sent. Build TXs again to retry.",
+      done: isError
+        ? "Every wallet is paid, but see the error above. Download the receipt, then Finish."
+        : "Every transaction is submitted. Download the receipt, then Finish.",
+    }[phase];
+
     return (
       <>
-        <FlexColumn $gap={16} style={{ width: "100%", alignItems: "unset" }}>
-          <SectionTitle
-            title="Airdrop Payout"
-            description={`${totalAmount} to airdrop • ${serviceFee} • ${processedRecipients.length - totalUnderMin.wallets}${
-              !!totalUnderMin.wallets ? `/${processedRecipients.length}` : ""
-            } wallets`}
-            actionButton={
-              ended ? (
-                <Button
-                  variant="tertiary"
-                  onClick={downloadReceipt}
-                  style={{ textDecoration: "none" }}
-                >
-                  <DownloadIcon size={24} fill={theme.text.success} />
-                  <Text color={theme.text.success} family="secondary">
-                    Download Receipt
-                  </Text>
-                </Button>
-              ) : (
-                <Button
-                  variant="tertiary"
-                  disabled={!ranPreFlightChecks || started || ended}
-                  onClick={() => {
-                    runPayout();
-                  }}
-                  style={{
-                    textDecoration: "none",
-                    backgroundColor:
-                      theme.colors.majestic_blue_soft +
-                      Theme.opacity.hex["030"],
-                  }}
-                >
-                  <TransactionIcon size={24} fill={theme.text.default} />
-                  <Text color={theme.text.default} family="secondary">
-                    Build TXs
-                  </Text>
-                </Button>
-              )
-            }
-          />
-          {started && !ended ? (
-            <div style={{ width: "100%" }}>
-              <NotificationNote
-                type={StatusType.Warning}
-                title="Having issues?"
-                message="ADA Drop isn't stable yet, you can use Bad Labs"
-                action={{
-                  label: "Go to Bad Labs",
-                  onClick: () =>
-                    window.open(
-                      "https://bad-labs.vercel.app/airdrops",
-                      "_blank",
-                      "noopener,noreferrer",
-                    ),
-                }}
-              />
-            </div>
-          ) : null}
-          {ended && status.type !== StatusType.Error && (
-            <div style={{ width: "100%" }}>
-              <NotificationNote
-                type={StatusType.Success}
-                title="Airdrop complete"
-                message="You can download a copy of the receipt"
-              />
-            </div>
-          )}
-          {(!!status.title || !!status.message) && (
-            <div style={{ width: "100%" }}>
-              <NotificationNote
-                type={status.type}
-                title={status.title}
-                message={status.message}
-              />
-            </div>
-          )}
-          {status.title === "Insufficient recipients" && (
+        <StepHeading
+          title="Airdrop Payout"
+          description={
+            <>
+              <span className="font-mono text-fg">{totalAmount}</span> to
+              airdrop ·{" "}
+              <span className="font-mono text-fg">{serviceFeeAda}</span> service
+              fee · <span className="font-mono text-fg">{walletsLabel}</span>{" "}
+              wallets
+            </>
+          }
+          action={
+            <Badge tone={badge[phase].tone} dot className="mt-1.5">
+              {badge[phase].label}
+            </Badge>
+          }
+        />
+
+        {/* The step's one primary action lives in the modal footer, always in view; Finish shows once it's done. */}
+        <FooterAction holdNext={!ended}>
+          <p
+            className="min-w-48 flex-1 text-xs leading-snug text-muted max-sm:min-w-0 max-sm:basis-full"
+          >
+            {nextLine}
+          </p>
+          {ended ? (
             <Button
-              onClick={() => setWarn({ isOpen: true, stakeKey: "" })}
-              variant="secondary"
-              style={{ width: "100%", textDecoration: "none" }}
+              size="lg"
+              className="text-ok"
+              leading={<DownloadIcon />}
+              onClick={downloadReceipt}
             >
-              <PlusIcon fill={theme.text.secondary} />
-              <Text color={theme.text.secondary} family="secondary">
-                {`Round up to ${ADA["SYMBOL"]}${MIN_ADA_PER_WALLET} for ${totalUnderMin.wallets} recipients`}
-              </Text>
+              Download Receipt
+            </Button>
+          ) : (
+            <Button
+              size="lg"
+              variant="primary"
+              // spinner while the preflight checks run
+              leading={
+                ranPreFlightChecks ? (
+                  <SendIcon />
+                ) : (
+                  <Spinner className="size-3.5" label="Running preflight checks" />
+                )
+              }
+              loading={started}
+              disabled={!ranPreFlightChecks || started || ended}
+              onClick={() => {
+                runPayout();
+              }}
+            >
+              {!started
+                ? "Build TXs"
+                : !batchMax
+                  ? "Building TXs…"
+                  : batchCurrent >= batchMax
+                    ? "Saving…"
+                    : `Signing ${batchCurrent + 1} of ${batchMax}…`}
             </Button>
           )}
-        </FlexColumn>
+        </FooterAction>
+
+        {phase === "ready" && !status.message && (
+          <Callout className="w-full" title="Ready to pay">
+            Check the list below, then click Build TXs at the bottom. Your
+            wallet asks you to sign each batch.
+          </Callout>
+        )}
+
+        {ended && status.type !== StatusType.Error && (
+          <Callout className="w-full" tone="ok" title="Airdrop complete">
+            Download the receipt, then click Finish
+          </Callout>
+        )}
+        <StatusNote
+          type={status.type}
+          title={status.title}
+          message={status.message}
+        />
+        {status.title === "Insufficient recipients" && (
+          <Button
+            size="lg"
+            className="w-full"
+            leading={<PlusIcon />}
+            onClick={() => setWarn({ isOpen: true, stakeKey: "" })}
+          >
+            {`Round up to ${ADA["SYMBOL"]}${MIN_ADA_PER_WALLET} for ${totalUnderMin.wallets} recipients`}
+          </Button>
+        )}
 
         {progress.batch?.max ? (
-          <ProgressBar
-            label="TX Batches"
-            max={progress.batch.max}
-            current={progress.batch.current}
-          />
+          <div className="flex w-full flex-col gap-2">
+            <div className="flex justify-between gap-3 text-xs">
+              <span className="text-muted">TX batches</span>
+              <span className="font-mono">
+                {progress.batch.current} / {progress.batch.max}
+              </span>
+            </div>
+            <SegmentedProgress label="TX batches" segments={batchSegments} />
+          </div>
         ) : null}
 
-        <div style={{ width: "100%" }}>
-          <InteractiveTable
-            columns={[
-              { key: "status", title: "" },
-              { key: "amount", title: "Amount" },
-              { key: "stakeKey", title: "Stake Key" },
-              { key: "txHash", title: "Tx Hash" },
-            ]}
-            rows={rows}
-          />
+        <div className="w-full overflow-hidden rounded-[10px] border border-line">
+          <Table
+            minWidth={520}
+            className="[&_tbody_tr:last-child>td]:border-b-0"
+          >
+            <THead className="bg-surface-2">
+              <tr>
+                <TH className="w-14">
+                  <span className="sr-only">Status</span>
+                </TH>
+                <TH>Amount</TH>
+                <TH>Stake Key</TH>
+                <TH>Tx Hash</TH>
+              </tr>
+            </THead>
+            <tbody>
+              {rows.map((row, i) => (
+                <TR key={`${row.stakeKey}-${i}`}>
+                  <TD className="w-14">
+                    <span className="flex items-center gap-1">
+                      <RowStatus status={row.status} text={row.statusText} />
+                      {row.status === StatusType.Error && (
+                        <IconButton
+                          aria-label={`Round up to ${ADA["SYMBOL"]}${MIN_ADA_PER_WALLET} for this wallet`}
+                          size="sm"
+                          variant="ghost"
+                          className="text-accent"
+                          onClick={() =>
+                            setWarn({ isOpen: true, stakeKey: row.stakeKey })
+                          }
+                        >
+                          <PlusIcon />
+                        </IconButton>
+                      )}
+                    </span>
+                  </TD>
+                  <TD mono>{row.amount}</TD>
+                  <TD mono muted title={row.stakeKey}>
+                    {row.stakeKeyShort}
+                  </TD>
+                  <TD mono muted={!row.txHash} title={row.txHash || undefined}>
+                    {row.txHashShort}
+                  </TD>
+                </TR>
+              ))}
+            </tbody>
+          </Table>
         </div>
 
-        <WarningModal
-          isOpen={warn.isOpen}
-          noOverlay
+        <Summary>
+          <SummaryPanel
+            rows={[
+              { label: "Method", value: defaultData.airdropMethod },
+              { label: "Token", value: ticker },
+              { label: "Recipients", value: walletsLabel },
+              { label: "Per wallet", value: perWallet },
+              { label: "Service fee", value: serviceFeeAda },
+              {
+                label: "Paying from",
+                value: (
+                  <span title={stakeKey}>
+                    {truncateStringInMiddle(stakeKey, 7)}
+                  </span>
+                ),
+              },
+            ]}
+            total={`${totalAmount} + ${serviceFeeAda}`}
+            totalHint="Network fees not included"
+            note="The list is final on this step, so Back is locked: to change it, cancel and start over. Keep this window open until every batch confirms."
+          />
+        </Summary>
+
+        <ConfirmPopup
+          open={warn.isOpen}
           title={`Round up to ${ADA["SYMBOL"]}${MIN_ADA_PER_WALLET} ${warn.stakeKey ? "for this wallet" : `for all ${totalUnderMin.wallets} wallets`}?`}
           description={warn.stakeKey}
           note={
-            warn.isOpen
-              ? {
-                  type: StatusType.Warning,
-                  title: "",
-                  message: `This will increase the total pool size by ${ADA["SYMBOL"]}${formatTokenAmountFromChain(
-                    warn.stakeKey
-                      ? MIN_LOVELACES_PER_WALLET -
-                          (processedRecipients.find(
-                            (x) => x.stakeKey === warn.stakeKey,
-                          )?.payout || 0)
-                      : totalUnderMin.amount,
-                    ADA["DECIMALS"],
-                    false,
-                  )}!`,
-                }
-              : undefined
+            warn.isOpen ? (
+              <Callout tone="warn">
+                {`This will increase the total pool size by ${ADA["SYMBOL"]}${formatTokenAmountFromChain(
+                  warn.stakeKey
+                    ? MIN_LOVELACES_PER_WALLET -
+                        (processedRecipients.find(
+                          (x) => x.stakeKey === warn.stakeKey,
+                        )?.payout || 0)
+                    : totalUnderMin.amount,
+                  ADA["DECIMALS"],
+                  false,
+                )}!`}
+              </Callout>
+            ) : undefined
           }
-          approveButton={{
-            text: `Yes (${String.fromCodePoint(0x21b5)})`,
-            variant: "warning",
-            onClick: () => {
-              setProcessedRecipients((prev) =>
-                prev.map((item) =>
-                  (!!warn.stakeKey && item.stakeKey === warn.stakeKey) ||
-                  (!warn.stakeKey && item.payout < MIN_LOVELACES_PER_WALLET)
-                    ? {
-                        ...item,
-                        payout: MIN_LOVELACES_PER_WALLET,
-                      }
-                    : item,
-                ),
-              );
-              setWarn({ isOpen: false, stakeKey: "" });
-            },
+          approveText="Yes"
+          denyText="No"
+          onApprove={() => {
+            setProcessedRecipients((prev) =>
+              prev.map((item) =>
+                (!!warn.stakeKey && item.stakeKey === warn.stakeKey) ||
+                (!warn.stakeKey && item.payout < MIN_LOVELACES_PER_WALLET)
+                  ? {
+                      ...item,
+                      payout: MIN_LOVELACES_PER_WALLET,
+                    }
+                  : item,
+              ),
+            );
+            setWarn({ isOpen: false, stakeKey: "" });
           }}
-          denyButton={{
-            text: "No",
-            onClick: () => {
-              setWarn({ isOpen: false, stakeKey: "" });
-            },
+          onDeny={() => {
+            setWarn({ isOpen: false, stakeKey: "" });
           }}
         />
       </>

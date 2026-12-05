@@ -1,40 +1,36 @@
-import React, { Fragment, useMemo, useRef, useState } from 'react'
-import Image from 'next/image'
-import { useAirdrops } from '@/hooks'
-import styled from 'styled-components'
-import Theme from '@odigos/ui-kit/theme'
+import React, { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { useWallet } from '@meshsdk/react'
-import { PlusIcon } from '@odigos/ui-kit/icons'
-import { useKeyDown } from '@odigos/ui-kit/hooks'
+import { useKeyDown } from '@/hooks/useKeyDown'
 import { INIT_AIRDROP_SETTINGS } from '@/constants'
 import { HoldersJourney } from './journeys/holders'
-import { deepClone } from '@odigos/ui-kit/functions'
+import { deepClone } from '@/functions/deepClone'
 import { AirdropMethod } from './steps/airdrop-method'
 import { DelegatorsJourney } from './journeys/delegators'
+import { DrepDelegatorsJourney } from './journeys/drep-delegators'
 import { CustomListJourney } from './journeys/custom-list'
 
 import { AirdropMethodType, type FormRef, type PayoutRecipient, type AirdropSettings } from '@/@types'
-import { Button, FlexColumn, FlexRow, Modal, NavigationButtons, Stepper, Text, Tooltip, WarningModal } from '@odigos/ui-kit/components'
+import { Button as UiButton, Dialog, IconButton, CloseIcon, Stepper, cn, useTheme } from '@/ui'
+import { createModalHandlers } from '@/ui/use-modal'
+import { FooterSlotProvider, SummaryLayout } from './summary-panel'
+import { UNPICKED_STEPS, flowOf, isBackLocked } from './flows'
+import { BeforeYouStart } from './before-you-start'
+import { isUnfrackPromptSkipped } from './helpers/unfrack-reminder'
+import { createStepGuard } from './helpers/step-guard'
 
-export const ModalBody = styled.div`
-  width: 640px;
-  height: calc(100vh - 350px);
-  overflow-y: scroll;
-`
+interface NewAirdropProps {
+  /** The button that opens the flow; `start` opens the Unfrack prompt, or the flow when that is remembered as ignored. The caller checks the wallet. */
+  renderTrigger: (start: () => void) => ReactNode
+  /** Called after "Finish". */
+  onFinished?: () => void
+}
 
-const SideMenuWrapper = styled.div`
-  border-right: 1px solid ${({ theme }) => theme.colors.border};
-  padding: 32px;
-  width: 200px;
-  @media (max-width: 1050px) {
-    display: none;
-  }
-`
-
-export const NewAirdrop = () => {
-  const theme = Theme.useTheme()
-  const { connected } = useWallet()
-  const { refetch } = useAirdrops()
+export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
+  // the console surfaces follow the page's theme
+  const { theme } = useTheme()
+  // Still subscribed so this re-renders on wallet changes exactly as before #69 (the removed default trigger read it).
+  useWallet()
 
   const [isOpen, setIsOpen] = useState(false)
   const toggleIsOpen = () => setIsOpen((prev) => !prev)
@@ -44,6 +40,8 @@ export const NewAirdrop = () => {
 
   const [isUnfrackOpen, setIsUnfrackOpen] = useState(false)
   const toggleIsUnfrackOpen = () => setIsUnfrackOpen((prev) => !prev)
+  // "Remember for 30 days" opens the flow directly
+  const start = () => (isUnfrackPromptSkipped() ? setIsOpen(true) : toggleIsUnfrackOpen())
 
   const [step, setStep] = useState(1)
   const incrementStep = () => setStep((prev) => prev + 1)
@@ -57,215 +55,240 @@ export const NewAirdrop = () => {
 
   const [payoutRecipients, setPayoutRecipients] = useState<PayoutRecipient[]>([])
 
-  const handleClose = () => {
+  // set by "Run snapshot": from then on Back stays locked on the snapshot step
+  const [snapshotStarted, setSnapshotStarted] = useState(false)
+  const onSnapshotStart = () => setSnapshotStarted(true)
+
+  // "Finish": nothing to confirm
+  const resetAndClose = () => {
     // reset data
     setStep(1)
     setSettings(deepClone<AirdropSettings>(INIT_AIRDROP_SETTINGS))
     setPayoutRecipients([])
+    setSnapshotStarted(false)
 
     // close modal
-    toggleIsWarningOpen()
-    toggleIsOpen()
+    setIsOpen(false)
   }
 
+  // "Yes" in the cancel dialog
+  const handleClose = () => {
+    setIsWarningOpen(false)
+    resetAndClose()
+  }
+
+  const flow = flowOf(settings.airdropMethod)
+
   const stepData = useMemo(() => {
-    if (step === 1)
-      return [
-        { stepNumber: 1, title: 'Airdrop Method' },
-        { stepNumber: 2, title: 'Choose Token' },
-        { stepNumber: 4, title: '...' },
-      ]
+    if (step === 1) return UNPICKED_STEPS
 
-    switch (settings.airdropMethod) {
-      case AirdropMethodType.HolderSnapshot:
-        return [
-          { stepNumber: 1, title: 'Airdrop Method' },
-          { stepNumber: 2, title: 'Choose Token' },
-          { stepNumber: 3, title: 'Policy IDs' },
-          { stepNumber: 4, title: 'Blacklist' },
-          { stepNumber: 5, title: 'Run Snapshot' },
-          { stepNumber: 6, title: 'Run Payout' },
-        ]
+    return flow?.steps.map((title, i) => ({ stepNumber: i + 1, title })) || []
+  }, [step, flow])
 
-      case AirdropMethodType.DelegatorSnapshot:
-        return [
-          { stepNumber: 1, title: 'Airdrop Method' },
-          { stepNumber: 2, title: 'Choose Token' },
-          { stepNumber: 3, title: 'Stake Pools' },
-          { stepNumber: 4, title: 'Blacklist' },
-          { stepNumber: 5, title: 'Run Snapshot' },
-          { stepNumber: 6, title: 'Run Payout' },
-        ]
+  // A locked step hides Back rather than showing a dead button; the step says why.
+  const backLocked = isBackLocked(flow, step, snapshotStarted)
 
-      case AirdropMethodType.CustomList:
-        return [
-          { stepNumber: 1, title: 'Airdrop Method' },
-          { stepNumber: 2, title: 'Choose Token' },
-          { stepNumber: 3, title: 'Load File' },
-          { stepNumber: 4, title: 'Run Payout' },
-        ]
+  // A step can hold Next / Finish while it has its own action in the footer (the payout, until every tx is submitted).
+  const [footerSlot, setFooterSlot] = useState<HTMLElement | null>(null)
+  const [nextHeld, setNextHeld] = useState(false)
+  const footer = useMemo(() => ({ slot: footerSlot, holdNext: setNextHeld }), [footerSlot])
 
-      default:
-        return []
-    }
-  }, [step, settings.airdropMethod])
+  const nextDisabled = nextHeld
 
-  const backDisabled =
-    step === 1 ||
-    (settings.airdropMethod === AirdropMethodType.HolderSnapshot && [5, 6].includes(step)) ||
-    (settings.airdropMethod === AirdropMethodType.DelegatorSnapshot && [5, 6].includes(step)) ||
-    (settings.airdropMethod === AirdropMethodType.CustomList && [4].includes(step))
+  const nextIsComplete = !!flow && step === flow.steps.length
 
-  const nextDisabled = false
-
-  const nextIsComplete =
-    (settings.airdropMethod === AirdropMethodType.HolderSnapshot && step === 6) ||
-    (settings.airdropMethod === AirdropMethodType.DelegatorSnapshot && step === 6) ||
-    (settings.airdropMethod === AirdropMethodType.CustomList && step === 4)
+  // One step forward at a time: a second Enter / Next / card click while a step's check is pending,
+  // or before the next step has rendered, is ignored (#128). Freed once the shown step changes.
+  const [stepGuard] = useState(createStepGuard)
+  useEffect(() => {
+    stepGuard.settle()
+  }, [step, isOpen, stepGuard])
 
   const onNext = () => {
     if (nextDisabled) return
 
-    formRef.current?.validate().then((isOk) => {
-      if (isOk) {
+    void stepGuard.check(
+      () => formRef.current?.validate() ?? Promise.resolve(false),
+      () => {
         if (step === 1) {
           // reset when swithching methods
           setSettings({ ...deepClone<AirdropSettings>(INIT_AIRDROP_SETTINGS), ...formRef.current.getData() })
           setPayoutRecipients([])
+          setSnapshotStarted(false)
         } else if (nextIsComplete) {
-          handleClose()
-          refetch()
+          resetAndClose()
+          onFinished?.()
+          return // the reset already put the flow on step 1
         } else {
           setSettings((prev) => ({ ...prev, ...formRef.current.getData() }))
         }
 
         incrementStep()
       }
-    })
+    )
   }
 
+  // Step 1: a method card starts its flow at once, from fresh settings (what "Next" does there)
+  const onPick = (airdropMethod: AirdropMethodType) => {
+    if (!stepGuard.hold()) return
+
+    setSettings({ ...deepClone<AirdropSettings>(INIT_AIRDROP_SETTINGS), airdropMethod })
+    setPayoutRecipients([])
+    setSnapshotStarted(false)
+    incrementStep()
+  }
+
+  // Enter confirms the cancel dialog (registered before "Next", same order as before)
+  useKeyDown({ active: isWarningOpen, key: 'Enter' }, handleClose)
   useKeyDown({ active: isOpen, key: 'Enter' }, onNext)
+  useKeyDown({ active: isOpen && !isWarningOpen, key: 'Escape' }, toggleIsWarningOpen)
+
+  // only a press that starts and ends on the scrim asks to cancel (not a text selection dragged out of an input)
+  const pressedScrim = useRef(false)
+  const scrimHandlers = () => createModalHandlers({ open: isOpen, dismissible: true, onClose: toggleIsWarningOpen }, pressedScrim)
+
+  const currentStepIndex = Math.max(
+    0,
+    stepData.findIndex(({ stepNumber }) => stepNumber === step)
+  )
+  const themeClass = theme
 
   return (
     <Fragment>
-      <Tooltip text={!connected ? 'Wallet must be connected to process a new airdrop' : ''}>
-        <Button
-          variant='primary'
-          onClick={() => {
-            // toggleIsOpen()
-            toggleIsUnfrackOpen()
-          }}
-          disabled={!connected}
-        >
-          <PlusIcon fill={!connected ? theme.text.secondary : theme.text.primary} size={20} />
-          {'New Airdrop'}
-        </Button>
-      </Tooltip>
+      {renderTrigger(start)}
 
-      <Modal
-        isOpen={isOpen}
-        onClose={toggleIsWarningOpen}
-        header={{ title: 'New Airdrop' }}
-        actionComponent={
-          <NavigationButtons
-            buttons={[
-              {
-                variant: 'primary',
-                label: 'Back',
-                disabled: backDisabled,
-                onClick: decrementStep,
-              },
-              {
-                variant: 'primary',
-                label: `${nextIsComplete ? 'Finish' : 'Next'} (${String.fromCodePoint(0x21b5)})`,
-                disabled: nextDisabled,
-                onClick: onNext,
-              },
-            ]}
-          />
-        }
-      >
-        <div style={{ display: 'flex' }}>
-          <SideMenuWrapper>
-            <Stepper currentStep={step} data={stepData} />
-          </SideMenuWrapper>
-
-          <ModalBody style={{ padding: '32px' }}>
-            <FlexColumn $gap={16}>
-              {step === 1 ? (
-                <AirdropMethod ref={formRef} defaultData={settings} />
-              ) : settings.airdropMethod === AirdropMethodType.HolderSnapshot ? (
-                <HoldersJourney
-                  ref={formRef}
-                  step={step}
-                  defaultData={settings}
-                  payoutRecipients={payoutRecipients}
-                  setPayoutRecipients={setPayoutRecipients}
-                />
-              ) : settings.airdropMethod === AirdropMethodType.DelegatorSnapshot ? (
-                <DelegatorsJourney
-                  ref={formRef}
-                  step={step}
-                  defaultData={settings}
-                  payoutRecipients={payoutRecipients}
-                  setPayoutRecipients={setPayoutRecipients}
-                />
-              ) : settings.airdropMethod === AirdropMethodType.CustomList ? (
-                <CustomListJourney
-                  ref={formRef}
-                  step={step}
-                  defaultData={settings}
-                  payoutRecipients={payoutRecipients}
-                  setPayoutRecipients={setPayoutRecipients}
-                />
-              ) : null}
-            </FlexColumn>
-          </ModalBody>
-        </div>
-      </Modal>
-
-      <WarningModal
-        isOpen={isWarningOpen}
-        noOverlay
-        title='Cancel Airdrop'
-        description='Are you sure you want to cancel this airdrop?'
-        approveButton={{ text: `Yes (${String.fromCodePoint(0x21b5)})`, variant: 'danger', onClick: handleClose }}
-        denyButton={{ text: 'No', onClick: toggleIsWarningOpen }}
-      />
-
-      <Modal isOpen={isUnfrackOpen} onClose={toggleIsUnfrackOpen}>
-        <FlexColumn
-          $gap={24}
-          style={{
-            padding: '24px',
-            borderRadius: '32px',
-            backgroundColor: theme.darkMode ? theme.colors.secondary : theme.colors.primary,
-            alignItems: 'center',
-          }}
-        >
-          <Image src='/assets/unfrack.svg' alt='' width={556.31} height={143.15} />
-
-          <Text color={theme.darkMode ? theme.colors.primary : theme.colors.secondary}>
-            We recommend unfracking your wallet before running an airdrop.
-          </Text>
-
-          <FlexRow>
-            <Button variant='tertiary' onClick={() => window.open('https://unfrack.it', '_blank', 'noopener noreferrer')}>
-              {'Unfrack.it'}
-            </Button>
-
-            <Button
-              variant='tertiary'
-              onClick={() => {
-                toggleIsUnfrackOpen()
-                toggleIsOpen()
-              }}
+      {/* Not a native <dialog>: the payout step's own popups render into <body> and must stay above this. */}
+      {isOpen &&
+        createPortal(
+          <div className={cn('console contents', themeClass)}>
+            <div
+              className='fixed inset-0 z-[999] flex items-center justify-center bg-scrim'
+              onPointerDown={(e) => scrimHandlers().onPointerDown(e)}
+              onClick={(e) => scrimHandlers().onClick(e)}
             >
-              {'Ignore'}
-            </Button>
-          </FlexRow>
-        </FlexColumn>
-      </Modal>
+              <div
+                role='dialog'
+                aria-modal='true'
+                aria-label='New airdrop'
+                data-id='modal-New-Airdrop'
+                onClick={(e) => e.stopPropagation()}
+                className='flex h-[min(740px,calc(100dvh-32px))] w-[min(1120px,calc(100vw-32px))] animate-pop-in flex-col overflow-hidden rounded-[14px] border border-line bg-surface shadow-[0_40px_100px_var(--c-shadow)] max-sm:h-dvh max-sm:w-screen max-sm:rounded-none max-sm:border-0'
+              >
+                <div className='flex min-h-[52px] shrink-0 items-center gap-3 border-b border-line px-[18px] py-2'>
+                  <span className='text-sm font-semibold whitespace-nowrap'>New airdrop</span>
+                  <Stepper steps={stepData.map(({ title }) => title)} current={currentStepIndex} className='max-md:hidden!' />
+                  <span className='text-xs text-muted md:hidden'>
+                    <span className='font-mono text-accent'>{String(step).padStart(2, '0')}</span> {stepData[currentStepIndex]?.title}
+                  </span>
+                  <span className='flex-1' />
+                  {step > 1 && <span className='text-xs text-muted max-lg:hidden'>{settings.airdropMethod}</span>}
+                  <IconButton aria-label='Cancel airdrop' size='sm' variant='ghost' className='border border-line' onClick={toggleIsWarningOpen}>
+                    <CloseIcon />
+                  </IconButton>
+                </div>
+
+                <FooterSlotProvider value={footer}>
+                <SummaryLayout>
+                  <div className='mx-auto flex w-full max-w-[680px] flex-col items-center gap-4'>
+                    {step === 1 ? (
+                      <AirdropMethod ref={formRef} defaultData={settings} onPick={onPick} />
+                    ) : settings.airdropMethod === AirdropMethodType.Holders ? (
+                      <HoldersJourney
+                        ref={formRef}
+                        step={step}
+                        defaultData={settings}
+                        payoutRecipients={payoutRecipients}
+                        setPayoutRecipients={setPayoutRecipients}
+                        onSnapshotStart={onSnapshotStart}
+                      />
+                    ) : settings.airdropMethod === AirdropMethodType.PoolDelegators ? (
+                      <DelegatorsJourney
+                        ref={formRef}
+                        step={step}
+                        defaultData={settings}
+                        payoutRecipients={payoutRecipients}
+                        setPayoutRecipients={setPayoutRecipients}
+                        onSnapshotStart={onSnapshotStart}
+                      />
+                    ) : settings.airdropMethod === AirdropMethodType.DrepDelegators ? (
+                      <DrepDelegatorsJourney
+                        ref={formRef}
+                        step={step}
+                        defaultData={settings}
+                        payoutRecipients={payoutRecipients}
+                        setPayoutRecipients={setPayoutRecipients}
+                        onSnapshotStart={onSnapshotStart}
+                      />
+                    ) : settings.airdropMethod === AirdropMethodType.CustomList ? (
+                      <CustomListJourney
+                        ref={formRef}
+                        step={step}
+                        defaultData={settings}
+                        payoutRecipients={payoutRecipients}
+                        setPayoutRecipients={setPayoutRecipients}
+                      />
+                    ) : null}
+                  </div>
+                </SummaryLayout>
+
+                <div className='flex min-h-[60px] shrink-0 items-center gap-2.5 border-t border-line px-[18px] py-3 max-sm:flex-wrap'>
+                  <UiButton size='lg' variant='ghost' onClick={toggleIsWarningOpen}>
+                    Cancel
+                  </UiButton>
+                  {/* on phones a step's line and action take their own row above Cancel / Finish */}
+                  <div
+                    ref={setFooterSlot}
+                    className='flex min-w-0 flex-1 flex-wrap items-center justify-end gap-x-2.5 gap-y-2 max-sm:order-first max-sm:basis-full max-sm:empty:hidden'
+                  />
+                  <span className='flex-1 sm:hidden' />
+                  {!backLocked && (
+                    <UiButton size='lg' disabled={step === 1} onClick={decrementStep}>
+                      Back
+                    </UiButton>
+                  )}
+                  {!nextHeld && (
+                    <UiButton size='lg' variant='primary' kbd={String.fromCodePoint(0x21b5)} onClick={onNext}>
+                      {nextIsComplete ? 'Finish' : 'Next'}
+                    </UiButton>
+                  )}
+                </div>
+                </FooterSlotProvider>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      <div className={cn('console contents', themeClass)}>
+        <Dialog
+          open={isWarningOpen}
+          onClose={toggleIsWarningOpen}
+          size='sm'
+          title='Cancel Airdrop'
+          footer={
+            <>
+              <span className='flex-1' />
+              <UiButton size='lg' onClick={toggleIsWarningOpen}>
+                No
+              </UiButton>
+              <UiButton size='lg' variant='danger' kbd={String.fromCodePoint(0x21b5)} onClick={handleClose}>
+                Yes
+              </UiButton>
+            </>
+          }
+        >
+          <p className='text-muted'>Are you sure you want to cancel this airdrop?</p>
+        </Dialog>
+
+        <BeforeYouStart
+          open={isUnfrackOpen}
+          onClose={toggleIsUnfrackOpen}
+          onIgnore={() => {
+            toggleIsUnfrackOpen()
+            toggleIsOpen()
+          }}
+        />
+      </div>
     </Fragment>
   )
 }

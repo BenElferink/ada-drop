@@ -1,0 +1,354 @@
+/*
+ * Console design system: Tailwind v4 + theme tokens.
+ *
+ * Tailwind's preflight is intentionally NOT imported: screens opt in to the Console base
+ * styles by wrapping their root in `.console`.
+ */
+@layer theme, base, components, utilities;
+
+@import 'tailwindcss/theme.css' layer(theme);
+@import 'tailwindcss/utilities.css' layer(utilities) source(none);
+
+@source '../';
+
+/* `dark:` follows the class set on <html> (see src/ui/theme.tsx), not the media query. */
+@custom-variant dark (&:where(.dark, .dark *):where(:not(.light, .light *)));
+
+/* ---------- Tokens ---------- */
+
+:root,
+.light {
+  --c-bg: #fafaf9;
+  --c-surface: #ffffff;
+  --c-surface-2: #f3f2f0;
+  --c-line: #e7e5e4;
+  --c-fg: #1c1917;
+  --c-muted: #57534e;
+  --c-accent: #b45309;
+  --c-on-accent: #ffffff;
+  --c-accent-soft: rgb(180 83 9 / 0.09);
+  --c-ok: #15803d;
+  --c-ok-soft: rgb(21 128 61 / 0.09);
+  --c-warn: #a16207;
+  --c-warn-soft: rgb(161 98 7 / 0.09);
+  --c-danger: #b91c1c;
+  --c-on-danger: #ffffff;
+  --c-danger-soft: rgb(185 28 28 / 0.08);
+  --c-hover: #f5f5f4;
+  --c-sel: #fdf6ec;
+  --c-scrim: rgb(28 25 23 / 0.35);
+  --c-shadow: rgb(28 25 23 / 0.12);
+  /* Neon tail (src/ui/neon-tail.tsx): on a light page the brightest amber is the accent itself. */
+  --c-neon: #d97706;
+  --c-neon-head: #b45309;
+}
+
+.dark {
+  --c-bg: #0a0a0a;
+  --c-surface: #111111;
+  --c-surface-2: #181818;
+  --c-line: #262626;
+  --c-fg: #ededed;
+  --c-muted: #a1a1a1;
+  --c-accent: #f5a524;
+  --c-on-accent: #1a1100;
+  --c-accent-soft: rgb(245 165 36 / 0.12);
+  --c-ok: #45d483;
+  --c-ok-soft: rgb(69 212 131 / 0.12);
+  --c-warn: #facc15;
+  --c-warn-soft: rgb(250 204 21 / 0.1);
+  --c-danger: #f87171;
+  --c-on-danger: #1a0505;
+  --c-danger-soft: rgb(248 113 113 / 0.12);
+  --c-hover: #161616;
+  --c-sel: #1c1a14;
+  --c-scrim: rgb(0 0 0 / 0.7);
+  --c-shadow: rgb(0 0 0 / 0.45);
+  --c-neon: #f5a524;
+  --c-neon-head: #ffe2a8;
+}
+
+@theme inline {
+  --color-bg: var(--c-bg);
+  --color-surface: var(--c-surface);
+  --color-surface-2: var(--c-surface-2);
+  --color-line: var(--c-line);
+  --color-fg: var(--c-fg);
+  --color-muted: var(--c-muted);
+  --color-accent: var(--c-accent);
+  --color-on-accent: var(--c-on-accent);
+  --color-accent-soft: var(--c-accent-soft);
+  --color-ok: var(--c-ok);
+  --color-ok-soft: var(--c-ok-soft);
+  --color-warn: var(--c-warn);
+  --color-warn-soft: var(--c-warn-soft);
+  --color-danger: var(--c-danger);
+  --color-on-danger: var(--c-on-danger);
+  --color-danger-soft: var(--c-danger-soft);
+  --color-hover: var(--c-hover);
+  --color-sel: var(--c-sel);
+  --color-scrim: var(--c-scrim);
+  --color-shadow: var(--c-shadow);
+
+  --font-sans: 'Geist', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Console is dense: 13px body, 11px uppercase labels. */
+  --text-2xs: 11px;
+  --text-2xs--line-height: 16px;
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 13px;
+  --text-sm--line-height: 20px;
+
+  --animate-spin: spin 0.9s linear infinite;
+  --animate-shimmer: shimmer 1.4s ease-in-out infinite;
+  --animate-toast-in: toast-in 160ms ease-out;
+  --animate-sheet-right: sheet-right 180ms ease-out;
+  --animate-sheet-left: sheet-left 180ms ease-out;
+  --animate-sheet-bottom: sheet-bottom 180ms ease-out;
+  --animate-pop-in: pop-in 140ms ease-out;
+}
+
+@keyframes sheet-right {
+  from {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes sheet-left {
+  from {
+    transform: translateX(-100%);
+  }
+}
+
+@keyframes sheet-bottom {
+  from {
+    transform: translateY(100%);
+  }
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+}
+
+@keyframes shimmer {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@keyframes neon-run {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: -100;
+  }
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+/* ---------- Scoped base (opt-in via .console) ---------- */
+
+@layer base {
+  .console {
+    color-scheme: light;
+    background-color: var(--c-bg);
+    color: var(--c-fg);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 20px;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .dark .console,
+  .console.dark {
+    color-scheme: dark;
+  }
+
+  .light .console,
+  .console.light {
+    color-scheme: light;
+  }
+
+  .console *,
+  .console ::before,
+  .console ::after,
+  .console ::backdrop {
+    box-sizing: border-box;
+    border: 0 solid var(--c-line);
+    margin: 0;
+    padding: 0;
+  }
+
+  .console :is(button, input, select, textarea) {
+    font: inherit;
+    color: inherit;
+    background: transparent;
+    letter-spacing: inherit;
+  }
+
+  .console :is(button, [role='button'], label[for], select) {
+    cursor: pointer;
+  }
+
+  .console :disabled {
+    cursor: not-allowed;
+  }
+
+  .console a {
+    color: inherit;
+    text-decoration: inherit;
+  }
+
+  .console :is(ul, ol) {
+    list-style: none;
+  }
+
+  .console :is(h1, h2, h3, h4) {
+    font-size: inherit;
+    font-weight: inherit;
+  }
+
+  .console table {
+    border-collapse: collapse;
+    text-indent: 0;
+  }
+
+  .console :is(img, svg, video) {
+    display: block;
+    vertical-align: middle;
+  }
+
+  .console ::placeholder {
+    color: var(--c-muted);
+    opacity: 1;
+  }
+
+  .console dialog {
+    color: inherit;
+    max-width: none;
+    max-height: none;
+  }
+
+  .console dialog::backdrop {
+    background: var(--c-scrim);
+  }
+
+  /* One focus ring for every interactive element. */
+  .console :focus-visible {
+    outline: 2px solid var(--c-accent);
+    outline-offset: 2px;
+  }
+}
+
+/* ---------- Page-wide rules kept from the removed legacy UI kit (#69) ----------
+ * Unlayered on purpose, exactly as the kit injected them, so every screen renders as before:
+ * hidden scrollbars, `input { all: unset }` (it also beats the layered Tailwind classes on inputs),
+ * the svg transition and the delayed autofill colors. Its Google Font imports went with it: nothing uses those fonts.
+ */
+
+* {
+  -ms-overflow-style: none; /* IE, Edge */
+  scrollbar-width: none; /* Firefox */
+}
+*::-webkit-scrollbar {
+  display: none; /* Chrome, Safari, Opera */
+}
+
+svg {
+  transition: all 0.3s;
+}
+
+input {
+  all: unset;
+}
+
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+input:-webkit-autofill:active {
+  -webkit-transition: all 50000s ease-in-out 0s;
+  transition: all 50000s ease-in-out 0s;
+}
+
+/* ---------- Neon tail (src/ui/neon-tail.tsx) ----------
+ * Unlayered so it beats the page-wide `svg { transition: all }` above.
+ * Each frame only moves stroke-dashoffset on a few thin strokes inside one small, separately
+ * composited SVG layer: no layout, and a paint of a few dashes.
+ */
+
+.neon-tail {
+  position: absolute;
+  overflow: visible;
+  pointer-events: none;
+  fill: none;
+  transition: none;
+  will-change: transform; /* own layer: repainting the dashes doesn't repaint the element under it */
+  contain: layout style;
+}
+
+.neon-tail path {
+  stroke-linecap: butt;
+  animation: neon-run var(--neon-duration) linear var(--neon-delay) var(--neon-iterations);
+}
+
+.neon-tail .neon-glow {
+  stroke: var(--c-neon);
+  stroke-width: 5px;
+  stroke-opacity: 0.16;
+}
+
+.neon-tail .neon-trail {
+  stroke: var(--c-neon);
+  stroke-width: 1.5px;
+  stroke-opacity: 0.18;
+}
+
+.neon-tail .neon-head {
+  stroke: var(--c-neon-head);
+  stroke-width: 2px;
+}
+
+.neon-tail[data-paused] path {
+  animation-play-state: paused;
+}
+
+/* trigger='hover': only while the parent is hovered or keyboard-focused; each hover starts a fresh lap. */
+.neon-tail[data-trigger='hover'] {
+  opacity: 0;
+}
+
+.neon-tail[data-trigger='hover'] path {
+  animation-name: none;
+}
+
+:is(:hover, :focus-visible) > .neon-tail[data-trigger='hover'] {
+  opacity: 1;
+  transition: opacity 200ms ease-out;
+}
+
+:is(:hover, :focus-visible) > .neon-tail[data-trigger='hover'] path {
+  animation-name: neon-run;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .neon-tail {
+    display: none;
+  }
+}

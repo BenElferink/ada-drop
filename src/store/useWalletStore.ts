@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import type { PopulatedToken } from '@/@types'
-import { deepClone } from '@odigos/ui-kit/functions'
+import { deepClone } from '@/functions/deepClone'
 
 export interface IWalletStore {
   tokens: PopulatedToken[]

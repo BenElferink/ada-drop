@@ -1,32 +1,18 @@
-import React, { FC, Fragment, useEffect, useMemo, useState } from 'react'
+import React, { FC, useEffect, useMemo } from 'react'
 import Image from 'next/image'
 import { LINKS } from '@/constants'
-import { WalletIcon } from '@/icons'
-import styled from 'styled-components'
-import Theme from '@odigos/ui-kit/theme'
 import { useConnectedWallet } from '@/hooks'
-import { StatusType } from '@odigos/ui-kit/types'
-import { useNotificationStore } from '@odigos/ui-kit/store'
 import { extractError, truncateStringInMiddle } from '@/functions'
 import { useAddress, useWallet, useWalletList } from '@meshsdk/react'
-import { Button, DataTab, Drawer, FlexColumn, NotificationNote, Text } from '@odigos/ui-kit/components'
+import { Badge, Button, Callout, Dot, Drawer, Skeleton, Spinner, buttonClass, toast } from '@/ui'
+import { Account } from './account'
+import { useWalletDrawer } from './store'
 
-const DRAWER_WIDTH = '600px'
-
-const WideButton = styled(Button)`
-  width: 500px;
-`
-
-const NoteWrapper = styled.div`
-  width: 100%;
-  & > div {
-    width: 100%;
-  }
-`
+export { useWalletDrawer } from './store'
 
 const ConnectButton: FC<{ onClick: () => void }> = ({ onClick }) => {
-  const theme = Theme.useTheme()
   const { connected, name } = useWallet()
+  const connecting = useWalletDrawer((s) => !!s.pendingWalletId)
 
   const address = useAddress()
   const installedWallets = useWalletList()
@@ -34,112 +20,123 @@ const ConnectButton: FC<{ onClick: () => void }> = ({ onClick }) => {
 
   if (connected)
     return (
-      <Button variant='primary' onClick={onClick}>
-        <Image src={walletAppInfo?.icon || ''} alt='' width={20} height={20} priority unoptimized />
-        {truncateStringInMiddle(address, 7) || '...'}
+      <Button onClick={onClick} className='font-mono text-xs' aria-haspopup='dialog'>
+        <Dot tone='ok' label='Connected' className='size-2' />
+        {!!walletAppInfo?.icon && <Image src={walletAppInfo.icon} alt='' width={16} height={16} priority unoptimized />}
+        {truncateStringInMiddle(address, 7) || <Skeleton className='h-3 w-[17ch]' />}
       </Button>
     )
 
   return (
-    <Button variant='primary' onClick={onClick}>
-      <WalletIcon fill={theme.text.primary} size={20} />
-      {'Connect Wallet'}
+    // not disabled while connecting: the drawer stays reachable
+    <Button onClick={onClick} aria-haspopup='dialog' aria-busy={connecting || undefined} className='relative'>
+      {connecting && <Spinner className='absolute inset-0 m-auto' label='Connecting wallet' />}
+      <span className={connecting ? 'opacity-0' : undefined}>Connect wallet</span>
     </Button>
   )
 }
 
-const ErrorNoWallets = () => {
-  return (
-    <FlexColumn $gap={12} style={{ alignItems: 'center' }}>
-      <Text>{'No wallets installed...'}</Text>
-      <WideButton variant='primary' onClick={() => window.open(LINKS['GET_WALLET'], '_blank', 'noopener noreferrer')}>
-        Get a Wallet
-      </WideButton>
-    </FlexColumn>
-  )
-}
+const ErrorNoWallets = () => (
+  <div className='flex flex-col items-center gap-3 px-5 py-10'>
+    <p className='text-muted'>No wallets installed...</p>
+    <a href={LINKS['GET_WALLET']} target='_blank' rel='noopener noreferrer' className={buttonClass({ variant: 'primary', size: 'lg' })}>
+      Get a Wallet
+    </a>
+  </div>
+)
 
 export const ConnectWallet = () => {
-  const { addNotification } = useNotificationStore()
-  const { connect, disconnect, connecting, connected, error } = useWallet()
-  const { stakeKey } = useConnectedWallet()
+  const { connect, disconnect, connecting, connected, error, name } = useWallet()
+  const { stakeKey, lovelaces } = useConnectedWallet()
   const installedWallets = useWalletList()
-
-  const [isOpen, setIsOpen] = useState(false)
-  const toggleIsOpen = (bool?: boolean) => setIsOpen((prev) => (typeof bool === 'boolean' ? bool : !prev))
+  const { isOpen, open, close, pendingWalletId, setPendingWalletId } = useWalletDrawer()
 
   const handleConnect = async (walletId: string) => {
+    setPendingWalletId(walletId)
     try {
       await connect(walletId)
     } catch (e) {
-      addNotification({ type: StatusType.Error, message: extractError(e).message })
+      toast({ unique: true, tone: 'danger', title: extractError(e).message })
+    } finally {
+      setPendingWalletId('')
     }
   }
 
   const handleDisconnect = () => {
     disconnect()
-    addNotification({ type: StatusType.Success, title: 'Wallet disconnected' })
+    toast({ unique: true, tone: 'ok', title: 'Wallet disconnected' })
   }
 
   useEffect(() => {
     if (connected && stakeKey) {
-      addNotification({ type: StatusType.Success, title: 'Wallet connected' })
-      toggleIsOpen(false)
+      toast({ unique: true, tone: 'ok', title: 'Wallet connected' })
+      close()
     }
-  }, [connected, stakeKey, addNotification])
+  }, [connected, stakeKey, close])
 
   useEffect(() => {
-    if (error) addNotification({ type: StatusType.Error, title: 'Failed to connect wallet', message: extractError(error).message })
-  }, [error, addNotification])
+    if (error) toast({ unique: true, tone: 'danger', title: 'Failed to connect wallet', description: extractError(error).message })
+  }, [error])
 
+  // `console contents`: Console styles without adding a box to the header that hosts the button
   return (
-    <Fragment>
-      <ConnectButton onClick={toggleIsOpen} />
+    <div className='console contents'>
+      <ConnectButton onClick={open} />
 
       <Drawer
-        width={DRAWER_WIDTH}
-        isOpen={isOpen}
-        onClose={toggleIsOpen}
-        header={{ title: 'Connect Wallet', icons: [WalletIcon] }}
-        footer={{ isOpen: false }}
+        open={isOpen}
+        onClose={close}
+        title={connected ? 'Wallet' : 'Connect wallet'}
+        footer={
+          connected ? (
+            <Button size='lg' className='w-full' disabled={connecting} onClick={handleDisconnect}>
+              Disconnect
+            </Button>
+          ) : undefined
+        }
       >
-        <FlexColumn $gap={12} style={{ alignItems: 'center' }}>
-          {!installedWallets.length ? (
-            <ErrorNoWallets />
-          ) : (
-            <Fragment>
-              {!!error && (
-                <NoteWrapper>
-                  <NotificationNote type={StatusType.Error} title='Failed to connect wallet' message={extractError(error).message} />
-                </NoteWrapper>
-              )}
+        {!installedWallets.length ? (
+          <ErrorNoWallets />
+        ) : (
+          <>
+            {!!error && (
+              <div className='px-5 pt-4'>
+                <Callout tone='danger' title='Failed to connect wallet'>
+                  {extractError(error).message}
+                </Callout>
+              </div>
+            )}
 
-              {installedWallets
+            {connected && <Account stakeKey={stakeKey} lovelaces={lovelaces} />}
+
+            <ul className='flex flex-col gap-2 px-5 py-4'>
+              {[...installedWallets]
                 .sort((a, b) => a.name.localeCompare(b.name))
-                .map((w) => {
-                  const disabled = connected || connecting
-
-                  return (
-                    <DataTab
-                      key={`wallet-${w.id}`}
-                      title={`${w.name.toLowerCase().replace('wallet', '').trim()}${w.id === 'nufiSnap' ? ' (experimental)' : ''}`}
-                      subTitle={`version: ${w.version}`}
-                      onClick={!disabled ? () => handleConnect(w.id) : undefined}
-                      iconProps={{ iconSrc: w.icon }}
-                      visualProps={{ faded: disabled }}
-                    />
-                  )
-                })}
-
-              {connected && (
-                <WideButton variant='primary' disabled={!connected || connecting} onClick={handleDisconnect}>
-                  Disconnect
-                </WideButton>
-              )}
-            </Fragment>
-          )}
-        </FlexColumn>
+                .map((w) => (
+                  <li key={`wallet-${w.id}`}>
+                    <button
+                      type='button'
+                      disabled={connected || connecting}
+                      onClick={() => handleConnect(w.id)}
+                      className='flex w-full items-center gap-3 rounded-lg border border-line bg-surface px-3 py-2.5 text-left transition-colors enabled:hover:bg-hover disabled:opacity-55'
+                    >
+                      <Image src={w.icon} alt='' width={28} height={28} unoptimized />
+                      <span className='flex min-w-0 flex-1 flex-col'>
+                        <span className='font-medium capitalize'>
+                          {w.name.toLowerCase().replace('wallet', '').trim()}
+                          {w.id === 'nufiSnap' ? ' (experimental)' : ''}
+                        </span>
+                        <span className='font-mono text-2xs text-muted'>version: {w.version}</span>
+                      </span>
+                      {connected && name === w.id && <Badge tone='ok'>Connected</Badge>}
+                      {pendingWalletId === w.id && <Spinner className='size-4 text-accent' label='Connecting' />}
+                    </button>
+                  </li>
+                ))}
+            </ul>
+          </>
+        )}
       </Drawer>
-    </Fragment>
+    </div>
   )
 }

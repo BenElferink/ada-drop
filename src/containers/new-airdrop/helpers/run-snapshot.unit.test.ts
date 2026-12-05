@@ -122,7 +122,7 @@ const scanApi = () => {
 
 const settings = (policy: Partial<AirdropSettings['policies'][number]> = {}): AirdropSettings => ({
   ...structuredClone(INIT_AIRDROP_SETTINGS),
-  airdropMethod: AirdropMethodType.HolderSnapshot,
+  airdropMethod: AirdropMethodType.Holders,
   tokenId: 'lovelace',
   tokenAmount: { onChain: 1_000_000_000, display: 1000, decimals: 6 },
   policies: [{ ...structuredClone(INIT_POLICY_SETTINGS), policyId: POLICY, ...policy }],

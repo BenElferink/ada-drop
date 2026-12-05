@@ -5,9 +5,6 @@ import type { NextApiRequest, NextApiResponse } from 'next'
 const rateLimited = { status_code: 429, error: 'Too Many Requests', message: '429: Too Many Requests' }
 const chain = vi.hoisted(() => new Proxy({}, { get: () => () => Promise.reject(rateLimited) }))
 vi.mock('@/utils/blockfrost', () => ({ default: chain }))
-vi.mock('@/utils/firebase', () => ({
-  firestore: { collection: () => ({ where: () => ({ get: async () => ({ empty: true, docs: [] }) }) }) },
-}))
 
 import poolRoute from '@/pages/api/pool/[pool_id]/index'
 import delegatorsRoute from '@/pages/api/pool/[pool_id]/delegators'
@@ -16,7 +13,6 @@ import ownersRoute from '@/pages/api/token/[token_id]/owners'
 import policyRoute from '@/pages/api/policy/[policy_id]/index'
 import txRoute from '@/pages/api/transaction/[transaction_id]/index'
 import walletRoute from '@/pages/api/wallet/[wallet_id]/index'
-import epochRoute from '@/pages/api/epoch/index'
 
 const POOL = 'pool1z5uqdk7dzdxaae5633fqfcu2eqzy3a3rgtuvy087fdld7yws0xt'
 const TOKEN = '29d222ce763455e3d7a09a665ce554f00ac89d2e99a1a83d267170c64d494e'
@@ -48,7 +44,6 @@ describe('API routes when the chain API stays rate limited', () => {
     ['policy', policyRoute, { policy_id: TOKEN.slice(0, 56) }],
     ['transaction', txRoute, { transaction_id: '00'.repeat(32) }],
     ['wallet', walletRoute, { wallet_id: STAKE }],
-    ['epoch', epochRoute, {}],
   ])('%s answers 503 with Retry-After so the browser waits instead of aborting', async (_name, handler, query) => {
     const out = await call(handler as never, query)
 

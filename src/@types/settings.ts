@@ -1,12 +1,19 @@
 import type { TokenAmount, TokenName } from './token'
-import type { PolicyId, PoolId, StakeKey, TokenId } from './common'
+import type { DrepId, PolicyId, PoolId, StakeKey, TokenId } from './common'
 
 export enum AirdropMethodType {
   EMPTY = '',
-  HolderSnapshot = 'Holder Snapshot',
-  DelegatorSnapshot = 'Delegator Snapshot',
+  Holders = 'Token & NFT Holders',
+  PoolDelegators = 'Stake Pool Delegators',
+  DrepDelegators = 'DRep Delegators',
   CustomList = 'Custom List',
 }
+
+/**
+ * What a policy holds, as far as the policies step can tell from the chain: only NFTs, only fungible tokens, both,
+ * or not known (not looked up yet, the lookup failed, or nothing is minted). It only decides what the step shows.
+ */
+export type PolicyKind = 'nft' | 'token' | 'mixed' | 'unknown'
 
 export interface TokenSelectionSettings {
   tokenId: TokenId
@@ -53,15 +60,15 @@ export interface DelegatorSettings {
   stakePools: PoolId[]
 }
 
+export interface DrepSettings {
+  dreps: DrepId[]
+}
+
 export interface BlacklistSettings {
   blacklistWallets: StakeKey[]
   blacklistTokens: TokenId[]
 }
 
-export interface AirdropSettings extends TokenSelectionSettings, PolicySettings, DelegatorSettings, BlacklistSettings {
+export interface AirdropSettings extends TokenSelectionSettings, PolicySettings, DelegatorSettings, DrepSettings, BlacklistSettings {
   airdropMethod: AirdropMethodType
 }
-
-// export interface HolderAirdrop extends TokenSelectionSettings, PolicySettings, BlacklistSettings {}
-// export interface DelegatorAirdrop extends TokenSelectionSettings, DelegatorSettings, BlacklistSettings {}
-// export interface CustomListAirdrop extends TokenSelectionSettings, BlacklistSettings {}

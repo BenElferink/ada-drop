@@ -1,14 +1,22 @@
-import React from 'react'
-import Theme from '@odigos/ui-kit/theme'
+import React, { type FC, type MouseEventHandler } from 'react'
 import { LIGHT_ADA_COLOR } from '@/constants'
-import { useDarkMode } from '@odigos/ui-kit/store'
-import type { SVG } from '@odigos/ui-kit/types'
+import { useTheme } from '@/ui'
+
+// Kept from the legacy UI for the Console header (#90). The removed UI kit's theme and dark-mode store are
+// replaced by the Console theme; the light-mode colour is the kit's `majestic_blue`.
+const DARK_ADA_COLOR = '#444AD9'
+
+type SVG = FC<{
+  size?: number
+  fill?: string
+  rotate?: number
+  onClick?: MouseEventHandler<SVGSVGElement>
+}>
 
 export const CardanoLogo: SVG = ({ size = 16, fill: f, rotate = 0, onClick }) => {
-  const { darkMode } = useDarkMode()
-  const theme = Theme.useTheme()
+  const darkMode = useTheme().theme === 'dark'
 
-  const darkColor = theme.colors.majestic_blue
+  const darkColor = DARK_ADA_COLOR
   const fill = f || (darkMode ? LIGHT_ADA_COLOR : darkColor)
 
   return (
