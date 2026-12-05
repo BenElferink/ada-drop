@@ -184,7 +184,11 @@ export const TokenSelector = forwardRef<FormRef<Data>, TokenSelectorProps>(({ de
                 isSelected ? 'border-accent bg-accent-soft' : errors.tokenId ? 'border-danger hover:bg-hover' : 'border-line hover:bg-hover'
               )}
             >
-              <TokenMark label={getTokenName(tokenName)} src={image.url} size={28} />
+              {tokenId === 'lovelace' ? (
+                <TokenMark label={ADA.SYMBOL} size={28} />
+              ) : (
+                <TokenMark label={getTokenName(tokenName)} src={image.url} size={28} />
+              )}
               <span className='flex min-w-0 flex-1 flex-col'>
                 <span className='truncate font-medium'>{getTokenName(tokenName)}</span>
                 {isSelected && withAmount && <span className='text-xs text-muted'>Selected · press to choose another token</span>}
