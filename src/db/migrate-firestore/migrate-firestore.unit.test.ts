@@ -407,6 +407,25 @@ describe('runMigration', () => {
     expect(await count(airdrops)).toBe(6)
   })
 
+  it('copies around zero-total documents end to end: floats that round to 0, and tokens only they use', async () => {
+    const withZeros = decodeDocuments([
+      ...SOURCE,
+      airdrop('zf', 1_700_000_900_000, [], { onChain: 0.4 }),
+      airdrop('zt', 1_700_000_950_000, [], { onChain: 1e-7 }),
+      airdrop('zo', 1_700_000_960_000, [], { onChain: 0n, tokenId: 'cafe0003' }),
+      // the latest HOSKY document is a zero-total one: its metadata still wins, as before #137
+      airdrop('zh', 1_700_001_000_000, [], { onChain: 0n, tokenId: HOSKY, name: 'Hosky zero', ticker: 'HOSKY', decimals: 2, thumb: 'ipfs://zero' }),
+    ])
+    expect(transform(withZeros).report.skipped.filter((x) => x.reason === 'zero-total').map((x) => x.id)).toEqual(['a6', 'zf', 'zt', 'zo', 'zh'])
+    const run = await runMigration(db, withZeros, { dryRun: false, accept: ACCEPT })
+    expect(run.verification.diffs).toEqual([])
+    expect(run.committed).toBe(true)
+    expect(await db.select().from(tokens).where(eq(tokens.tokenId, 'cafe0003'))).toEqual([])
+    const [hosky] = await db.select().from(tokens).where(eq(tokens.tokenId, HOSKY))
+    expect(hosky).toMatchObject({ name: 'Hosky zero', thumb: 'ipfs://zero' })
+    expect(totalChanges((await runMigration(db, withZeros, { dryRun: false, accept: ACCEPT })).counts)).toBe(0)
+  })
+
   it('re-checks a zero-total skip against the source', async () => {
     await runMigration(db, docs(), { dryRun: false, accept: ACCEPT })
     const report = transform(docs()).report
