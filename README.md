@@ -88,16 +88,16 @@ A `DATABASE_URL` that is not on localhost (Neon) also needs `--allow-remote`. Wi
 Run it only before the app writes airdrops to Postgres: each run rewrites the airdrops it copied, with their txs and
 recipients, to match Firestore exactly.
 
-Verification recomputes everything from the raw documents and re-checks every skip and dropped tx below. Three kinds of
+Verification recomputes everything from the raw documents and re-checks every skip and dropped tx below. Two kinds of
 diff need `--accept <kind>[,<kind>]` after you have looked at them: `invalid` (a document that could not be parsed is
-left out), `shared-diff` (a tx recorded by two documents with different recipients keeps only the earlier copy) and
-`zero-total-with-recipients` (a document with a zero or missing total that still records recipients is left out).
+left out) and `shared-diff` (a tx recorded by two documents with different recipients keeps only the earlier copy).
 If an airdrop already in Postgres later becomes skipped (its total edited to zero, say), runs fail until that airdrop
 is removed from Postgres by hand.
 What it does with irregular documents, all listed in the printed report and in `--report`:
 
-- Documents with no recipients or a zero `tokenAmount.onChain` are skipped (the airdrop list never showed zero totals,
-  and the new schema lists only airdrops with a tx).
+- Documents with no recipients become legacy, summary-only airdrops with their recorded `tokenAmount.onChain`
+  (a float rounded to a whole unit). Those whose total is 0 are skipped as write bugs (the old site hid them).
+- A document with recipients but a zero or missing total is migrated with the sum of its recipients.
 - Duplicate entries for one (tx, stake key) in a document are merged by summing their quantities.
 - A tx hash recorded by two documents stays with the earlier one; a document left with no txs is skipped as a duplicate.
 - `total_qty` is the sum of the migrated recipients. Older documents' `tokenAmount.onChain` can differ from it; the report lists those.

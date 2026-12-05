@@ -1,11 +1,13 @@
 // Pure transform: Firestore `airdrops` documents → rows for tokens, airdrops, airdrop_txs and
 // airdrop_recipients, plus a report of everything skipped, merged or dropped. No I/O.
 // A document without recipients (Firestore stored none before 2025-02) becomes a legacy,
-// summary-only airdrop: its recorded total, no txs, no recipients.
+// summary-only airdrop: its recorded total, no txs, no recipients. One whose total is 0 was a write bug
+// (the old site hid them) and is skipped.
 import type { NewAirdropRecipientRow, NewAirdropRow, NewAirdropTxRow, NewToken } from '../schema'
 import type { Decoded, SourceDoc } from './firestore-rest'
 
-export type SkipReason = 'invalid' | 'duplicate'
+/** invalid: unparseable · duplicate: every tx already recorded by an earlier document · zero-total: no recipients and a total of 0, a write bug. */
+export type SkipReason = 'invalid' | 'duplicate' | 'zero-total'
 
 export interface MigrationReport {
   source: { docs: number; recipientEntries: number; txHashes: number }
@@ -191,6 +193,10 @@ export const transform = (docs: SourceDoc[]): MigrationPlan => {
       // parse() guarantees a non-negative recorded total here
       const recorded = a.recordedTotal as bigint | number
       const total = legacyTotal(recorded)
+      if (total === 0n) {
+        report.skipped.push({ id: a.id, reason: 'zero-total', detail: `write bug: no recipients and a recorded total of ${String(recorded)}` })
+        continue
+      }
       if (typeof recorded === 'number' && !Number.isInteger(recorded))
         report.legacyRounded.push({ airdropId: a.id, recorded: String(recorded), migrated: total.toString() })
       airdrops.push({
