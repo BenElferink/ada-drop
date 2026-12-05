@@ -156,6 +156,12 @@ export const verify = async (
         const keptElsewhere = dropped.get(id) ?? new Set()
         if (!txs.length || txs.some((t) => !keptElsewhere.has(t))) diffs.push(`${id}: skipped as duplicate, but not every tx is recorded by an earlier airdrop`)
       }
+      if (skip.reason === 'zero-total') {
+        // 0, or a float that rounds to 0 (compared directly: tiny floats print as 1e-7)
+        const v = at(doc.data.tokenAmount, 'onChain')
+        const zero = v === 0n || (typeof v === 'number' && v >= 0 && v < 0.5)
+        if (rawRecipients(doc).length || !zero) diffs.push(`${id}: skipped as a zero-total write bug, but the source records recipients or a non-zero total`)
+      }
       continue
     }
 

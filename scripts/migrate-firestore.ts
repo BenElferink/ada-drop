@@ -15,7 +15,8 @@
 //
 // Documents without recipients (Firestore stored none before 2025-02) are copied as legacy,
 // summary-only airdrops: their recorded total (a float rounded to a whole unit), no txs or recipients.
-// Only documents whose every tx is already recorded by an earlier one are skipped, as duplicates.
+// Skipped: documents whose every tx is already recorded by an earlier one (duplicates), and documents
+// with no recipients and a total of 0 (old write bugs; the old site hid them).
 //   --allow-remote    required when DATABASE_URL is not on localhost (e.g. Neon)
 //
 // Run it only before the app writes airdrops to Postgres: a run rewrites the airdrops it copied
@@ -73,7 +74,7 @@ const printReport = (r: MigrationReport) => {
   console.log(`Source:   ${r.source.docs} airdrops, ${r.source.recipientEntries} recipient entries, ${r.source.txHashes} tx hashes`)
   console.log(`Migrate:  ${r.migrated.airdrops} airdrops (${r.migrated.legacy} legacy, summary only), ${r.migrated.txs} txs, ${r.migrated.recipients} recipients, ${r.migrated.tokens} tokens`)
   console.log(`Skipped:  ${r.skipped.length} airdrops (${bySkip.join(', ') || 'none'})`)
-  for (const s of r.skipped.filter((x) => x.reason === 'invalid' || x.reason === 'duplicate')) console.log(`  ${s.id} ${s.reason}: ${s.detail}`)
+  for (const s of r.skipped) console.log(`  ${s.id} ${s.reason}: ${s.detail}`)
   console.log(`Merged:   ${r.merged.length} duplicate (tx, stake key) entries summed (${r.merged.filter((m) => !m.sameQty).length} with differing quantities)`)
   console.log(`Dropped:  ${r.sharedTxs.length} txs already recorded by an earlier airdrop`)
   for (const s of r.sharedTxs) console.log(`  ${s.txHash} kept in ${s.keptIn}, dropped from ${s.droppedFrom} (${s.sameAsKept ? 'identical recipients' : 'DIFFERENT recipients'})`)
