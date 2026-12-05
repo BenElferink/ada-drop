@@ -1,7 +1,6 @@
 export const ADA = {
   SYMBOL: '₳',
   DECIMALS: 6,
-  THUMB: 'https://adadrop.app/assets/ada.png',
 }
 
 /**

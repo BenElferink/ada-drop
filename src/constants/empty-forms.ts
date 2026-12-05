@@ -20,7 +20,7 @@ export const POPULATED_LOVELACE: PopulatedToken = {
   },
   image: {
     ipfs: '',
-    url: ADA['THUMB'],
+    url: '',
   },
   files: [],
   attributes: {},

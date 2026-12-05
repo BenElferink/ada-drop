@@ -53,7 +53,7 @@ const airdrop = (
       decimals: over.decimals ?? 6,
       display: 0,
     },
-    thumb: over.thumb ?? 'https://example.com/ada.png',
+    thumb: over.thumb ?? 'https://example.com/thumb.png',
     recipients,
   })
 
@@ -227,7 +227,7 @@ describe('transform', () => {
     expect(plan.tokens).toEqual([
       { tokenId: HOSKY, name: 'HOSKY Token', ticker: 'HOSKY', decimals: 2, thumb: 'ipfs://new', updatedAt: new Date(1_700_000_700_000) },
       { tokenId: OLD_TOKEN, name: 'Old', ticker: 'OLD', decimals: 0, thumb: '', updatedAt: new Date(1_699_000_000_000) },
-      { tokenId: 'lovelace', name: 'ADA', ticker: 'ADA', decimals: 6, thumb: 'https://example.com/ada.png', updatedAt: new Date(1_700_000_500_000) },
+      { tokenId: 'lovelace', name: 'ADA', ticker: 'ADA', decimals: 6, thumb: 'https://example.com/thumb.png', updatedAt: new Date(1_700_000_500_000) },
     ])
     expect(r.decimalsConflicts).toEqual([{ tokenId: HOSKY, decimals: [0, 2] }])
     expect(r.decimalsMissing).toEqual([])
