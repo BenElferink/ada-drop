@@ -6,6 +6,7 @@ import { getExplorerUrl } from '@/functions/getExplorerUrl'
 import { Button, Callout, CloseIcon, Drawer, IconButton, NeonTail, Skeleton, Stat, cn } from '@/ui'
 import { Mark } from '../airdrop-table'
 import { dateLabel, formatQuantity, methodLabel, shortKey, tickerLabel } from '../format'
+import { KnownWalletMark } from '../known-wallet-mark'
 import { useHomeSelection } from '../selection'
 import { averageAmount } from './lib'
 import { useAirdropDetail, useHandles } from './use-data'
@@ -48,8 +49,8 @@ const Subtitle = ({ airdrop }: { airdrop: AirdropListItem }) => {
     <span className='flex flex-wrap gap-x-1.5 font-mono text-2xs text-muted'>
       <span>{dateLabel(airdrop.createdAt)} ·</span>
       {airdrop.method && <span>{methodLabel(airdrop.method)} ·</span>}
-      <span>
-        by{' '}
+      <span className='flex items-center gap-1'>
+        by
         <a
           href={getExplorerUrl('stakeKey', creatorStakeKey)}
           target='_blank'
@@ -59,6 +60,7 @@ const Subtitle = ({ airdrop }: { airdrop: AirdropListItem }) => {
         >
           {handle || shortKey(creatorStakeKey)}
         </a>
+        <KnownWalletMark stakeKey={creatorStakeKey} side='bottom' />
       </span>
     </span>
   )

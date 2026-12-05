@@ -5,6 +5,8 @@ import { ADA } from '@/constants/common'
 import { formatIpfsReference } from '@/functions/formatIpfsReference'
 import { Badge, Skeleton, TokenMark, cn } from '@/ui'
 import { dateLabel, formatQuantity, shortKey, tickerLabel } from './format'
+import { findKnownWallet } from './known-wallet'
+import { KnownWalletMark } from './known-wallet-mark'
 
 // One grid for header, rows and skeletons. A narrow table (phones, or beside the inspector) stacks each row into two lines instead.
 const COLS = '@lg:grid @lg:grid-cols-[96px_minmax(0,1.4fr)_minmax(0,1fr)_72px_44px] @lg:items-center @lg:gap-3'
@@ -64,6 +66,7 @@ export const AirdropRow = ({
   const count = (n: number) => (legacy ? '—' : n.toLocaleString('en-US'))
   const unknown = legacy ? 'Not recorded' : undefined
   const sender = handle || shortKey(creatorStakeKey)
+  const known = !!findKnownWallet(creatorStakeKey)
 
   const amount = (
     <span className='flex min-w-0 items-center gap-2'>
@@ -74,7 +77,7 @@ export const AirdropRow = ({
     </span>
   )
 
-  return (
+  const row = (
     <button
       type='button'
       data-airdrop-row={airdrop.id}
@@ -88,7 +91,7 @@ export const AirdropRow = ({
     >
       <span className='font-mono text-xs text-muted @max-lg:hidden'>{dateLabel(createdAt)}</span>
       {amount}
-      <span title={creatorStakeKey} className='truncate font-mono text-xs text-muted @max-lg:hidden'>
+      <span title={creatorStakeKey} className={cn('truncate font-mono text-xs text-muted @max-lg:hidden', known && 'pl-[22px]')}>
         {sender}
       </span>
       <span title={unknown} className='text-right font-mono @max-lg:hidden'>
@@ -99,7 +102,7 @@ export const AirdropRow = ({
       </span>
 
       <span className='mt-1 flex justify-between gap-3 font-mono text-2xs text-muted @lg:hidden'>
-        <span className='truncate'>
+        <span className={cn('truncate', known && 'pl-[22px]')}>
           {dateLabel(createdAt)} · {sender}
         </span>
         <span className='whitespace-nowrap'>
@@ -107,5 +110,18 @@ export const AirdropRow = ({
         </span>
       </span>
     </button>
+  )
+  if (!known) return row
+
+  // The row is a button, which can't hold another: the mark lies over it, on the same grid, in the space the sender leaves.
+  return (
+    <div className='relative'>
+      {row}
+      <div className={cn('pointer-events-none absolute inset-0 flex items-end px-4 pb-2 @lg:px-5 @lg:pb-0', COLS)}>
+        <span className='flex @lg:col-start-3'>
+          <KnownWalletMark stakeKey={creatorStakeKey} side='right' />
+        </span>
+      </div>
+    </div>
   )
 }
