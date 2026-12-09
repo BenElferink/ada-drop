@@ -69,6 +69,11 @@ export type PlannedTx = {
   /** This TX's change, as UTxOs later TXs (or the wallet) can spend. */
   change: PlannerUtxo[];
   witnesses: { vkey: number; bootstrap: number };
+  /**
+   * Part of `fee` above the network minimum: leftover lovelace below min UTxO that had no input
+   * left to carry it (wallet fully spent). 0 normally; show it when the fee looks high.
+   */
+  dustToFee: bigint;
 };
 
 export type SkippedRecipient = {

@@ -438,6 +438,17 @@ describe("planPayout errors and rules", () => {
     expect(tx.fee).toBeLessThan(BigInt(PP.minFeeA) * BigInt(tx.size + SIZE_MARGIN_BYTES + 12) + BigInt(PP.minFeeB));
   });
 
+  it("marks dust that goes to the fee when the wallet is fully spent", () => {
+    const k = makeKey(r);
+    const utxos = [utxo(r, w.address(0), ada(2)), utxo(r, w.address(0), ada(0.17)), utxo(r, w.address(0), ada(0.9))];
+    const plan = planPayout(base({ utxos, recipients: [{ stakeKey: "stake1dust" as StakeKey, address: baseAddress(k), payout: 2_000_000 }] }));
+    const tx = plan.txs[0];
+    expect(tx.change).toHaveLength(0);
+    expect(tx.dustToFee).toBeGreaterThan(0n);
+    expect(tx.fee - tx.dustToFee).toBeLessThan(BigInt(PP.minFeeA) * BigInt(tx.size + SIZE_MARGIN_BYTES + 12) + BigInt(PP.minFeeB));
+    expect(planPayout(base()).txs[0].dustToFee).toBe(0n);
+  });
+
   it("writes the optional TTL", () => {
     const plan = planPayout(base({ ttl: 123_456_789n }));
     expect(Transaction.fromCBORHex(plan.txs[0].cbor).body.ttl).toBe(123_456_789n);

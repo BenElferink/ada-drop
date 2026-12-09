@@ -7,7 +7,7 @@
  * - TX k+1 may spend TX k's change; every hash is known before signing, so the whole plan exists
  *   before the first signature.
  */
-import type * as Address from "@evolution-sdk/evolution/Address";
+import * as Address from "@evolution-sdk/evolution/Address";
 import * as Assets from "@evolution-sdk/evolution/Assets";
 import * as Transaction from "@evolution-sdk/evolution/Transaction";
 import type * as TransactionBody from "@evolution-sdk/evolution/TransactionBody";
@@ -79,6 +79,8 @@ export type BuiltTx = {
   size: number;
   change: { lovelace: bigint; assets: PlannerAssets }[];
   witnesses: { vkey: number; bootstrap: number };
+  /** Part of `fee` that is leftover dust (below min UTxO) with no input left to carry it. */
+  dustToFee: bigint;
 };
 
 export type BuildResult =
@@ -142,6 +144,7 @@ const evaluate = (
     const change = groups.map((assets, i) => ({ lovelace: groupMins[i], assets }));
     let rest = changeLovelace - groupMinTotal;
     let feeField = fee;
+    let foldedDust = false;
     if (rest > 0n) {
       const adaOnlyMin = minUtxoOf(makeOutput(ctx.changeAddress, rest, {}), params);
       if (rest >= adaOnlyMin) {
@@ -150,6 +153,7 @@ const evaluate = (
         change[change.length - 1].lovelace += rest;
       } else if (allowDustToFee) {
         feeField += rest;
+        foldedDust = true;
       } else {
         return { ok: false, reason: "short", deficit: adaOnlyMin - rest, dust: true };
       }
@@ -178,6 +182,8 @@ const evaluate = (
           size,
           change,
           witnesses: { vkey: needs.vkeyHashes.length, bootstrap: needs.byronAddresses.length },
+          // Everything above the minimum fee for the final size.
+          dustToFee: foldedDust ? feeField - required : 0n,
         },
       };
     }
@@ -508,6 +514,7 @@ export const planPayout = (input: PlanPayoutParams): PayoutPlan => {
       inputs: best.inputs,
       change: changeUtxos,
       witnesses: best.witnesses,
+      dustToFee: best.dustToFee,
     });
     const spent = new Set(best.inputs.map(utxoRef));
     pool = [...pool.filter((u) => !spent.has(utxoRef(u))), ...changeUtxos];
@@ -591,18 +598,42 @@ const verifyPlan = (
     const size = signedSize(tx.body, witnessSet);
     if (size !== planned.size || size > ctx.sizeLimit) fail(`TX ${planned.index} size ${size} exceeds ${ctx.sizeLimit}`);
     if (tx.body.fee < minFeeForSize(size + ctx.sizeMargin, params)) fail(`TX ${planned.index} fee is too low`);
-    for (const r of planned.recipients) {
-      const out = tx.body.outputs[r.outputIndex];
-      const expected = expectedBy.get(r.stakeKey);
-      if (!expected || !out) fail(`TX ${planned.index} pays an unknown recipient ${r.stakeKey}`);
-      const amount = ctx.tokenUnit === LOVELACE ? out.assets.lovelace : tokenQuantityOf(out, ctx.tokenUnit);
-      if (amount !== expected!.quantity) fail(`recipient ${r.stakeKey} amount mismatch`);
-      paid.set(r.stakeKey, (paid.get(r.stakeKey) ?? 0) + 1);
-    }
+    // Every output has exactly one role, checked by address and value: dev fee (TX 0, output 0),
+    // a listed recipient, or change to the change address.
+    const roles = new Map<number, PreparedPayment>();
     if (planned.devFee) {
       devCount++;
-      if (planned.index !== 0 || tx.body.outputs[0].assets.lovelace !== devPayment?.lovelace) fail("dev fee output misplaced");
+      if (planned.index !== 0 || planned.devFee.outputIndex !== 0 || !devPayment) fail("dev fee output misplaced");
+      roles.set(0, devPayment!);
     }
+    for (const r of planned.recipients) {
+      const expected = expectedBy.get(r.stakeKey);
+      if (!expected) fail(`TX ${planned.index} pays an unknown recipient ${r.stakeKey}`);
+      if (roles.has(r.outputIndex)) fail(`TX ${planned.index} output ${r.outputIndex} has two roles`);
+      roles.set(r.outputIndex, expected!);
+      paid.set(r.stakeKey, (paid.get(r.stakeKey) ?? 0) + 1);
+    }
+    const paymentCount = roles.size;
+    if ([...roles.keys()].some((i) => i >= paymentCount)) fail(`TX ${planned.index} payment outputs are not first`);
+    if (tx.body.outputs.length - paymentCount !== planned.change.length) fail(`TX ${planned.index} change count mismatch`);
+    const changeBech32 = Address.toBech32(ctx.changeAddress);
+    tx.body.outputs.forEach((out, index) => {
+      const address = Address.toBech32(out.address);
+      const units = outputAssets(out);
+      const role = roles.get(index);
+      if (!role) {
+        if (address !== changeBech32) fail(`TX ${planned.index} output ${index} is neither a payment nor change`);
+        return;
+      }
+      if (address !== Address.toBech32(role.output.address)) fail(`TX ${planned.index} output ${index} goes to the wrong address`);
+      const tokenUnits = Object.keys(units);
+      if (role.tokenQuantity > 0n) {
+        if (tokenUnits.length !== 1 || units[ctx.tokenUnit] !== role.tokenQuantity) fail(`TX ${planned.index} output ${index} token amount mismatch`);
+        if (out.assets.lovelace !== role.lovelace) fail(`TX ${planned.index} output ${index} min ADA mismatch`);
+      } else if (tokenUnits.length || out.assets.lovelace !== role.lovelace) {
+        fail(`TX ${planned.index} output ${index} lovelace amount mismatch`);
+      }
+    });
   }
   if (devPayment && devCount !== 1) fail("dev fee not paid exactly once");
   if (!devPayment && devCount) fail("unexpected dev fee");
@@ -618,4 +649,3 @@ const outputAssets = (out: TxOut.TransactionOutput): PlannerAssets => {
   return units;
 };
 
-const tokenQuantityOf = (out: TxOut.TransactionOutput, unit: string): bigint => outputAssets(out)[unit] ?? 0n;
