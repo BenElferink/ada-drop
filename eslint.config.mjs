@@ -23,12 +23,6 @@ const eslintConfig = defineConfig([
       "react-hooks/refs": "warn",
     },
   },
-  {
-    files: ["next.config.ts"],
-    rules: {
-      "@typescript-eslint/no-require-imports": "off",
-    },
-  },
   globalIgnores([
     ".next/**",
     "out/**",
