@@ -1,21 +1,23 @@
-import React, { FC, useEffect, useMemo } from 'react'
+import React, { FC, useEffect, useMemo, useState } from 'react'
 import Image from 'next/image'
 import { LINKS } from '@/constants'
 import { useConnectedWallet } from '@/hooks'
 import { extractError, truncateStringInMiddle } from '@/functions'
-import { useAddress, useWallet, useWalletList } from '@meshsdk/react'
+import { useWallet } from '@ada-anvil/weld/react'
 import { Badge, Button, Callout, Dot, Drawer, Skeleton, Spinner, buttonClass, toast } from '@/ui'
 import { Account } from './account'
+import { useChangeAddress, useConnectedWalletKey, useInstalledWallets } from './weld'
 import { useWalletDrawer } from './store'
 
 export { useWalletDrawer } from './store'
 
 const ConnectButton: FC<{ onClick: () => void }> = ({ onClick }) => {
-  const { connected, name } = useWallet()
+  const name = useConnectedWalletKey()
+  const connected = !!name
   const connecting = useWalletDrawer((s) => !!s.pendingWalletId)
 
-  const address = useAddress()
-  const installedWallets = useWalletList()
+  const address = useChangeAddress()
+  const installedWallets = useInstalledWallets()
   const walletAppInfo = useMemo(() => (!!name ? installedWallets.find((x) => x.id === name) : undefined), [installedWallets, name])
 
   if (connected)
@@ -46,16 +48,21 @@ const ErrorNoWallets = () => (
 )
 
 export const ConnectWallet = () => {
-  const { connect, disconnect, connecting, connected, error, name } = useWallet()
+  const { connectAsync, disconnect, isConnecting: connecting } = useWallet('connectAsync', 'disconnect', 'isConnecting')
+  const name = useConnectedWalletKey()
+  const connected = !!name
+  const [error, setError] = useState<unknown>(null)
   const { stakeKey, lovelaces } = useConnectedWallet()
-  const installedWallets = useWalletList()
+  const installedWallets = useInstalledWallets()
   const { isOpen, open, close, pendingWalletId, setPendingWalletId } = useWalletDrawer()
 
   const handleConnect = async (walletId: string) => {
     setPendingWalletId(walletId)
+    setError(null)
     try {
-      await connect(walletId)
+      await connectAsync(walletId)
     } catch (e) {
+      setError(e)
       toast({ unique: true, tone: 'danger', title: extractError(e).message })
     } finally {
       setPendingWalletId('')

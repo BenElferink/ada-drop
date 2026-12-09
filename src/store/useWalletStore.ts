@@ -4,12 +4,17 @@ import { deepClone } from '@/functions/deepClone'
 
 export interface IWalletStore {
   tokens: PopulatedToken[]
+  /** Every asset unit in the connected wallet (feeds the ADA Handle lookup). */
+  assets: { unit: string; quantity: string }[]
+  setAssets: (assets: { unit: string; quantity: string }[]) => void
   setTokens: (tokens: PopulatedToken[]) => void
   addTokens: (tokens: PopulatedToken[]) => void
 }
 
 export const useWalletStore = create<IWalletStore>((set) => ({
   tokens: [],
+  assets: [],
+  setAssets: (assets) => set({ assets }),
   setTokens: (tokens) => set({ tokens }),
   addTokens: (tokens) =>
     set((state) => {

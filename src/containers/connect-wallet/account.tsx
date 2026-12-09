@@ -1,5 +1,5 @@
 import { useEffect, useState, type FC } from 'react'
-import { useAssets } from '@meshsdk/react'
+import { useWalletStore } from '@/store'
 import { formatTokenAmountFromChain } from '@/functions/formatTokenAmount'
 import { truncateStringInMiddle } from '@/functions/truncateStringInMiddle'
 import { CheckIcon, IconButton, Skeleton, toast } from '@/ui'
@@ -18,7 +18,7 @@ const Label: FC<{ children: string }> = ({ children }) => <dt className='text-2x
 
 /** The connected wallet: $handle (if any), stake key and ADA balance. */
 export const Account: FC<{ stakeKey: string; lovelaces: number }> = ({ stakeKey, lovelaces }) => {
-  const handle = resolveAdaHandle(useAssets())
+  const handle = resolveAdaHandle(useWalletStore((s) => s.assets))
   const [copied, setCopied] = useState(false)
 
   useEffect(() => {

@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { MeshProvider, useRewardAddress } from '@meshsdk/react'
+import { WalletProvider, useStakeKey } from '@/containers/connect-wallet/weld'
 import { Button, Callout, KbdHint, NeonTail, Segmented, Skeleton, Spinner, Toaster } from '@/ui'
 import { AirdropRow, TableHead, TableSkeleton } from './airdrop-table'
 import { monthLabel, totalCount } from './format'
@@ -20,7 +20,7 @@ type Scope = 'all' | 'mine'
 const OVERLAYS = 'dialog[open], [aria-modal="true"], [data-id^="modal"]'
 
 const Home = () => {
-  const stakeKey = useRewardAddress() || ''
+  const stakeKey = useStakeKey()
   const [searchInput, setSearchInput] = useState('')
   const [month, setMonth] = useState('')
   const [scopeChoice, setScope] = useState<Scope>('all')
@@ -248,8 +248,8 @@ const Home = () => {
 }
 
 export const HomePage = () => (
-  <MeshProvider>
+  <WalletProvider>
     <Home />
     <Toaster />
-  </MeshProvider>
+  </WalletProvider>
 )

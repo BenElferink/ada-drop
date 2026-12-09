@@ -5,7 +5,8 @@ import type { PopulatedToken } from '@/@types'
 import type { AssetExtended } from '@meshsdk/core'
 import { deepClone } from '@/functions/deepClone'
 import { ADA, CHAIN_API_CONCURRENCY, POPULATED_LOVELACE } from '@/constants'
-import { useLovelace, useRewardAddress, useWallet } from '@meshsdk/react'
+import { useWallet } from '@ada-anvil/weld/react'
+import { getMeshWallet, useConnectedWalletKey, useStakeKey } from '@/containers/connect-wallet/weld'
 import { chunk, eachLimit, formatTokenAmountFromChain } from '@/functions'
 
 interface UseConnectedWallet {
@@ -49,20 +50,28 @@ const fetchTokens = async (assets?: AssetExtended[]): Promise<PopulatedToken[]> 
 }
 
 export const useConnectedWallet = (): UseConnectedWallet => {
-  const lovelaces = useLovelace()
-  const stakeKey = useRewardAddress()
-  const { connected, wallet } = useWallet()
-  const { tokens, addTokens } = useWalletStore()
+  const lovelaces = useWallet((s) => (s.isConnected ? s.balanceLovelace : 0)) || 0
+  const stakeKey = useStakeKey()
+  const walletKey = useConnectedWalletKey()
+  const connected = !!walletKey
+  const { tokens, addTokens, setAssets } = useWalletStore()
   const [isFetching, setIsFetching] = useState(false)
 
   const refetch = useCallback(
     async () => {
+      if (!walletKey) return
       setIsFetching(true)
-      addTokens(await fetchTokens(await wallet.getAssets()))
+      try {
+        const assets = await (await getMeshWallet(walletKey)).getAssets()
+        setAssets(assets)
+        addTokens(await fetchTokens(assets))
+      } catch (error) {
+        console.error(error)
+      }
       setIsFetching(false)
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [wallet]
+    [walletKey]
   )
 
   useEffect(() => {

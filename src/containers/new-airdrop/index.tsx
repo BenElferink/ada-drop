@@ -1,6 +1,6 @@
 import React, { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { useWallet } from '@meshsdk/react'
+import { useWallet } from '@ada-anvil/weld/react'
 import { useKeyDown } from '@/hooks/useKeyDown'
 import { INIT_AIRDROP_SETTINGS } from '@/constants'
 import { HoldersJourney } from './journeys/holders'
