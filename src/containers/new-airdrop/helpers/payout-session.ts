@@ -81,7 +81,7 @@ export const createPayoutSession = ({
 
   const restored = restorePayoutState(loaded, recipients, devFeeAddress, tokenId)
   let state: PayoutState = restored.state
-  const blockedUntil = restored.blockedUntil
+  let blockedUntil = restored.blockedUntil
   /** What this page last read from or wrote to its key: the base of the merge on the next write. */
   let base: PayoutState = clone(own ?? emptyPayoutState())
   let saveIssue: Exclude<SaveOutcome, 'saved'> | null = isPayoutStorageAvailable() ? null : 'unavailable'
@@ -132,7 +132,9 @@ export const createPayoutSession = ({
      * An earlier TX this page can't read was being submitted: nothing can be paid before this time
      * (local clock), when it can no longer land. 0 when nothing blocks.
      */
-    blockedUntil,
+    get blockedUntil() {
+      return blockedUntil
+    },
     isBlocked: () => now() < blockedUntil,
     get paid(): readonly PaidRecipient[] {
       return state.paid
@@ -173,7 +175,9 @@ export const createPayoutSession = ({
     sync: () => {
       if (checkClosedElsewhere()) return
       for (const r of findRelatedPayouts(tokenId, key, recipients, devFeeAddress, now())) {
-        state = unionPayoutState(state, restorePayoutState(r.saved, recipients, devFeeAddress, tokenId).state)
+        const found = restorePayoutState(r.saved, recipients, devFeeAddress, tokenId)
+        state = unionPayoutState(state, found.state)
+        blockedUntil = Math.max(blockedUntil, found.blockedUntil)
         if (!pendingRetire.includes(r.key)) pendingRetire.push(r.key)
       }
       persist()
@@ -186,6 +190,8 @@ export const createPayoutSession = ({
 
     /** Continue with another wallet than the one that started (the user confirmed it). */
     takeOverPayer: (stakeKey: string) => {
+      // finished elsewhere: a stale page must not write over the tombstone (sends still are saved)
+      if (checkClosedElsewhere()) return
       state.payer = stakeKey
       // the airdrop record belongs to the first wallet: the new one starts its own
       state.airdropId = null
@@ -237,12 +243,12 @@ export const createPayoutSession = ({
 
     setAirdropId: (id: string | null) => {
       state.airdropId = id
-      persist()
+      if (!checkClosedElsewhere()) persist()
     },
 
     setUnrecorded: (batches: readonly PaidBatch[]) => {
       state.unrecorded = batches.map((b) => ({ ...b, recipients: [...b.recipients] }))
-      persist()
+      if (!checkClosedElsewhere()) persist()
     },
 
     /** Every wallet is paid: forget it, so the same list can be airdropped again later. */
