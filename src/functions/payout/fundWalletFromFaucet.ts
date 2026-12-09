@@ -1,10 +1,10 @@
-import { MeshTxBuilder, MeshWallet, type UTxO } from '@meshsdk/core'
+import { Address, PrivateKey, TransactionHash, UTxO, type Client as EvolutionClient } from '@evolution-sdk/evolution'
 import { bech32 } from 'bech32'
 import { sleep } from '@/functions/sleep'
 import type { ChainProvider } from './preprodProvider'
 
 /**
- * Funding for the live preprod payout test.
+ * Funding for the live preprod payout test (Evolution SDK, no Mesh).
  *
  * Primary: a reusable, pre-funded preprod wallet whose mnemonic comes from
  * `PREPROD_TEST_WALLET_MNEMONIC` (create it with `npx tsx scripts/new-preprod-test-wallet.ts`).
@@ -14,8 +14,8 @@ import type { ChainProvider } from './preprodProvider'
  * Fallback: with `CARDANO_PREPROD_FAUCET_API_KEY` (an individually issued faucet key), brew a
  * throwaway wallet and fund it from the faucet API.
  *
- * Everything here is preprod only: wallets are built with networkId 0 and every address is
- * checked to be a testnet address before it is used.
+ * Everything here is preprod only: wallets come from a preprod client (network id 0) and every
+ * address is checked to be a testnet address before it is used.
  */
 
 export const PREPROD_TEST_WALLET_MNEMONIC_ENV = 'PREPROD_TEST_WALLET_MNEMONIC'
@@ -53,31 +53,34 @@ export const parseMnemonic = (raw: string): string[] => {
   return words
 }
 
-/** A preprod MeshWallet for `words` at `m/1852'/1815'/accountIndex'/0/keyIndex`; checks it is on preprod. */
-export const createPreprodWallet = async (
-  words: string[],
-  opts: { provider?: ChainProvider; accountIndex?: number; keyIndex?: number } = {}
-): Promise<{ wallet: MeshWallet; address: string }> => {
-  const wallet = new MeshWallet({
-    networkId: PREPROD_NETWORK_ID,
-    fetcher: opts.provider,
-    submitter: opts.provider,
-    key: { type: 'mnemonic', words },
-    accountIndex: opts.accountIndex ?? 0,
-    keyIndex: opts.keyIndex ?? 0,
-  })
-  await wallet.init()
-
-  const networkId = await wallet.getNetworkId()
-  if (networkId !== PREPROD_NETWORK_ID) throw new Error(`Wallet network id ${networkId}, expected ${PREPROD_NETWORK_ID}`)
-  const address = await wallet.getChangeAddress()
-  assertPreprodAddress(address)
-  return { wallet, address }
+export type PreprodWallet = {
+  /** Evolution signing client (preprod chain, with the provider if one was given). */
+  client: EvolutionClient.SigningClient
+  address: string
+  keyIndex: number
 }
 
-export type PreprodPayer = {
-  wallet: MeshWallet
-  address: string
+/** A preprod signing wallet for `words` at `m/1852'/1815'/accountIndex'/0/keyIndex`; checks it is on preprod. */
+export const createPreprodWallet = async (
+  words: string[],
+  opts: { provider: ChainProvider; accountIndex?: number; keyIndex?: number }
+): Promise<PreprodWallet> => {
+  if (opts.provider.chain.id !== PREPROD_NETWORK_ID || opts.provider.chain.networkMagic !== 1) {
+    throw new Error(`Provider chain ${opts.provider.chain.name} is not preprod`)
+  }
+  const keyIndex = opts.keyIndex ?? 0
+  const client = opts.provider.withSeed({
+    mnemonic: words.join(' '),
+    accountIndex: opts.accountIndex ?? 0,
+    paymentIndex: keyIndex,
+    addressType: 'Base',
+  })
+  const address = Address.toBech32(await client.address())
+  assertPreprodAddress(address)
+  return { client, address, keyIndex }
+}
+
+export type PreprodPayer = PreprodWallet & {
   /** Kept in memory only, to derive the test's own recipient wallets. Never log it. */
   mnemonic: string[]
   lovelace: number
@@ -120,7 +123,8 @@ export const getPreprodPayer = async (options: GetPreprodPayerOptions): Promise<
   const { provider, source, minLovelace = 20_000_000, balancePollIntervalMs = 5_000, balanceTimeoutMs = 300_000 } = options
 
   if (source.kind === 'mnemonic') {
-    const { wallet, address } = await createPreprodWallet(source.words, { provider })
+    const wallet = await createPreprodWallet(source.words, { provider })
+    const { address } = wallet
     const lovelace = await getWalletLovelace(wallet)
     if (lovelace < minLovelace) {
       throw new Error(
@@ -128,7 +132,7 @@ export const getPreprodPayer = async (options: GetPreprodPayerOptions): Promise<
           `Top it up at ${PREPROD_FAUCET_WEB_URL} (preprod, this address).`
       )
     }
-    return { wallet, address, mnemonic: source.words, lovelace, source: 'mnemonic' }
+    return { ...wallet, mnemonic: source.words, lovelace, source: 'mnemonic' }
   }
 
   const funded = await createFundedPreprodWallet({
@@ -141,9 +145,7 @@ export const getPreprodPayer = async (options: GetPreprodPayerOptions): Promise<
   return { ...funded, source: 'faucet' }
 }
 
-export type FundedTestnetWallet = {
-  wallet: MeshWallet
-  address: string
+export type FundedTestnetWallet = PreprodWallet & {
   mnemonic: string[]
   lovelace: number
   faucetResponse: unknown
@@ -161,7 +163,7 @@ export type CreateFundedPreprodWalletOptions = {
 }
 
 /**
- * Brew a one-off MeshWallet, request tADA from the preprod faucet API, and wait until
+ * Brew a one-off wallet, request tADA from the preprod faucet API, and wait until
  * the chain provider reports a sufficient balance.
  */
 export const createFundedPreprodWallet = async (
@@ -170,8 +172,9 @@ export const createFundedPreprodWallet = async (
   const { provider, faucetApiKey, minLovelace = 20_000_000, balancePollIntervalMs = 5_000, balanceTimeoutMs = 300_000 } =
     options
 
-  const mnemonic = MeshWallet.brew() as string[]
-  const { wallet, address } = await createPreprodWallet(mnemonic, { provider })
+  const mnemonic = PrivateKey.generateMnemonic(256).split(' ')
+  const wallet = await createPreprodWallet(mnemonic, { provider })
+  const { address } = wallet
   const faucetResponse = await requestPreprodFaucetFunds(address, faucetApiKey)
 
   const lovelace = await waitForWalletLovelace(wallet, minLovelace, {
@@ -180,7 +183,7 @@ export const createFundedPreprodWallet = async (
     address,
   })
 
-  return { wallet, address, mnemonic, lovelace, faucetResponse }
+  return { ...wallet, mnemonic, lovelace, faucetResponse }
 }
 
 export const requestPreprodFaucetFunds = async (address: string, apiKey: string): Promise<unknown> => {
@@ -208,13 +211,13 @@ export const requestPreprodFaucetFunds = async (address: string, apiKey: string)
   return body
 }
 
-export const getWalletLovelace = async (wallet: MeshWallet): Promise<number> => {
-  const balance = await wallet.getBalance()
-  return Number(balance.find((a) => a.unit === 'lovelace')?.quantity || 0)
+export const getWalletLovelace = async (wallet: PreprodWallet): Promise<number> => {
+  const utxos = await wallet.client.getWalletUtxos()
+  return Number(utxos.reduce((sum, u) => sum + u.assets.lovelace, 0n))
 }
 
 export const waitForWalletLovelace = async (
-  wallet: MeshWallet,
+  wallet: PreprodWallet,
   minLovelace: number,
   opts: { pollIntervalMs: number; timeoutMs: number; address: string }
 ): Promise<number> => {
@@ -238,50 +241,47 @@ export const createOwnRecipientWallets = async (
   mnemonic: string[],
   count: number,
   provider: ChainProvider
-): Promise<{ wallet: MeshWallet; address: string; keyIndex: number }[]> => {
-  const wallets: { wallet: MeshWallet; address: string; keyIndex: number }[] = []
+): Promise<PreprodWallet[]> => {
+  const wallets: PreprodWallet[] = []
   for (let keyIndex = 1; keyIndex <= count; keyIndex += 1) {
-    const { wallet, address } = await createPreprodWallet(mnemonic, { provider, keyIndex })
-    wallets.push({ wallet, address, keyIndex })
+    wallets.push(await createPreprodWallet(mnemonic, { provider, keyIndex }))
   }
   return wallets
 }
 
 /**
- * Spend every UTxO held by `from` back to `toAddress` in one TX, signed by each wallet.
- * Returns null when there is nothing to sweep.
+ * Spend every UTxO held by `from` back to `toAddress` in one TX, signed by each wallet that
+ * holds inputs. Returns null when there is nothing to sweep. The TX is submitted, not awaited.
  */
 export const sweepWalletsTo = async (
-  from: { wallet: MeshWallet; address: string }[],
+  from: PreprodWallet[],
   toAddress: string,
   provider: ChainProvider
 ): Promise<{ txHash: string; inputs: number; lovelace: number } | null> => {
   assertPreprodAddress(toAddress)
 
-  const utxos: UTxO[] = []
-  const signers: MeshWallet[] = []
-  for (const { wallet, address } of from) {
-    assertPreprodAddress(address)
-    const held = await provider.fetchAddressUTxOs(address)
+  const utxos: UTxO.UTxO[] = []
+  const signers: PreprodWallet[] = []
+  for (const wallet of from) {
+    assertPreprodAddress(wallet.address)
+    const held = await provider.getUtxos(Address.fromBech32(wallet.address))
     if (!held.length) continue
     utxos.push(...held)
     signers.push(wallet) // only wallets with inputs sign, so no extra witnesses
   }
   if (!utxos.length) return null
 
-  const txBuilder = new MeshTxBuilder({ fetcher: provider, submitter: provider })
-  for (const utxo of utxos) {
-    txBuilder.txIn(utxo.input.txHash, utxo.input.outputIndex, utxo.output.amount, utxo.output.address)
-  }
-  const unsignedTx = await txBuilder.changeAddress(toAddress).complete()
+  // The first signer's client builds the TX; every signer (it too, as the inputs aren't all its own)
+  // adds its witness, derived from the inputs it holds.
+  const built = await signers[0].client
+    .newTx()
+    .collectFrom({ inputs: utxos })
+    .build({ changeAddress: Address.fromBech32(toAddress), availableUtxos: [] })
+  const tx = await built.toTransaction()
+  const witnesses = await Promise.all(signers.map((w) => w.client.signTx(tx, { utxos })))
+  const submit = await built.assemble(witnesses)
+  const txHash = await submit.submit()
 
-  let signedTx = unsignedTx
-  for (const wallet of signers) signedTx = await wallet.signTx(signedTx, true)
-
-  const txHash = await provider.submitTx(signedTx)
-  const lovelace = utxos.reduce(
-    (sum, u) => sum + Number(u.output.amount.find((a) => a.unit === 'lovelace')?.quantity || 0),
-    0
-  )
-  return { txHash, inputs: utxos.length, lovelace }
+  const lovelace = Number(utxos.reduce((sum, u) => sum + u.assets.lovelace, 0n))
+  return { txHash: TransactionHash.toHex(txHash), inputs: utxos.length, lovelace }
 }

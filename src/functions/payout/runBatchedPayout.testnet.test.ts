@@ -9,6 +9,7 @@ import {
   sweepWalletsTo,
 } from "./fundWalletFromFaucet";
 import { createPreprodProvider } from "./preprodProvider";
+import { createMeshPreprodProvider, createMeshPreprodWallet } from "./meshTestWallet.testnet";
 
 // Koios public preprod by default (no secret); BLOCKFROST_API_KEY_PREPROD switches to Demeter.
 const { provider, name: providerName } = createPreprodProvider();
@@ -29,7 +30,7 @@ const cardanoscan = (txHash: string) =>
 
 const confirm = (txHash: string) =>
   confirmTxOnChain(txHash, {
-    fetcher: provider,
+    provider,
     postConfirmDelayMs: 8_000,
     pollIntervalMs: 2_000,
     timeoutMs: 180_000,
@@ -48,6 +49,11 @@ describe.skipIf(skip)("runBatchedPayout on Cardano preprod", () => {
       minLovelace: 20_000_000,
     });
     console.log(`Payer ${payer.address} holds ${payer.lovelace} lovelace`);
+
+    // The Mesh builder still under test needs a MeshWallet (same key as the Evolution payer).
+    const meshProvider = createMeshPreprodProvider();
+    const meshPayer = await createMeshPreprodWallet(payer.mnemonic, meshProvider);
+    expect(meshPayer.address).toBe(payer.address);
 
     // Recipients are the payer's own derived addresses (key indexes 1..5), swept back below,
     // so a run spends only fees.
@@ -69,7 +75,7 @@ describe.skipIf(skip)("runBatchedPayout on Cardano preprod", () => {
       const submitted: string[] = [];
 
       const result = await runBatchedPayout({
-        wallet: payer.wallet as any,
+        wallet: meshPayer.wallet as any,
         recipients,
         tokenId: "lovelace",
         batchSize: 2, // 5 recipients → 3 chained batches
@@ -92,7 +98,7 @@ describe.skipIf(skip)("runBatchedPayout on Cardano preprod", () => {
 
       // Every recipient's output is on chain in the TX that paid it.
       for (const txHash of result.txHashes) {
-        const outputs = await provider.fetchUTxOs(txHash);
+        const outputs = await meshProvider.fetchUTxOs(txHash);
         const paidHere = result.recipients.filter((r) => r.txHash === txHash);
         for (const r of paidHere) {
           const found = outputs.some(
