@@ -38,6 +38,8 @@ export type DevFee = {
 export type UnresolvedPayoutTx = {
   txHash: string;
   recipients: { stakeKey: StakeKey; quantity: number }[];
+  /** Its inputs (`txHash#index`): if it landed, the next plan never spends them. */
+  inputs?: string[];
   /** Whether it carried the service-fee output. */
   devFee: boolean;
   /** Unix ms by which its validity interval (invalid-hereafter) has ended. */

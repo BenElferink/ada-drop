@@ -184,8 +184,14 @@ export const runBatchedPayout = async (
     }
   };
 
+  const refOf = (u: { txHash: string; outputIndex: number }) => `${u.txHash}#${u.outputIndex}`;
+  const markSpent = (refs: readonly string[] | undefined) => {
+    for (const ref of refs ?? []) spentByUs.add(ref);
+  };
+
   const toUnresolved = (tx: PlannedTx, expiresAt: number): UnresolvedPayoutTx => ({
     txHash: tx.txHash,
+    inputs: tx.inputs.map(refOf),
     recipients: tx.recipients.map(({ stakeKey, quantity }) => ({ stakeKey, quantity: Number(quantity) })),
     devFee: !!tx.devFee,
     expiresAt,
@@ -207,6 +213,7 @@ export const runBatchedPayout = async (
   ): Promise<{ sent: number; failedAt?: number; error?: unknown; expired?: boolean }> => {
     let pending: string[] = [];
     let retried = -1;
+    let lastError: unknown;
     let sent = 0;
     for (let i = 0; i < signed.length; ) {
       const tx = txs[i];
@@ -214,12 +221,16 @@ export const runBatchedPayout = async (
       const repeat = tx.recipients.find((r) => paidStakeKeys.has(r.stakeKey));
       if (repeat) throw new StopPayout("INTERNAL", `Refusing to pay ${repeat.stakeKey} twice`);
       if (now() > expiresAt - TTL_MARGIN_MS) {
+        // TX i's first submit may already have reached the node: settle it like any failed submit.
+        if (retried === i) return { sent, failedAt: i, error: lastError };
+        // Never attempted: safe to replan once the TXs before it are confirmed.
         await confirmAll(pending);
         return { sent, expired: true };
       }
       try {
         await wallet.submitTx(signed[i]);
       } catch (error) {
+        lastError = error;
         try {
           await confirmAll(pending);
         } catch (confirmError) {
@@ -235,7 +246,7 @@ export const runBatchedPayout = async (
         }
         return { sent, failedAt: i, error };
       }
-      for (const input of tx.inputs) spentByUs.add(`${input.txHash}#${input.outputIndex}`);
+      markSpent(tx.inputs.map(refOf));
       await markSubmitted(tx, batchCount);
       pending.push(tx.txHash);
       sent += 1;
@@ -278,6 +289,7 @@ export const runBatchedPayout = async (
       }
       if (landed) {
         unresolved.shift();
+        markSpent(u.inputs);
         await markSubmitted(u, batchIndex + 1);
         await confirmAll([u.txHash]);
         continue;
@@ -307,7 +319,7 @@ export const runBatchedPayout = async (
       try {
         const read = cip30UtxosToPlannerUtxos(await wallet.getUtxos());
         // The wallet's view can lag the chain: leave out what this run already spent.
-        utxos = read.utxos.filter((u) => !spentByUs.has(`${u.txHash}#${u.outputIndex}`));
+        utxos = read.utxos.filter((u) => !spentByUs.has(refOf(u)));
         skippedUtxos = read.skipped.length;
         changeAddress = changeAddressToBech32(await wallet.getChangeAddress());
       } catch (error) {
@@ -416,6 +428,7 @@ export const runBatchedPayout = async (
         if (landed) {
           // It reached the chain after all: record it; the next round plans what is left.
           unresolved.splice(unresolved.indexOf(entry), 1);
+          markSpent(entry.inputs);
           await markSubmitted(failed, batchCount);
           await confirmAll([failed.txHash]);
           continue;

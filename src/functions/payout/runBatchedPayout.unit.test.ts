@@ -346,6 +346,25 @@ describe("runBatchedPayout fallbacks", { timeout: 30_000 }, () => {
     expectPaidExactlyOnce(ledger, recipients, "lovelace");
   });
 
+  it("TTL margin reached while retrying a TX whose first submit reached the node: settled, never replanned blind", async () => {
+    const recipients = lovelaceRecipients(600);
+    const start = Date.now();
+    let late = false;
+    const { ledger, run } = setup({ recipients, wallet: { submit: (attempt) => (attempt === 2 ? "accept-then-throw" : "ok") } });
+    const result = await run({
+      now: () => (late ? start + DEFAULT_TTL_SECONDS * 1000 : start),
+      confirmTx: async (txHash) => {
+        late = true; // confirming the TXs before it takes us into the TTL margin
+        return ledger.confirmTx(txHash);
+      },
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.ended).toBe(true);
+    expect(result.unresolvedTxs).toEqual([]);
+    expect(result.txHashes).toEqual(ledger.blocks.map((b) => b.hash));
+    expectPaidExactlyOnce(ledger, recipients, "lovelace");
+  });
+
   it("wallet that won't submit on mempool inputs: each chained TX goes out once the one before is confirmed", async () => {
     const recipients = lovelaceRecipients(600);
     const { ledger, run } = setup({ recipients, shapes: [{ lovelace: ada(2_000) }], wallet: { rejectMempoolInputs: true } });
