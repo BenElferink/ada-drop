@@ -36,6 +36,8 @@ export type MockWalletOptions = {
   rejectMempoolInputs?: boolean;
   /** Per submit attempt (1-based): what happens. */
   submit?: (attempt: number, txHash: string) => SubmitBehaviour;
+  /** The wallet's backend lags: `getUtxos` still lists UTxOs already spent in blocks. */
+  staleView?: boolean;
   /** Per sign request (1-based, a bulk call counts once): decline it. */
   decline?: (call: number) => boolean;
 };
@@ -47,6 +49,8 @@ export const createMockLedger = (opts: MockWalletOptions) => {
   const utxoSet = new Map<string, PlannerUtxo>(opts.utxos.map((u) => [utxoRef(u), u]));
   const mempool: LedgerTx[] = [];
   const blocks: LedgerTx[] = [];
+  /** UTxOs spent in blocks, for `staleView`. */
+  const spentInBlocks = new Map<string, PlannerUtxo>();
   const events: string[] = [];
   const signCalls: { kind: "bulk" | "single"; txs: number }[] = [];
   let submitAttempts = 0;
@@ -81,7 +85,8 @@ export const createMockLedger = (opts: MockWalletOptions) => {
   /** The wallet's view: its UTxOs in blocks, minus what its own pending TXs spend. */
   const walletUtxos = () => {
     const spent = mempoolSpent();
-    return [...utxoSet.values()].filter((u) => !spent.has(utxoRef(u)) && keyByHash.has(keyOf(u.address) ?? ""));
+    const listed = opts.staleView ? [...utxoSet.values(), ...spentInBlocks.values()] : [...utxoSet.values()];
+    return listed.filter((u) => !spent.has(utxoRef(u)) && keyByHash.has(keyOf(u.address) ?? ""));
   };
 
   const signOne = (cbor: string): string => {
@@ -187,7 +192,11 @@ export const createMockLedger = (opts: MockWalletOptions) => {
   const mine = () => {
     while (mempool.length) {
       const t = mempool.shift()!;
-      for (const ref of t.inputs) utxoSet.delete(ref);
+      for (const ref of t.inputs) {
+        const gone = utxoSet.get(ref);
+        if (gone) spentInBlocks.set(ref, gone);
+        utxoSet.delete(ref);
+      }
       for (const o of t.outputs) utxoSet.set(utxoRef(o), o);
       blocks.push(t);
     }

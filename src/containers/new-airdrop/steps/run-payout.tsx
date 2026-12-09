@@ -18,6 +18,7 @@ import {
   runBatchedPayout,
   withBulkSigning,
   type PayoutWallet,
+  type UnresolvedPayoutTx,
 } from "@/functions/payout";
 import {
   completeAirdropRecord,
@@ -129,6 +130,8 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
     const devPayed = useRef(false);
     /** Stake keys successfully submitted on-chain this run — survives recursive retries (unlike React state). */
     const paidStakeKeysRef = useRef<Set<StakeKey>>(new Set());
+    // TXs whose submit failed but may still land: checked by the next run before it plans (#146).
+    const unresolvedTxsRef = useRef<UnresolvedPayoutTx[]>([]);
     /** Recipients paid so far — must persist across size-retry calls. */
     const dbRecipientsRef = useRef<
       { stakeKey: StakeKey; txHash: string; quantity: number }[]
@@ -391,6 +394,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
         paidStakeKeys: paidStakeKeysRef.current,
         paidRecipients: dbRecipientsRef.current,
         devFeePaid: devPayed.current,
+        unresolvedTxs: unresolvedTxsRef.current,
         devFee: {
           address: WALLETS["ADDRESSES"]["DEV"],
           stakeKey: WALLETS["STAKE_KEYS"]["DEV"],
@@ -442,6 +446,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       paidStakeKeysRef.current = result.paidStakeKeys;
       dbRecipientsRef.current = result.paidRecipients;
       devPayed.current = result.devFeePaid;
+      unresolvedTxsRef.current = result.unresolvedTxs;
       setProcessedRecipients(result.recipients);
 
       if (result.error) {
@@ -456,7 +461,9 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
         }).length;
         const partial = result.paidRecipients;
         const partialNote = partial.length
-          ? stillUnpaid
+          ? stillUnpaid && result.unresolvedTxs.length
+            ? ` (${partial.length} recipients paid, ${stillUnpaid} remaining)`
+            : stillUnpaid
             ? ` (${partial.length} recipients paid, ${stillUnpaid} remaining — click Build TXs to continue)`
             : ` (${partial.length} recipients paid — progress saved)`
           : "";

@@ -288,6 +288,64 @@ describe("runBatchedPayout fallbacks", { timeout: 30_000 }, () => {
     expectPaidExactlyOnce(ledger, recipients, "lovelace");
   });
 
+  it("confirming earlier TXs fails right after TX k's submit errored: TX k stays unresolved and is recorded once it landed", async () => {
+    const recipients = lovelaceRecipients(600);
+    const { ledger, run } = setup({ recipients, wallet: { submit: (attempt) => (attempt === 2 ? "accept-then-throw" : "ok") } });
+    let confirms = 0;
+    const first = await run({
+      confirmTx: async (txHash) => {
+        confirms += 1;
+        if (confirms === 1) {
+          ledger.mine();
+          throw new Error("Chain busy (503)");
+        }
+        return ledger.confirmTx(txHash);
+      },
+    });
+    expect(first.errorCode).toBe("CHAIN_ERROR");
+    expect(first.unresolvedTxs).toHaveLength(1);
+    const lateHash = first.unresolvedTxs[0].txHash;
+    expect(ledger.blocks.map((b) => b.hash)).toContain(lateHash);
+
+    const done = await run({
+      recipients: first.recipients,
+      paidStakeKeys: first.paidStakeKeys,
+      paidRecipients: first.paidRecipients,
+      devFeePaid: first.devFeePaid,
+      unresolvedTxs: first.unresolvedTxs,
+    });
+    expect(done.error).toBeUndefined();
+    expect(done.ended).toBe(true);
+    expect(done.txHashes).toEqual(ledger.blocks.map((b) => b.hash));
+    expectPaidExactlyOnce(ledger, recipients, "lovelace");
+  });
+
+  it("a wallet whose UTxO view lags the chain: inputs this run spent are never planned again", async () => {
+    const recipients = lovelaceRecipients(600);
+    const { ledger, run } = setup({ recipients, wallet: { cip103: false, unknownInputs: "throw", staleView: true } });
+    const result = await run();
+    expect(result.error).toBeUndefined();
+    expect(result.ended).toBe(true);
+    expect(result.signing.sequentialFallback).toBe(true);
+    expect(result.unresolvedTxs).toEqual([]);
+    expectPaidExactlyOnce(ledger, recipients, "lovelace");
+  });
+
+  it("a TX close to its TTL isn't sent: the rest of the chain is replanned with a fresh TTL", async () => {
+    const recipients = lovelaceRecipients(600);
+    const start = Date.now();
+    let calls = 0;
+    // Call 1 plans, call 2 checks TX 0; from TX 1 on the chain's TTL has (almost) passed.
+    const now = () => (++calls <= 2 ? start : start + DEFAULT_TTL_SECONDS * 1000);
+    const { ledger, submitted, run } = setup({ recipients, params: { now } });
+    const result = await run();
+    expect(result.error).toBeUndefined();
+    expect(result.ended).toBe(true);
+    expect(result.signing.bulkCalls).toBe(2);
+    expect(new Set(submitted.map((s) => s.txHash)).size).toBe(submitted.length);
+    expectPaidExactlyOnce(ledger, recipients, "lovelace");
+  });
+
   it("wallet that won't submit on mempool inputs: each chained TX goes out once the one before is confirmed", async () => {
     const recipients = lovelaceRecipients(600);
     const { ledger, run } = setup({ recipients, shapes: [{ lovelace: ada(2_000) }], wallet: { rejectMempoolInputs: true } });
