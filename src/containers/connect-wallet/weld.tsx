@@ -2,20 +2,23 @@
 
 import { useMemo, type FC, type ReactNode } from 'react'
 import { WeldProvider, useExtensions, useWallet } from '@ada-anvil/weld/react'
-import type { EnabledWalletApi } from '@ada-anvil/weld'
+import { SUPPORTED_WALLETS, type EnabledWalletApi } from '@ada-anvil/weld'
 import { BrowserWallet } from '@meshsdk/core'
 
 /** Wallet connection: Weld keeps the CIP-30 connection, restores the last wallet on reload (cookies) and refreshes its state. */
 export const WalletProvider: FC<{ children: ReactNode }> = ({ children }) => <WeldProvider updateInterval={30_000}>{children}</WeldProvider>
 
-export interface InstalledWallet {
+export interface WalletRow {
   /** The `window.cardano.<id>` key. */
   id: string
-  /** The name the wallet reports about itself. */
+  /** Installed: the name the wallet reports about itself. Otherwise the catalog's name. */
   name: string
   icon: string
-  /** The CIP-30 API version the wallet reports. */
-  version: string
+  /** Installed only: the CIP-30 API version the wallet reports. */
+  version?: string
+  /** Not installed only: where to get the wallet. */
+  website?: string
+  installed: boolean
 }
 
 interface ExtensionLike {
@@ -23,13 +26,37 @@ interface ExtensionLike {
   defaultApi: { name: string; icon: string; apiVersion: string }
 }
 
-/** Every CIP-30 wallet found on `window.cardano`, as the drawer lists it. */
-export const toInstalledWallets = (extensions: ExtensionLike[]): InstalledWallet[] =>
-  extensions.map(({ info, defaultApi }) => ({ id: info.key, name: defaultApi.name, icon: defaultApi.icon, version: defaultApi.apiVersion }))
+interface CatalogWallet {
+  key: string
+  displayName: string
+  icon: string
+  website?: string
+}
 
-export const useInstalledWallets = (): InstalledWallet[] => {
+/**
+ * Every supported wallet plus every CIP-30 wallet found on `window.cardano` (also those outside the catalog).
+ * Installed wallets come first, then the rest, each A-Z.
+ */
+export const mergeWallets = (catalog: CatalogWallet[], extensions: ExtensionLike[]): WalletRow[] => {
+  const installed: WalletRow[] = extensions.map(({ info, defaultApi }) => ({
+    id: info.key,
+    name: defaultApi.name,
+    icon: defaultApi.icon,
+    version: defaultApi.apiVersion,
+    installed: true,
+  }))
+  const installedIds = new Set(installed.map((w) => w.id))
+  const missing: WalletRow[] = catalog
+    .filter((w) => !installedIds.has(w.key))
+    .map((w) => ({ id: w.key, name: w.displayName, icon: w.icon, website: w.website, installed: false }))
+
+  const byName = (a: WalletRow, b: WalletRow) => a.name.localeCompare(b.name)
+  return [...installed.sort(byName), ...missing.sort(byName)]
+}
+
+export const useWalletRows = (): WalletRow[] => {
   const all = useExtensions('allArr')
-  return useMemo(() => toInstalledWallets(all), [all])
+  return useMemo(() => mergeWallets(SUPPORTED_WALLETS, all), [all])
 }
 
 /** The connected wallet's key (`window.cardano.<key>`), or '' when none is connected. */
