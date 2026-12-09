@@ -1,63 +1,15 @@
 import type { NextConfig } from "next";
-import path from "path";
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
-  // Bundled (not left to Node at runtime) so the server-only alias in webpack() below applies.
+  // `next dev` (16.5+) otherwise writes AGENTS.md (agent rules, upgrade reminders); the repo keeps none.
+  agentRules: false,
+  experimental: { agentUpgrade: false },
+  // `server-only` (src/db) is bundled rather than loaded from node_modules at runtime: bundled, server
+  // code (Pages API routes included) gets its empty build, and client imports still fail the build.
   transpilePackages: ["server-only"],
   images: {
     unoptimized: true,
-  },
-  webpack: (config, { isServer }) => {
-    // `server-only` (src/db) resolves to its empty build only under the App Router's react-server
-    // condition; give server bundles (pages/api included) the empty module. Importing it from client
-    // code still fails the build (Next's own server-only check).
-    if (isServer) {
-      config.resolve.alias["server-only$"] = path.join(path.dirname(require.resolve("server-only")), "empty.js");
-    }
-
-    config.experiments = {
-      asyncWebAssembly: true,
-      layers: true,
-    };
-
-    if (!isServer) {
-      const webpack = require("webpack");
-
-      config.resolve.fallback = {
-        ...config.resolve.fallback,
-        buffer: require.resolve("buffer/"),
-        crypto: false,
-        process: require.resolve("process/browser"),
-      };
-
-      config.plugins.push(
-        new webpack.NormalModuleReplacementPlugin(
-          /^node:/,
-          (resource: { request: string }) => {
-            resource.request = resource.request.replace(/^node:/, "");
-          },
-        ),
-        new webpack.ProvidePlugin({
-          Buffer: ["buffer", "Buffer"],
-          process: "process/browser",
-        }),
-      );
-    }
-
-    // Custom CSS loaders disable Next's built-in CSS support. Tailwind (Console UI): the app's
-    // global CSS goes through PostCSS.
-    config.module.rules.push({
-      test: /\.css$/,
-      include: [path.resolve(__dirname, "src/app")],
-      use: [
-        "style-loader",
-        { loader: "css-loader", options: { importLoaders: 1 } },
-        "postcss-loader",
-      ],
-    });
-
-    return config;
   },
 };
 

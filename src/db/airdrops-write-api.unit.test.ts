@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import { eq } from 'drizzle-orm'
 import type { AirdropDetailResponse, AirdropListResponse, AirdropRecipientsResponse } from '@/@types'
 import type { ChainTx } from '@/functions/backend/chainTx'
@@ -9,7 +9,7 @@ import { resetRateLimits } from './writeApi'
 import { WALLETS } from '@/constants'
 import type { Db } from './types'
 
-const chain = vi.hoisted(() => ({ txs: new Map<string, unknown>(), getTxOutputs: undefined as unknown as ReturnType<typeof vi.fn> }))
+const chain = vi.hoisted(() => ({ txs: new Map<string, unknown>(), getTxOutputs: undefined as unknown as Mock<(hash: string) => Promise<unknown>> }))
 chain.getTxOutputs = vi.fn(async (hash: string) => chain.txs.get(hash) ?? null)
 
 let currentDb: Db | null = null
