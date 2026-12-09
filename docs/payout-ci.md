@@ -64,10 +64,12 @@ secret is set. Run it from **Actions → Payout testnet → Run workflow**.
 
 [`preprodFixture.ts`](../src/functions/payout/preprodFixture.ts) puts a derived key of the same mnemonic
 (key index 50) into the shape that used to break the Mesh builder: 80 dust UTxOs plus 320 native
-assets (1 each, `AdaDropFixture0001`…, four per UTxO) minted under a native-script policy of that key.
+assets (1 each, `AdaDropFixture0001`…, four per UTxO) minted under a native-script policy of that key, plus
+two bundle UTxOs of 120 assets with 32-byte names each (4,239 B serialized, near `maxValueSize`'s 5,000 B), the
+case where spending one input forces the planner to split change. The fixture summary logs each bundle's size.
 `ensureFragmentedNftWallet` is idempotent: it counts what is on chain and funds (from key 0), mints
 and splits only what is missing, so after the first run it is three reads and no TX. The first run
-spends about 260 tADA moved to the fixture (kept there) plus a few tADA of fees, in ~10 chained TXs.
+spends about 300 tADA moved to the fixture (kept there) plus a few tADA of fees, in ~10 chained TXs.
 It is run by `npm run test:payout:testnet` (`preprodFixture.testnet.test.ts`), and the fully packed
 payout tests (#146) pay from it.
 

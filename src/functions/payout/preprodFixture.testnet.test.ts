@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { createPreprodWallet, getPreprodPayer, resolveFundingSource } from "./fundWalletFromFaucet";
-import { DEFAULT_FRAGMENTED_SHAPE, FIXTURE_KEY_INDEX, ensureFragmentedNftWallet } from "./preprodFixture";
+import {
+  DEFAULT_FRAGMENTED_SHAPE,
+  FIXTURE_KEY_INDEX,
+  MIN_BUNDLE_VALUE_BYTES,
+  describeFixture,
+  ensureFragmentedNftWallet,
+} from "./preprodFixture";
 import { createPreprodProvider } from "./preprodProvider";
 
 const { provider, name: providerName } = createPreprodProvider();
@@ -21,15 +27,17 @@ describe.skipIf(skip)("fragmented NFT-heavy fixture wallet on Cardano preprod", 
     });
 
     const fixture = await createPreprodWallet(payer.mnemonic, { provider, keyIndex: FIXTURE_KEY_INDEX });
-    console.log(
-      `Fixture ${fixture.address} (key ${FIXTURE_KEY_INDEX}): ${state.utxoCount} UTxOs ` +
-        `(${state.dustUtxoCount} dust, ${state.nftUtxoCount} with assets), ${state.assetUnits.length} assets, ` +
-        `${state.lovelace} lovelace; policy ${state.policyId}`,
-    );
+    console.log(describeFixture(state));
     expect(state.address).toBe(fixture.address);
     expect(state.assetUnits.length).toBeGreaterThanOrEqual(DEFAULT_FRAGMENTED_SHAPE.assets);
     expect(state.assetUnits.length).toBeGreaterThan(300);
     expect(state.dustUtxoCount).toBeGreaterThanOrEqual(DEFAULT_FRAGMENTED_SHAPE.dustUtxos);
+    // Near-maxValueSize bundles (5,000 B): spending one forces the planner to split change.
+    expect(state.bundleUtxos.length).toBeGreaterThanOrEqual(DEFAULT_FRAGMENTED_SHAPE.bundleUtxos);
+    for (const b of state.bundleUtxos) {
+      expect(b.valueBytes).toBeGreaterThanOrEqual(MIN_BUNDLE_VALUE_BYTES);
+      expect(b.valueBytes).toBeLessThan(5_000);
+    }
 
     // Second call is a pure read: nothing is minted twice.
     const again = await ensureFragmentedNftWallet({ provider, payer, mnemonic: payer.mnemonic });

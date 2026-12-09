@@ -31,6 +31,9 @@ export type FragmentedWalletShape = {
   /** ADA-only UTxOs of `dustLovelace` each. */
   dustUtxos: number
   dustLovelace: bigint
+  /** UTxOs each holding `assetsPerBundle` assets with 32-byte names: a value near `maxValueSize` (5,000 B). */
+  bundleUtxos: number
+  assetsPerBundle: number
 }
 
 export const DEFAULT_FRAGMENTED_SHAPE: FragmentedWalletShape = {
@@ -38,7 +41,13 @@ export const DEFAULT_FRAGMENTED_SHAPE: FragmentedWalletShape = {
   assetsPerUtxo: 4,
   dustUtxos: 80,
   dustLovelace: 1_000_000n,
+  // 120 assets × (32-byte name + quantity) ≈ 4.2 kB serialized, under the 5 kB cap but past 4 kB
+  bundleUtxos: 2,
+  assetsPerBundle: 120,
 }
+
+/** Smallest serialized output value a bundle UTxO must have to count as near `maxValueSize`. */
+export const MIN_BUNDLE_VALUE_BYTES = 4_000
 
 /** Mints and dust outputs per TX, small enough for the 16 kB limit with room to spare. */
 const ASSETS_PER_MINT_TX = 40
@@ -46,8 +55,14 @@ const DUST_PER_TX = 40
 /** Lovelace each NFT UTxO is funded with (above its min-UTxO, which the builder tops up if needed). */
 const NFT_UTXO_LOVELACE = 2_000_000n
 const FEE_BUFFER_LOVELACE = 20_000_000n
+/** A ~4 kB value needs ~18 ADA of min-UTxO; funded with headroom. */
+const BUNDLE_UTXO_LOVELACE = 25_000_000n
 
 const assetNameHex = (n: number): string => Buffer.from(`AdaDropFixture${String(n).padStart(4, '0')}`).toString('hex')
+/** 32-byte (the maximum) asset name of asset `n` in bundle `b`. */
+const bundleNameHex = (b: number, n: number): string =>
+  Buffer.from(`AdaDropBundle${b}_${String(n).padStart(3, '0')}`.padEnd(32, 'x')).toString('hex')
+const BUNDLE_NAME_HEX_LENGTH = 64
 
 export type FixtureState = {
   address: string
@@ -60,6 +75,8 @@ export type FixtureState = {
   /** UTxOs holding fixture assets. */
   nftUtxoCount: number
   lovelace: number
+  /** UTxOs holding 100+ long-named fixture assets, with the CBOR size of their output value. */
+  bundleUtxos: { txHash: string; index: number; assetCount: number; valueBytes: number }[]
 }
 
 const policyOf = (keyHash: Uint8Array) => {
@@ -80,9 +97,19 @@ export const readFixtureState = async (fixture: PreprodWallet, provider: ChainPr
   const units = new Set<string>()
   let dust = 0
   let nft = 0
+  const bundles: FixtureState['bundleUtxos'] = []
   for (const utxo of utxos) {
     const own = Assets.getUnits(utxo.assets).filter((u) => u !== 'lovelace' && u.startsWith(policyId))
     own.forEach((u) => units.add(u))
+    const long = own.filter((u) => u.length - policyId.length === BUNDLE_NAME_HEX_LENGTH)
+    if (long.length >= MIN_BUNDLE_ASSETS) {
+      bundles.push({
+        txHash: TransactionHash.toHex(utxo.transactionId),
+        index: Number(utxo.index),
+        assetCount: long.length,
+        valueBytes: Assets.toCBORBytes(utxo.assets).length,
+      })
+    }
     if (own.length) nft += 1
     else if (Assets.getUnits(utxo.assets).every((u) => u === 'lovelace')) dust += 1
   }
@@ -94,8 +121,18 @@ export const readFixtureState = async (fixture: PreprodWallet, provider: ChainPr
     dustUtxoCount: dust,
     nftUtxoCount: nft,
     lovelace: Number(utxos.reduce((sum, u) => sum + u.assets.lovelace, 0n)),
+    bundleUtxos: bundles,
   }
 }
+
+/** A UTxO counts as a bundle from this many long-named assets. */
+const MIN_BUNDLE_ASSETS = 100
+
+/** One line per bundle UTxO with its serialized value size, for the fixture summary. */
+export const describeFixture = (state: FixtureState): string =>
+  `Fixture ${state.address}: ${state.utxoCount} UTxOs (${state.dustUtxoCount} dust, ${state.nftUtxoCount} with assets), ` +
+  `${state.assetUnits.length} assets, ${state.lovelace} lovelace; policy ${state.policyId}; ` +
+  `bundle UTxOs: ${state.bundleUtxos.map((b) => `${b.txHash}#${b.index} ${b.assetCount} assets ${b.valueBytes} B`).join(', ') || 'none'}`
 
 export type EnsureFragmentedWalletOptions = {
   provider: ChainProvider
@@ -138,20 +175,30 @@ export const ensureFragmentedNftWallet = async (
   const missingNames: number[] = []
   for (let n = 1; n <= shape.assets; n += 1) if (!have.has(policyId + assetNameHex(n))) missingNames.push(n)
   const missingDust = Math.max(0, shape.dustUtxos - state.dustUtxoCount)
+  const missingBundles = Math.max(0, shape.bundleUtxos - state.bundleUtxos.length)
   const txHashes: string[] = []
 
-  if (!missingNames.length && !missingDust) {
+  if (!missingNames.length && !missingDust && !missingBundles) {
     log(`Fixture ${fixture.address} already complete: ${state.utxoCount} UTxOs, ${have.size} assets`)
     return { ...state, txHashes }
   }
 
+  const toAddress = Address.fromBech32(fixture.address)
+
   // 1. Fund the fixture for everything it still has to create.
   const nftUtxos = Math.ceil(missingNames.length / shape.assetsPerUtxo)
   const need =
-    BigInt(missingDust) * shape.dustLovelace + BigInt(nftUtxos) * NFT_UTXO_LOVELACE + FEE_BUFFER_LOVELACE
-  const held = BigInt(await getWalletLovelace(fixture))
+    BigInt(missingDust) * shape.dustLovelace +
+    BigInt(nftUtxos) * NFT_UTXO_LOVELACE +
+    BigInt(missingBundles) * BUNDLE_UTXO_LOVELACE +
+    FEE_BUFFER_LOVELACE
+  // Every step builds from the largest ADA-only UTxO (see buildFromChange), so that one must cover `need`.
+  const plainNow = (await provider.getUtxos(Address.fromBech32(fixture.address))).filter((u) =>
+    Assets.getUnits(u.assets).every((x) => x === 'lovelace')
+  )
+  const held = plainNow.reduce((max, u) => (u.assets.lovelace > max ? u.assets.lovelace : max), 0n)
   if (held < need) {
-    const send = need - held
+    const send = need
     const payerLovelace = BigInt(await getWalletLovelace(payer))
     if (payerLovelace < send + FEE_BUFFER_LOVELACE) {
       throw new Error(
@@ -168,7 +215,14 @@ export const ensureFragmentedNftWallet = async (
     log(`Funded fixture with ${send} lovelace: ${txHash}`)
   }
 
-  const toAddress = Address.fromBech32(fixture.address)
+  // Build from the largest ADA-only UTxO (the change), so coin selection never re-spends the dust
+  // and assets already created. Needs a recent read: every step confirms before the next.
+  const buildFromChange = async (tx: ReturnType<PreprodWallet['client']['newTx']>) => {
+    const plain = (await provider.getUtxos(toAddress)).filter((u) => Assets.getUnits(u.assets).every((x) => x === 'lovelace'))
+    const [largest] = plain.sort((x, y) => (x.assets.lovelace < y.assets.lovelace ? 1 : -1))
+    if (!largest) throw new Error(`Fixture ${fixture.address} has no ADA-only UTxO to build from`)
+    return tx.build({ availableUtxos: [largest] })
+  }
 
   // 2. Mint the missing assets in batches, each spread over `assetsPerUtxo`-sized UTxOs.
   for (let i = 0; i < missingNames.length; i += ASSETS_PER_MINT_TX) {
@@ -190,18 +244,39 @@ export const ensureFragmentedNftWallet = async (
         autoMinUtxo: true,
       })
     }
-    const txHash = await submitAndConfirm(provider, await tx.build())
+    const txHash = await submitAndConfirm(provider, await buildFromChange(tx))
     txHashes.push(txHash)
     log(`Minted ${batch.length} assets (${i + batch.length}/${missingNames.length}): ${txHash}`)
   }
 
-  // 3. Dust: ADA-only UTxOs.
+  // 3. Bundles: one TX each mints `assetsPerBundle` long-named assets into a single UTxO.
+  let nextBundle = 1
+  for (let made = 0; made < missingBundles; made += 1) {
+    while (have.has(policyId + bundleNameHex(nextBundle, 1))) nextBundle += 1
+    const names = Array.from({ length: shape.assetsPerBundle }, (_, i) => policyId + bundleNameHex(nextBundle, i + 1))
+    const record = Object.fromEntries(names.map((u) => [u, 1n]))
+    const tx = fixture.client
+      .newTx()
+      .attachScript({ script: script as Script.Script })
+      .mintAssets({ assets: Assets.fromRecord(record) })
+      .payToAddress({
+        address: toAddress,
+        assets: Assets.fromRecord({ lovelace: BUNDLE_UTXO_LOVELACE, ...record }),
+        autoMinUtxo: true,
+      })
+    const txHash = await submitAndConfirm(provider, await buildFromChange(tx))
+    txHashes.push(txHash)
+    have.add(names[0])
+    log(`Minted bundle ${nextBundle} (${shape.assetsPerBundle} assets, 32-byte names): ${txHash}`)
+  }
+
+  // 4. Dust: ADA-only UTxOs.
   for (let left = missingDust; left > 0; left -= DUST_PER_TX) {
     let tx = fixture.client.newTx()
     for (let k = 0; k < Math.min(left, DUST_PER_TX); k += 1) {
       tx = tx.payToAddress({ address: toAddress, assets: Assets.fromLovelace(shape.dustLovelace) })
     }
-    const txHash = await submitAndConfirm(provider, await tx.build())
+    const txHash = await submitAndConfirm(provider, await buildFromChange(tx))
     txHashes.push(txHash)
     log(`Created ${Math.min(left, DUST_PER_TX)} dust UTxOs: ${txHash}`)
   }
