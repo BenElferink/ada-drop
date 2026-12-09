@@ -1,67 +1,94 @@
-import { BlockfrostProvider, KoiosProvider, type IFetcher, type ISubmitter } from '@meshsdk/core'
+import { Client, preprod, type Client as EvolutionClient } from '@evolution-sdk/evolution'
 import { sleep } from '@/functions/sleep'
 
-export type ChainProvider = IFetcher & ISubmitter
+/** Evolution read client scoped to Cardano preprod; every wallet and TX builder is derived from it. */
+export type ChainProvider = EvolutionClient.ReadClient
 
-/** Demeter's Blockfrost-compatible preprod host. Mesh sends no key header, so the key goes in the host. */
+/** Demeter's Blockfrost-compatible preprod host. The key goes in the host. */
 export const DEMETER_BLOCKFROST_PREPROD_HOST = 'cardano-preprod.blockfrost-m1.dmtr.host/api/v0'
+export const KOIOS_PREPROD_BASE_URL = 'https://preprod.koios.rest/api/v1'
 
 const RATE_LIMIT_RETRIES = 5
 
-/** Mesh providers throw a serialized HTTP error; a 429 shows up as `"status":429` in it. */
-export const isRateLimited = (error: unknown): boolean => {
-  const e = error as { status?: number; response?: { status?: number } } | null
-  if (e?.status === 429 || e?.response?.status === 429) return true
-  let text: string
-  try {
-    text = typeof error === 'string' ? error : JSON.stringify(error) ?? String(error)
-  } catch {
-    text = String(error)
+/** Back-off before retry number `attempt` (0-based): 2, 4, 8, 16, 16 s. */
+export const rateLimitBackoffMs = (attempt: number): number => Math.min(2_000 * 2 ** attempt, 16_000)
+
+/**
+ * Wraps `fetch` so a 429 (or a dropped connection) from one of `hosts` is retried with back-off (Demeter's free tier allows
+ * 5 req/s). Other hosts and other statuses pass through unchanged. After the last retry the 429
+ * response is returned as is, so the caller sees the real error.
+ */
+export const fetchWithRateLimitRetry = (
+  baseFetch: typeof fetch,
+  hosts: Pick<Set<string>, 'has'>,
+  wait: (ms: number) => Promise<unknown> = sleep
+): typeof fetch => {
+  const retried: typeof fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+    let host = ''
+    try {
+      host = new URL(url).host
+    } catch {
+      // relative URL: not ours
+    }
+    if (!hosts.has(host)) return baseFetch(input, init)
+
+    for (let attempt = 0; ; attempt++) {
+      let res: Response
+      try {
+        res = await baseFetch(input, init)
+      } catch (error) {
+        // A dropped connection ("fetch failed") is retried like a 429; aborts are not.
+        if ((error as Error)?.name === 'AbortError' || attempt >= RATE_LIMIT_RETRIES) throw error
+        await wait(rateLimitBackoffMs(attempt))
+        continue
+      }
+      if (res.status !== 429 || attempt >= RATE_LIMIT_RETRIES) return res
+      await res.arrayBuffer().catch(() => undefined) // free the connection
+      await wait(rateLimitBackoffMs(attempt))
+    }
   }
-  return /"status":\s*429\b/.test(text) || (error instanceof Error && /"status":\s*429\b/.test(error.message))
+  return retried
+}
+
+const RETRY_HOSTS = Symbol.for('ada-drop.preprod.rateLimitRetryHosts')
+type RetryingFetch = typeof fetch & { [RETRY_HOSTS]?: Set<string> }
+
+/**
+ * Evolution's providers call the global `fetch` and don't retry, so the retry is installed there
+ * (once; later calls only add their host) and only ever touches the preprod provider hosts.
+ */
+const installRateLimitRetry = (host: string) => {
+  const current = globalThis.fetch as RetryingFetch
+  if (current[RETRY_HOSTS]) {
+    current[RETRY_HOSTS].add(host)
+    return
+  }
+  const hosts = new Set([host])
+  const retrying: RetryingFetch = fetchWithRateLimitRetry(current.bind(globalThis), hosts)
+  retrying[RETRY_HOSTS] = hosts
+  globalThis.fetch = retrying
 }
 
 /**
- * Retries any provider call that the API rate-limited (Demeter's free tier allows 5 req/s and
- * Mesh's providers don't retry), backing off 2, 4, 8, 16, 16 s. Other errors pass through unchanged.
- */
-export const withRateLimitRetry = <T extends object>(provider: T, wait: (ms: number) => Promise<unknown> = sleep): T =>
-  new Proxy(provider, {
-    get(target, prop, receiver) {
-      const value = Reflect.get(target, prop, receiver)
-      if (typeof value !== 'function') return value
-
-      return async (...args: unknown[]) => {
-        for (let attempt = 0; ; attempt++) {
-          try {
-            return await value.apply(target, args)
-          } catch (error) {
-            if (!isRateLimited(error) || attempt >= RATE_LIMIT_RETRIES) throw error
-            await wait(Math.min(2_000 * 2 ** attempt, 16_000))
-          }
-        }
-      }
-    },
-  })
-
-/**
- * Chain provider for the live preprod payout test.
+ * Chain provider for the live preprod payout test. Always the preprod chain (network id 0).
  * - `BLOCKFROST_API_KEY_PREPROD` set: Demeter's Blockfrost-compatible preprod port.
  * - Otherwise: Koios public preprod (no key needed; `KOIOS_API_KEY` raises the rate limit).
  */
-export const createPreprodProvider = (env: NodeJS.ProcessEnv = process.env): { provider: ChainProvider; name: string } => {
+export const createPreprodProvider = (env: Record<string, string | undefined> = process.env): { provider: ChainProvider; name: string } => {
   const blockfrostKey = env.BLOCKFROST_API_KEY_PREPROD
+  const make = Client.make(preprod)
+  if (make.chain.id !== 0 || make.chain.networkMagic !== 1) throw new Error('Refusing a non-preprod chain')
 
   if (blockfrostKey) {
-    return {
-      provider: withRateLimitRetry(new BlockfrostProvider(`https://${blockfrostKey}.${DEMETER_BLOCKFROST_PREPROD_HOST}`)),
-      name: 'demeter-blockfrost-preprod',
-    }
+    const baseUrl = `https://${blockfrostKey}.${DEMETER_BLOCKFROST_PREPROD_HOST}`
+    installRateLimitRetry(new URL(baseUrl).host)
+    return { provider: make.withBlockfrost({ baseUrl }), name: 'demeter-blockfrost-preprod' }
   }
 
+  installRateLimitRetry(new URL(KOIOS_PREPROD_BASE_URL).host)
   return {
-    // KoiosProvider only sends an Authorization header when given a token
-    provider: withRateLimitRetry(new KoiosProvider('preprod', env.KOIOS_API_KEY as string)),
+    provider: make.withKoios({ baseUrl: KOIOS_PREPROD_BASE_URL, token: env.KOIOS_API_KEY || undefined }),
     name: 'koios-preprod',
   }
 }

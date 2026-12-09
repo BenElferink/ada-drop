@@ -15,7 +15,7 @@ The preprod faucet API no longer accepts a shared key (keys are issued individua
 live test pays from a **pre-funded, reusable preprod wallet** whose mnemonic lives in
 `PREPROD_TEST_WALLET_MNEMONIC`. Each run:
 
-1. Loads the wallet (account 0, key 0) and checks it holds ≥ 20 tADA
+1. Loads the wallet (account 0, key 0; `m/1852'/1815'/0'/0/k`) and checks it holds ≥ 20 tADA
 2. Pays 1.5 tADA to 5 addresses derived from the **same mnemonic** (key indexes 1–5), `batchSize: 2` → **3 chained TXs**
 3. Asserts every recipient's output is on chain in the TX that paid it
 4. Sweeps all UTxOs at those 5 addresses back to the payer in one TX (also on failure, and it picks up leftovers of earlier failed runs)
@@ -25,8 +25,11 @@ A run spends only fees (~1 tADA), so one faucet top-up lasts for thousands of ru
 > **Never use a mnemonic that holds mainnet funds.** The same words control the matching mainnet
 > addresses. Use only the fresh wallet the script below creates.
 
-Every wallet is built with `networkId: 0`, every address is checked to be a testnet
-(network id 0) address, and the chain provider is preprod only, so this path can't reach mainnet.
+Wallets, chain access and TX building for this harness run on the [Evolution SDK](https://github.com/no-witness-labs/evolution-sdk)
+(no Mesh). Every wallet comes from a preprod client (chain id 0, network magic 1), every address is
+checked to be a testnet (network id 0) address, and the chain provider is preprod only, so this path
+can't reach mainnet. The Mesh payout builder under test still needs a `MeshWallet`; the two live tests
+build theirs in `meshTestWallet.testnet.ts`, which goes away with that builder (#147).
 
 ### One-time setup (local)
 
@@ -57,10 +60,25 @@ are passed through (`PREPROD_TEST_WALLET_MNEMONIC`, `CARDANO_PREPROD_FAUCET_API_
 The workflow sets `REQUIRE_TESTNET_SECRETS=1`, so it fails instead of skipping when no funding
 secret is set. Run it from **Actions → Payout testnet → Run workflow**.
 
+## Fragmented NFT-heavy fixture wallet
+
+[`preprodFixture.ts`](../src/functions/payout/preprodFixture.ts) puts a derived key of the same mnemonic
+(key index 50) into the shape that used to break the Mesh builder: 80 dust UTxOs plus 320 native
+assets (1 each, `AdaDropFixture0001`…, four per UTxO) minted under a native-script policy of that key, plus
+two bundle UTxOs of 120 assets with 32-byte names each (4,239 B serialized, near `maxValueSize`'s 5,000 B), the
+case where spending one input forces the planner to split change. The fixture summary logs each bundle's size.
+`ensureFragmentedNftWallet` is idempotent: it counts what is on chain and funds (from key 0), mints
+and splits only what is missing, so after the first run it is three reads and no TX. The first run
+spends about 300 tADA moved to the fixture (kept there) plus a few tADA of fees, in ~10 chained TXs.
+It is run by `npm run test:payout:testnet` (`preprodFixture.testnet.test.ts`), and the fully packed
+payout tests (#146) pay from it.
+
 ## Chain provider
 
 Chain access needs no secret: [Koios](https://koios.rest) public preprod by default,
-Demeter when `BLOCKFROST_API_KEY_PREPROD` is set.
+Demeter when `BLOCKFROST_API_KEY_PREPROD` is set. Evolution's providers don't retry, so
+`createPreprodProvider` installs a retry on the global `fetch` for the provider's own host only:
+429s and dropped connections back off 2, 4, 8, 16, 16 s (Demeter's free tier allows 5 req/s).
 
 ## Local commands
 

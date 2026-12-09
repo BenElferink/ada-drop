@@ -19,6 +19,7 @@ import {
   sweepWalletsTo,
 } from "./fundWalletFromFaucet";
 import { createPreprodProvider } from "./preprodProvider";
+import { createMeshPreprodProvider, createMeshPreprodWallet } from "./meshTestWallet.testnet";
 
 // End to end on Cardano preprod (#54): a real batched payout whose every tx is recorded through
 // the /api/airdrops write routes, verified on-chain (Koios preprod in place of the mainnet chain
@@ -115,6 +116,10 @@ describe.skipIf(skip)("payout recording on Cardano preprod", () => {
     const payer = await getPreprodPayer({ provider, source: fundingSource, minLovelace: 20_000_000 });
     const creatorStakeKey = stakeKeyOf(payer.address);
 
+    // The Mesh builder still under test needs a MeshWallet (same key as the Evolution payer).
+    const meshPayer = await createMeshPreprodWallet(payer.mnemonic, createMeshPreprodProvider());
+    expect(meshPayer.address).toBe(payer.address);
+
     const recipientWallets = [];
     for (const accountIndex of [1, 2, 3]) {
       recipientWallets.push(await createPreprodWallet(payer.mnemonic, { provider, accountIndex }));
@@ -135,13 +140,13 @@ describe.skipIf(skip)("payout recording on Cardano preprod", () => {
 
     try {
       const result = await runBatchedPayout({
-        wallet: payer.wallet as unknown as PayoutWallet,
+        wallet: meshPayer.wallet as unknown as PayoutWallet,
         recipients,
         tokenId: "lovelace",
         batchSize: 2, // 3 recipients → 2 chained txs
         devFee: null,
         confirmTx: (txHash) =>
-          confirmTxOnChain(txHash, { fetcher: provider, postConfirmDelayMs: 8_000, pollIntervalMs: 2_000, timeoutMs: 180_000 }),
+          confirmTxOnChain(txHash, { provider, postConfirmDelayMs: 8_000, pollIntervalMs: 2_000, timeoutMs: 180_000 }),
         // As in run-payout.tsx: record right after submit, before the tx is confirmed.
         onBatchSubmitted: async ({ txHash, batchRecipients }) => {
           submitted.push(txHash);
@@ -194,7 +199,7 @@ describe.skipIf(skip)("payout recording on Cardano preprod", () => {
       const sweep = await sweepWalletsTo(recipientWallets, payer.address, provider);
       if (sweep) {
         console.log(`Swept ${sweep.lovelace} lovelace back: https://preprod.cardanoscan.io/transaction/${sweep.txHash}`);
-        await confirmTxOnChain(sweep.txHash, { fetcher: provider, postConfirmDelayMs: 0 });
+        await confirmTxOnChain(sweep.txHash, { provider, postConfirmDelayMs: 0 });
       }
     }
   });
