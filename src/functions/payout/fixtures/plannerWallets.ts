@@ -86,6 +86,7 @@ export const utxo = (r: Rng, address: string, lovelace: bigint, assets: PlannerA
   address,
   lovelace,
   assets,
+  hasScriptRef: false,
 });
 
 export const policy = (r: Rng) => r.hex(28);

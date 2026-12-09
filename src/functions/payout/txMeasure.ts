@@ -5,6 +5,7 @@
 import * as Address from "@evolution-sdk/evolution/Address";
 import * as Assets from "@evolution-sdk/evolution/Assets";
 import * as BootstrapWitness from "@evolution-sdk/evolution/BootstrapWitness";
+import * as CBOR from "@evolution-sdk/evolution/CBOR";
 import * as Credential from "@evolution-sdk/evolution/Credential";
 import * as Ed25519Signature from "@evolution-sdk/evolution/Ed25519Signature";
 import * as Transaction from "@evolution-sdk/evolution/Transaction";
@@ -27,6 +28,21 @@ export const SIZE_MARGIN_BYTES = 128;
 
 /** Ledger constant added to an output's serialized size for its min UTxO (Babbage+). */
 export const MIN_UTXO_OVERHEAD_BYTES = 160n;
+
+/**
+ * Every byte the planner measures, hashes or returns is canonical CBOR with map keys in bytewise
+ * order (cardano-hw-cli re-encodes this way and compares before a hardware wallet signs). For a
+ * payout TX this equals CIP-21's length-first order: all map keys are small ints, 28-byte policy
+ * ids, or asset names whose CBOR header already orders them by length.
+ */
+export const TX_CODEC = CBOR.TX_HW_CLI_OPTIONS;
+/**
+ * Sizes are measured with Evolution's default definite-length minimal encoding, which is much
+ * faster than canonical and differs from it only in map-key order, never in length. The plan
+ * self-check re-measures every final TX canonically and requires the same size.
+ */
+const MEASURE_CODEC = CBOR.TX_DEFAULT_OPTIONS;
+const VALUE_MEASURE_CODEC = CBOR.CML_DEFAULT_OPTIONS;
 
 /** Largest coin a value can hold (u64); used to size the lovelace slot of a value before it is known. */
 const MAX_COIN = 2n ** 64n - 1n;
@@ -116,10 +132,10 @@ export const makeOutput = (
   new TxOut.TransactionOutput({ address, assets: toEvolutionAssets(lovelace, assets) });
 
 export const outputSize = (output: TxOut.TransactionOutput): number =>
-  TxOut.toCBORBytes(output).length;
+  TxOut.toCBORBytes(output, MEASURE_CODEC).length;
 
 export const valueSize = (lovelace: bigint, assets: PlannerAssets): number =>
-  Assets.toCBORBytes(toEvolutionAssets(lovelace, assets)).length;
+  Assets.toCBORBytes(toEvolutionAssets(lovelace, assets), VALUE_MEASURE_CODEC).length;
 
 /** `coinsPerUtxoByte * (160 + serialized output size)`. */
 export const minUtxoOf = (
@@ -158,23 +174,24 @@ const cborHeadLen = (n: number | bigint): number => {
 const unitPolicy = (unit: string) => unit.slice(0, 56);
 const unitNameLen = (unit: string) => (unit.length - 56) / 2;
 
-/** Serialized size of `[coin, { policy: { name: qty } }]` with definite-length CBOR. */
-const groupValueSize = (lovelace: bigint, byPolicy: Map<string, [string, bigint][]>): number => {
-  if (!byPolicy.size) return cborHeadLen(lovelace);
-  let size = 1 + cborHeadLen(lovelace) + cborHeadLen(byPolicy.size);
-  for (const assets of byPolicy.values()) {
-    size += 2 + 28 + cborHeadLen(assets.length);
-    for (const [unit, qty] of assets) {
-      const nameLen = unitNameLen(unit);
-      size += cborHeadLen(nameLen) + nameLen + cborHeadLen(qty);
-    }
-  }
-  return size;
+/**
+ * Canonical CBOR map-key order for asset units: policy ids are all 28 bytes, so compare policy,
+ * then asset-name length, then bytes (length-first, RFC 7049 §3.9 / CIP-21; identical to bytewise
+ * order on the encoded keys, which cardano-hw-cli checks).
+ */
+export const compareUnits = (a: string, b: string): number => {
+  const pa = unitPolicy(a);
+  const pb = unitPolicy(b);
+  if (pa !== pb) return pa < pb ? -1 : 1;
+  if (a.length !== b.length) return a.length - b.length;
+  return a < b ? -1 : a > b ? 1 : 0;
 };
 
 /**
  * Splits native assets into groups whose value (with any lovelace amount) stays within
- * `maxValueSize`. Assets of one policy stay together where they fit. Deterministic order.
+ * `maxValueSize`. Assets of one policy stay together where they fit; a quantity above u64 is
+ * split across groups. Units are in canonical order. Sizes are tracked incrementally from the
+ * definite-length CBOR layout `[coin, { policy: { name: qty } }]`.
  */
 export const splitAssetsByValueSize = (
   assets: PlannerAssets,
@@ -182,36 +199,52 @@ export const splitAssetsByValueSize = (
 ): PlannerAssets[] => {
   const units = Object.keys(assets)
     .filter((u) => assets[u] > 0n)
-    .sort();
+    .sort(compareUnits);
   const groups: PlannerAssets[] = [];
-  let current = new Map<string, [string, bigint][]>();
+  let group: PlannerAssets = {};
+  let policyCounts = new Map<string, number>();
+  let policyBytes = 0; // Σ over policies of (28-byte key + its header) + the inner map header
+  let assetBytes = 0; // Σ over assets of name (with header) + quantity
+  const size = () => 1 + cborHeadLen(MAX_COIN) + cborHeadLen(policyCounts.size) + policyBytes + assetBytes;
   const flush = () => {
-    if (!current.size) return;
-    const group: PlannerAssets = {};
-    for (const list of current.values()) for (const [u, q] of list) group[u] = q;
+    if (!Object.keys(group).length) return;
     groups.push(group);
-    current = new Map();
+    group = {};
+    policyCounts = new Map();
+    policyBytes = 0;
+    assetBytes = 0;
+  };
+  const add = (unit: string, qty: bigint) => {
+    const policy = unitPolicy(unit);
+    const n = policyCounts.get(policy) ?? 0;
+    const nameLen = unitNameLen(unit);
+    policyBytes += n === 0 ? 30 + cborHeadLen(1) : cborHeadLen(n + 1) - cborHeadLen(n);
+    policyCounts.set(policy, n + 1);
+    assetBytes += cborHeadLen(nameLen) + nameLen + cborHeadLen(qty);
+    group[unit] = qty;
+  };
+  const remove = (unit: string, qty: bigint) => {
+    const policy = unitPolicy(unit);
+    const n = policyCounts.get(policy)!;
+    const nameLen = unitNameLen(unit);
+    policyBytes -= n === 1 ? 30 + cborHeadLen(1) : cborHeadLen(n) - cborHeadLen(n - 1);
+    if (n === 1) policyCounts.delete(policy);
+    else policyCounts.set(policy, n - 1);
+    assetBytes -= cborHeadLen(nameLen) + nameLen + cborHeadLen(qty);
+    delete group[unit];
   };
   for (const unit of units) {
-    const policy = unitPolicy(unit);
-    const entry: [string, bigint] = [unit, assets[unit]];
-    const tryAdd = () => {
-      const list = current.get(policy);
-      if (list) list.push(entry);
-      else current.set(policy, [entry]);
-    };
-    const undo = () => {
-      const list = current.get(policy)!;
-      list.pop();
-      if (!list.length) current.delete(policy);
-    };
-    tryAdd();
-    if (groupValueSize(MAX_COIN, current) > maxValueSize) {
-      undo();
-      flush();
-      tryAdd();
-      if (groupValueSize(MAX_COIN, current) > maxValueSize) {
-        throw new Error(`asset ${unit} alone exceeds maxValueSize`);
+    let left = assets[unit];
+    while (left > 0n) {
+      const qty = left > MAX_COIN ? MAX_COIN : left;
+      left -= qty;
+      if (unit in group) flush();
+      add(unit, qty);
+      if (size() > maxValueSize) {
+        remove(unit, qty);
+        flush();
+        add(unit, qty);
+        if (size() > maxValueSize) throw new Error(`asset ${unit} alone exceeds maxValueSize`);
       }
     }
   }
@@ -317,10 +350,17 @@ export const makeTx = (
 export const signedSize = (
   body: TransactionBody.TransactionBody,
   witnessSet: TransactionWitnessSet.TransactionWitnessSet,
-): number => Transaction.toCBORBytes(makeTx(body, witnessSet)).length;
+  codec: CBOR.TxCodecOptions = MEASURE_CODEC,
+): number => Transaction.toCBORBytes(makeTx(body, witnessSet), codec).length;
 
 export const unsignedCbor = (body: TransactionBody.TransactionBody): string =>
-  Transaction.toCBORHex(makeTx(body));
+  Transaction.toCBORHex(makeTx(body), TX_CODEC);
 
 export const bodyHash = (body: TransactionBody.TransactionBody): string =>
-  TransactionHash.toHex(TransactionBody.toHash(body));
+  TransactionHash.toHex(TransactionBody.toHashFromBytes(TransactionBody.toCBORBytes(body, TX_CODEC)));
+
+/** Hash of the body bytes exactly as they appear in a serialized TX. */
+export const txHashOfCbor = (cbor: string): string =>
+  TransactionHash.toHex(TransactionBody.toHashFromBytes(Transaction.extractBodyBytes(hexToBytes(cbor))));
+
+const hexToBytes = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (b) => parseInt(b, 16));

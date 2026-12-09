@@ -14,8 +14,11 @@ export type PlannerUtxo = {
   address: string;
   lovelace: bigint;
   assets: PlannerAssets;
-  /** The output carries a reference script. Such outputs are never selected (their fee rules differ). */
-  hasScriptRef?: boolean;
+  /**
+   * The output carries a reference script. Such outputs are never selected: spending them adds a
+   * reference-script fee the planner doesn't charge. Required so a converter can't forget it.
+   */
+  hasScriptRef: boolean;
 };
 
 /** Current protocol parameters. Always read them from the chain; never hard-code them. */

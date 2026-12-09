@@ -27,6 +27,7 @@ import {
 } from "./planTypes";
 import {
   SIZE_MARGIN_BYTES,
+  TX_CODEC,
   bodyHash,
   makeBody,
   makeOutput,
@@ -38,6 +39,7 @@ import {
   placeholderWitnessSet,
   signedSize,
   sortInputs,
+  txHashOfCbor,
   splitAssetsByValueSize,
   unsignedCbor,
   utxoRef,
@@ -46,6 +48,7 @@ import {
 } from "./txMeasure";
 
 const LOVELACE = "lovelace";
+const MAX_U64 = 2n ** 64n - 1n;
 const HEX = /^[0-9a-f]*$/;
 
 /** One payment output: a recipient or the dev fee. */
@@ -53,6 +56,8 @@ export type PreparedPayment = {
   stakeKey: StakeKey | null;
   address: string;
   output: TxOut.TransactionOutput;
+  /** Serialized size of `output`, cached. */
+  outputBytes: number;
   lovelace: bigint;
   /** Paid token quantity (0 for lovelace payouts and the dev fee). */
   tokenQuantity: bigint;
@@ -242,10 +247,13 @@ export const buildPayoutTx = (
   // Rough fee cost of one more input (≈ 36-40 bytes, plus a witness if its key is new).
   const perInputFee = BigInt(ctx.params.minFeeA) * 48n;
   let cursor = 0;
+  // Selection at the first point where only a sub-min-UTxO remainder was missing.
+  let dustSnapshot: PlannerUtxo[] | null = null;
   for (;;) {
     const ev = evaluate(ctx, selected, payments, false);
     if (ev.ok) return ev;
     if (ev.reason === "size") return ev;
+    if (ev.dust && !dustSnapshot) dustSnapshot = [...selected];
     let added = 0n;
     let addedCount = 0;
     while (cursor < adaCandidates.length && added < ev.deficit + perInputFee * BigInt(addedCount + 1)) {
@@ -255,12 +263,17 @@ export const buildPayoutTx = (
       addedCount++;
     }
     if (addedCount === 0) {
-      if (ev.dust) {
-        // No input left to carry a tiny remainder: it goes to the fee instead (< min UTxO).
-        const last = evaluate(ctx, selected, payments, true);
-        if (last.ok || last.reason === "size") return last;
-        return { ok: false, reason: "ada", shortfall: last.deficit };
+      // No input left to carry a remainder below min UTxO: it goes to the fee instead. Try the
+      // current selection, then the one where that first happened (later inputs may have brought
+      // assets whose change needs more min ADA than the wallet has).
+      const attempts = [...(ev.dust ? [selected] : []), ...(dustSnapshot ? [dustSnapshot] : [])];
+      let sizeFailure: Evaluation | null = null;
+      for (const attempt of attempts) {
+        const last = evaluate(ctx, attempt, payments, true);
+        if (last.ok) return last;
+        if (last.reason === "size") sizeFailure ??= last;
       }
+      if (sizeFailure && sizeFailure.ok === false && sizeFailure.reason === "size") return sizeFailure;
       return { ok: false, reason: "ada", shortfall: ev.deficit };
     }
   }
@@ -295,12 +308,14 @@ const preparePool = (utxos: PlanPayoutParams["utxos"]): PlannerUtxo[] => {
     const ref = utxoRef(u);
     if (seen.has(ref)) throw invalid(`Wallet UTxO ${ref} is listed twice.`);
     seen.add(ref);
-    if (typeof u.lovelace !== "bigint" || u.lovelace <= 0n) throw invalid(`Wallet UTxO ${ref} has no lovelace.`);
+    if (typeof u.lovelace !== "bigint" || u.lovelace <= 0n || u.lovelace > MAX_U64) throw invalid(`Wallet UTxO ${ref} has an invalid lovelace amount.`);
     for (const [unit, q] of Object.entries(u.assets)) {
       validateUnit(unit, `Wallet UTxO ${ref} asset`);
-      if (typeof q !== "bigint" || q <= 0n) throw invalid(`Wallet UTxO ${ref} has a non-positive ${unit} quantity.`);
+      if (typeof q !== "bigint" || q <= 0n || q > MAX_U64) throw invalid(`Wallet UTxO ${ref} has an invalid ${unit} quantity.`);
     }
-    if (u.hasScriptRef) continue;
+    // Reference scripts add a Conway fee the planner doesn't charge; anything but an explicit
+    // `false` is treated as having one.
+    if (u.hasScriptRef !== false) continue;
     const parsed = parseAddress(u.address);
     // Script-locked outputs need a script witness the wallet can't provide; skip them.
     if (!parsed || (parsed.kind === "shelley" && !parsed.paymentKeyHash)) continue;
@@ -365,13 +380,13 @@ export const preparePlan = (input: PlanPayoutParams): PreparedPlan => {
       if (quantity < min) {
         throw invalid(`${who} gets ${formatAda(quantity)} ADA, below the ${formatAda(min)} ADA min UTxO for its address.`, stakeKey ?? undefined);
       }
-      return { stakeKey, address, output, lovelace: quantity, tokenQuantity: 0n, quantity, isDev };
+      return { stakeKey, address, output, outputBytes: outputSize(output), lovelace: quantity, tokenQuantity: 0n, quantity, isDev };
     }
     const assets = { [tokenUnit]: quantity };
     const lovelace = minLovelaceFor(parsed.address, assets, params);
     const output = makeOutput(parsed.address, lovelace, assets);
     if (valueSize(lovelace, assets) > params.maxValueSize) throw invalid(`${who} output exceeds maxValueSize.`, stakeKey ?? undefined);
-    return { stakeKey, address, output, lovelace, tokenQuantity: quantity, quantity, isDev };
+    return { stakeKey, address, output, outputBytes: outputSize(output), lovelace, tokenQuantity: quantity, quantity, isDev };
   };
 
   // Recipients: same skip rules as runBatchedPayout's getUnpaidRecipients.
@@ -448,58 +463,78 @@ export const planPayout = (input: PlanPayoutParams): PayoutPlan => {
       throw new PayoutPlanError("INSUFFICIENT_ADA", `Not enough ADA: at least ${formatAda(shortfall)} ADA more is needed (payouts, min ADA and network fees).`, { lovelaceShortfall: shortfall });
     };
 
-    const first = probe(1);
-    if (!first.ok) {
+    // Find the largest n that fits. Invariants: n = lo fits (0 = nothing yet); n = hiFail does not
+    // fit, either probed, or `cap` (those outputs alone exceed the limit), or remaining.length + 1
+    // (past the end). The search starts at the previous TX's count, since payouts are usually
+    // similar, and gallops outward before bisecting.
+    let smallestOutput = Infinity;
+    let sampleBytes = 0;
+    for (const p of remaining) if (p.outputBytes < smallestOutput) smallestOutput = p.outputBytes;
+    const cap = Math.floor(ctx.sizeLimit / smallestOutput) + 1;
+    let lo = 0;
+    let best: BuiltTx | null = null;
+    let hiFail = Math.min(remaining.length + 1, cap);
+    let oneFailSize = 0;
+    const tryN = (n: number) => {
+      const result = probe(n);
+      if (result.ok) {
+        if (n > lo) {
+          lo = n;
+          best = result.tx;
+        }
+        return true;
+      }
+      if (n === 1) oneFailSize = result.size;
+      if (n < hiFail) hiFail = n;
+      return false;
+    };
+    const sample = remaining.slice(0, Math.min(remaining.length, 50));
+    for (const p of sample) sampleBytes += p.outputBytes;
+    const estimate = txs.length
+      ? txs[txs.length - 1].recipients.length
+      : Math.floor((ctx.sizeLimit - 400) / (sampleBytes / sample.length));
+    const guess = Math.max(1, Math.min(estimate, hiFail - 1));
+    if (tryN(guess)) {
+      for (let step = 1; hiFail - lo > 1; step *= 2) {
+        if (!tryN(Math.min(lo + step, hiFail - 1))) break;
+      }
+    } else {
+      for (let step = 1; hiFail - lo > 1; step *= 2) {
+        if (tryN(Math.max(hiFail - step, lo + 1))) break;
+      }
+    }
+    while (hiFail - lo > 1) tryN(Math.floor((lo + hiFail) / 2));
+    if (!best || lo === 0) {
       const r = remaining[0];
       throw new PayoutPlanError(
         "RECIPIENT_TOO_LARGE",
-        `Recipient ${r.stakeKey} can't fit in one transaction with the inputs it needs (${first.size} bytes > ${ctx.sizeLimit}). Consolidate the wallet's UTxOs and try again.`,
+        `Recipient ${r.stakeKey} can't fit in one transaction with the inputs it needs (${oneFailSize} bytes > ${ctx.sizeLimit}). Consolidate the wallet's UTxOs and try again.`,
         { stakeKey: r.stakeKey ?? undefined },
       );
     }
-    // Binary search for the largest n that fits. Invariant: n = lo fits; n = hi does not, or
-    // hi = remaining.length. `cap` recipients can't fit: their outputs alone exceed the limit.
-    const smallestOutput = Math.min(...remaining.map((p) => outputSize(p.output)));
-    const cap = Math.floor(ctx.sizeLimit / smallestOutput) + 1;
-    let lo = 1;
-    let best = first.tx;
-    let hi = Math.min(remaining.length, cap);
-    if (hi > lo) {
-      const top = probe(hi);
-      if (top.ok) {
-        lo = hi;
-        best = top.tx;
-      }
-    }
-    while (hi - lo > 1) {
-      const mid = Math.floor((lo + hi) / 2);
-      const result = probe(mid);
-      if (result.ok) {
-        lo = mid;
-        best = result.tx;
-      } else {
-        hi = mid;
-      }
-    }
     // Packing is maximal: one more recipient no longer fits.
-    if (lo < remaining.length && hi !== lo + 1) throw new PayoutPlanError("INTERNAL", "Packing search ended early.");
+    if (hiFail !== lo + 1) throw new PayoutPlanError("INTERNAL", "Packing search ended early.");
+    const built: BuiltTx = best;
 
-    const txHash = bodyHash(best.body);
+    const cbor = unsignedCbor(built.body);
+    const txHash = txHashOfCbor(cbor);
+    if (txHash !== bodyHash(built.body)) throw new PayoutPlanError("INTERNAL", "Body hash differs from the serialized body.");
     const payments = paymentsFor(lo);
     const changeStart = payments.length;
-    const changeUtxos: PlannerUtxo[] = best.change.map((c, i) => ({
+    const changeUtxos: PlannerUtxo[] = built.change.map((c, i) => ({
       txHash,
       outputIndex: changeStart + i,
       address: ctx.changeAddressText,
       lovelace: c.lovelace,
       assets: c.assets,
+      hasScriptRef: false,
     }));
     txs.push({
       index: txs.length,
-      cbor: unsignedCbor(best.body),
+      cbor,
       txHash,
-      size: best.size,
-      fee: best.fee,
+      size: built.size,
+      fee: built.fee,
       recipients: payments
         .map((p, outputIndex) => ({ p, outputIndex }))
         .filter(({ p }) => !p.isDev)
@@ -511,12 +546,12 @@ export const planPayout = (input: PlanPayoutParams): PayoutPlan => {
           outputIndex,
         })),
       devFee: dev ? { address: dev.address, lovelace: dev.lovelace, outputIndex: 0 } : null,
-      inputs: best.inputs,
+      inputs: built.inputs,
       change: changeUtxos,
-      witnesses: best.witnesses,
-      dustToFee: best.dustToFee,
+      witnesses: built.witnesses,
+      dustToFee: built.dustToFee,
     });
-    const spent = new Set(best.inputs.map(utxoRef));
+    const spent = new Set(built.inputs.map(utxoRef));
     pool = [...pool.filter((u) => !spent.has(utxoRef(u))), ...changeUtxos];
     remaining = remaining.slice(lo);
   }
@@ -562,7 +597,8 @@ const verifyPlan = (
   let devCount = 0;
   for (const planned of plan.txs) {
     const tx = Transaction.fromCBORHex(planned.cbor);
-    if (bodyHash(tx.body) !== planned.txHash) fail(`TX ${planned.index} hash mismatch`);
+    if (txHashOfCbor(planned.cbor) !== planned.txHash) fail(`TX ${planned.index} hash mismatch`);
+    if (Transaction.toCBORHex(tx, TX_CODEC) !== planned.cbor) fail(`TX ${planned.index} is not canonical CBOR`);
     if (tx.witnessSet.vkeyWitnesses?.length || tx.witnessSet.bootstrapWitnesses?.length) fail("unsigned TX carries witnesses");
     let balance: PlannerAssets = {};
     let lovelace = 0n;
@@ -581,6 +617,7 @@ const verifyPlan = (
       lovelace -= outLovelace;
       const units = outputAssets(out);
       for (const [unit, q] of Object.entries(units)) balance[unit] = (balance[unit] ?? 0n) - q;
+      if (Object.values(units).some((q) => q > MAX_U64) || outLovelace > MAX_U64) fail(`TX ${planned.index} output ${index} exceeds u64`);
       if (valueSize(outLovelace, units) > params.maxValueSize) fail(`TX ${planned.index} output ${index} exceeds maxValueSize`);
       if (outLovelace < minUtxoOf(out, params)) fail(`TX ${planned.index} output ${index} is below min UTxO`);
       known.set(`${planned.txHash}#${index}`, {
@@ -589,13 +626,14 @@ const verifyPlan = (
         address: "",
         lovelace: outLovelace,
         assets: units,
+        hasScriptRef: false,
       });
     });
     if (lovelace !== 0n) fail(`TX ${planned.index} lovelace is not conserved (${lovelace})`);
     balance = Object.fromEntries(Object.entries(balance).filter(([, q]) => q !== 0n));
     if (Object.keys(balance).length) fail(`TX ${planned.index} assets are not conserved`);
     const witnessSet = placeholderWitnessSet(witnessNeeds(planned.inputs));
-    const size = signedSize(tx.body, witnessSet);
+    const size = signedSize(tx.body, witnessSet, TX_CODEC);
     if (size !== planned.size || size > ctx.sizeLimit) fail(`TX ${planned.index} size ${size} exceeds ${ctx.sizeLimit}`);
     if (tx.body.fee < minFeeForSize(size + ctx.sizeMargin, params)) fail(`TX ${planned.index} fee is too low`);
     // Every output has exactly one role, checked by address and value: dev fee (TX 0, output 0),

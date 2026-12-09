@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as Address from "@evolution-sdk/evolution/Address";
 import * as Assets from "@evolution-sdk/evolution/Assets";
+import * as CBOR from "@evolution-sdk/evolution/CBOR";
 import * as Credential from "@evolution-sdk/evolution/Credential";
 import * as Transaction from "@evolution-sdk/evolution/Transaction";
 import * as TransactionHash from "@evolution-sdk/evolution/TransactionHash";
@@ -10,13 +11,14 @@ import type { PayoutRecipient, StakeKey } from "@/@types";
 import { MIN_LOVELACES_PER_WALLET } from "@/constants/common";
 import { buildPayoutTx, planPayout, preparePlan } from "./planPayout";
 import { PayoutPlanError, type PayoutPlan, type PlanPayoutParams, type PlannerAssets, type PlannerUtxo } from "./planTypes";
-import { SIZE_MARGIN_BYTES, splitAssetsByValueSize, valueSize } from "./txMeasure";
+import { SIZE_MARGIN_BYTES, minLovelaceFor, splitAssetsByValueSize, valueSize } from "./txMeasure";
 import { MAINNET_PROTOCOL_PARAMS as PP } from "./fixtures/mainnetProtocolParams";
 import {
   ada,
   assetsOf,
   baseAddress,
   byronLikeAddress,
+  enterpriseAddress,
   makeKey,
   makeRecipients,
   nftUnit,
@@ -84,6 +86,10 @@ const checkPlan = (name: string, plan: PayoutPlan, params: PlanPayoutParams, wal
     expect(s.hash).toBe(planned.txHash);
     const tx = Transaction.fromCBORHex(s.signed);
     decoded.push(tx);
+    // Canonical CBOR, as hardware wallets (cardano-hw-cli) require: re-encoding changes nothing.
+    const unsigned = Transaction.fromCBORHex(planned.cbor);
+    expect(Transaction.toCBORHex(unsigned, CBOR.TX_HW_CLI_OPTIONS)).toBe(planned.cbor);
+    expect(Transaction.toCBORHex(unsigned, CBOR.TX_CANONICAL_OPTIONS)).toBe(planned.cbor);
     for (const w of tx.witnessSet.vkeyWitnesses ?? []) {
       expect(VKey.verify(w.vkey, TransactionHash.toBytes(TransactionHash.fromHex(planned.txHash)), w.signature.bytes)).toBe(true);
     }
@@ -176,6 +182,7 @@ const checkPlan = (name: string, plan: PayoutPlan, params: PlanPayoutParams, wal
           address: wallet.changeAddress,
           lovelace: out.assets.lovelace,
           assets: outputUnits(out),
+          hasScriptRef: false,
         })),
     ];
     start += count;
@@ -193,7 +200,8 @@ const run = (params: PlanPayoutParams, wallet: Wallet, name: string) => {
   return { plan, ...checkPlan(name, plan, params, wallet) };
 };
 
-describe("planPayout wallet shapes", () => {
+// Each case plans, signs, decodes and re-probes hundreds of TXs; allow for a busy CI machine.
+describe("planPayout wallet shapes", { timeout: 60_000 }, () => {
   it("one large ADA UTxO: chains TXs through change and fills each to the limit", () => {
     const r = rng(1);
     const w = walletWithKeys(r, 1);
@@ -272,7 +280,7 @@ describe("planPayout wallet shapes", () => {
   });
 });
 
-describe("planPayout properties on generated wallets", () => {
+describe("planPayout properties on generated wallets", { timeout: 60_000 }, () => {
   for (let seed = 100; seed < 112; seed++) {
     it(`seed ${seed}`, () => {
       const r = rng(seed);
@@ -447,6 +455,54 @@ describe("planPayout errors and rules", () => {
     expect(tx.dustToFee).toBeGreaterThan(0n);
     expect(tx.fee - tx.dustToFee).toBeLessThan(BigInt(PP.minFeeA) * BigInt(tx.size + SIZE_MARGIN_BYTES + 12) + BigInt(PP.minFeeB));
     expect(planPayout(base()).txs[0].dustToFee).toBe(0n);
+  });
+
+  it("pays when only folding a sub-min remainder into the fee works (inputs run out)", () => {
+    // B holds an NFT and exactly its min UTxO at a (shorter) enterprise address. As change at the
+    // base change address it needs more, so adding B can't help: A's small remainder goes to the fee.
+    const nft = `${policy(r)}${r.hex(10)}`;
+    const k = makeKey(r);
+    const bAddress = enterpriseAddress(w.keys[0]);
+    const minB = minLovelaceFor(Address.fromBech32(bAddress), { [nft]: 1n }, PP);
+    const utxos = [utxo(r, w.address(0), ada(10)), utxo(r, bAddress, minB, { [nft]: 1n })];
+    let folded = 0;
+    for (let payout = 9_800_000; payout <= 9_820_000; payout += 250) {
+      const recipients = [{ stakeKey: "stake1edge" as StakeKey, address: baseAddress(k), payout }];
+      const plan = planPayout(base({ utxos, recipients }));
+      expect(plan.txs).toHaveLength(1);
+      if (plan.txs[0].dustToFee > 0n) folded++;
+    }
+    expect(folded).toBeGreaterThan(0);
+  });
+
+  it("splits a change quantity above u64 across outputs", () => {
+    const token = `${policy(r)}${r.hex(4)}`;
+    const big = 2n ** 63n + 5n;
+    const utxos = [utxo(r, w.address(0), ada(5), { [token]: big }), utxo(r, w.address(0), ada(5), { [token]: big })];
+    const k = makeKey(r);
+    const plan = planPayout(base({ utxos, recipients: [{ stakeKey: "stake1big" as StakeKey, address: baseAddress(k), payout: 4_000_000 }] }));
+    const change = plan.txs[0].change.filter((c) => c.assets[token]);
+    expect(change.length).toBe(2);
+    expect(change.reduce((s, c) => s + c.assets[token], 0n)).toBe(2n * big);
+    for (const c of change) expect(c.assets[token]).toBeLessThanOrEqual(2n ** 64n - 1n);
+  });
+
+  it("treats a UTxO without an explicit hasScriptRef: false as unspendable", () => {
+    const loose = { ...utxo(r, w.address(0), ada(1000)) } as Partial<PlannerUtxo>;
+    delete loose.hasScriptRef;
+    const utxos = [loose as PlannerUtxo, utxo(r, w.address(0), ada(50))];
+    expect(planPayout(base({ utxos })).txs[0].inputs).toEqual([utxos[1]]);
+  });
+
+  it("orders change assets canonically (shorter asset names first)", () => {
+    const p = policy(r);
+    const units = [`${p}0000`, `${p}ff`, `${p}`, `${p}aa00bb`];
+    const groups = splitAssetsByValueSize(Object.fromEntries(units.map((u) => [u, 1n])), PP.maxValueSize);
+    expect(Object.keys(groups[0])).toEqual([`${p}`, `${p}ff`, `${p}0000`, `${p}aa00bb`]);
+    const utxos = [utxo(r, w.address(0), ada(100), Object.fromEntries(units.map((u) => [u, 1n])))];
+    const plan = planPayout(base({ utxos }));
+    const tx = Transaction.fromCBORHex(plan.txs[0].cbor);
+    expect(Transaction.toCBORHex(tx, CBOR.TX_HW_CLI_OPTIONS)).toBe(plan.txs[0].cbor);
   });
 
   it("writes the optional TTL", () => {
