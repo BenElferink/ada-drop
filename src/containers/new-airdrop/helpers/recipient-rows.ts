@@ -121,5 +121,26 @@ export const parseRecipientRows = async (rows: Record<string, any>[], decimals: 
     onRow?.(i + 1, rows.length)
   }
 
-  return { recipients: payload.filter(({ payout }) => !!payout).sort((a, b) => b.payout - a.payout), errors, skipped }
+  return { recipients: mergeByStakeKey(payload.filter(({ payout }) => !!payout)).sort((a, b) => b.payout - a.payout), errors, skipped }
+}
+
+/**
+ * One recipient per stake key: rows for the same wallet are paid once, with their amounts added (the
+ * payout planner refuses a stake key listed twice). The first row's address is kept. Rows without a
+ * stake key (they carry a problem that blocks the step) are left as they are.
+ */
+export const mergeByStakeKey = (recipients: PayoutRecipient[]): PayoutRecipient[] => {
+  const byKey = new Map<string, PayoutRecipient>()
+  const out: PayoutRecipient[] = []
+  for (const r of recipients) {
+    const first = r.stakeKey ? byKey.get(r.stakeKey) : undefined
+    if (first) {
+      first.payout += r.payout
+      continue
+    }
+    const copy = { ...r }
+    if (r.stakeKey) byKey.set(r.stakeKey, copy)
+    out.push(copy)
+  }
+  return out
 }

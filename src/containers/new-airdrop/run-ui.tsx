@@ -2,7 +2,8 @@ import React, { useId, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useKeyDown } from '@/hooks/useKeyDown'
 import { StatusType } from '@/@types/status'
-import { Button, Callout, CheckIcon, Progress, Spinner, Tooltip, WarnIcon, cn, useTheme } from '@/ui'
+import { Badge, Button, Callout, CheckIcon, Progress, SegmentedProgress, Spinner, Stat, TD, TH, THead, TR, Table, Tooltip, WarnIcon, cn, useTheme, type SegmentState, type Tone } from '@/ui'
+import type { TxRow, TxRowState } from './helpers/tx-progress'
 
 /** Presentational pieces of the snapshot and payout steps. No airdrop logic lives here. */
 
@@ -139,5 +140,94 @@ export const RowStatus = ({ status, text }: { status: StatusType; text: string }
         {look ? look.icon : <span className='size-1.5 rounded-full bg-current' />}
       </span>
     </Tooltip>
+  )
+}
+
+const TX_STATE: Record<TxRowState, { tone: Tone; label: string }> = {
+  pending: { tone: 'neutral', label: 'Pending' },
+  signing: { tone: 'accent', label: 'Awaiting signature' },
+  signed: { tone: 'accent', label: 'Signed' },
+  submitted: { tone: 'accent', label: 'Submitted' },
+  confirming: { tone: 'accent', label: 'Confirming' },
+  confirmed: { tone: 'ok', label: 'Confirmed' },
+}
+
+interface PayoutPlanViewProps {
+  /** Wallets the plan pays, its TXs, network fees and the lovelace that leaves the wallet. */
+  recipients: number
+  transactions: number
+  fees: string
+  adaNeeded: string
+  /** Explains `adaNeeded` (payouts or min ADA, service fee, fees). */
+  adaNeededHint: string
+  rows: TxRow[]
+  /** The totals cover only what is left (earlier TXs already paid some wallets). */
+  partial?: boolean
+  formatFee: (fee: bigint) => string
+}
+
+/** The payout before and while it is signed (#147): its totals, and one row per transaction. */
+export const PayoutPlanView = ({ recipients, transactions, fees, adaNeeded, adaNeededHint, rows, partial, formatFee }: PayoutPlanViewProps) => {
+  // TXs sent before a reload: shown, but their confirmation isn't tracked on this page
+  const earlier = rows.filter((r) => r.earlier).length
+  const tracked = rows.length - earlier
+  const done = rows.filter((r) => !r.earlier && r.state === 'confirmed').length
+  const segments: SegmentState[] = rows.map((r) => (r.earlier || r.state === 'confirmed' ? 'done' : r.state === 'pending' ? 'pending' : 'active'))
+  const left = partial ? ' left' : ''
+
+  return (
+    <section aria-label='Payout plan' className='flex w-full flex-col gap-3 rounded-[10px] border border-line p-4'>
+      <div className='grid grid-cols-4 gap-3 max-sm:grid-cols-2'>
+        <Stat label={`Recipients${left}`} value={recipients} />
+        <Stat label={`Transactions${left}`} value={transactions} />
+        <Stat label='Network fees' value={fees} />
+        <Stat label='ADA needed' value={<span title={adaNeededHint}>{adaNeeded}</span>} />
+      </div>
+      <p className='text-xs text-muted'>{adaNeededHint}</p>
+      {!!rows.length && (
+        <>
+          <div className='flex justify-between gap-3 text-xs'>
+            <span className='text-muted'>Transactions confirmed</span>
+            <span className='font-mono'>
+              {done} / {tracked}
+              {!!earlier && <span className='text-muted'>{` · ${earlier} sent earlier`}</span>}
+            </span>
+          </div>
+          <SegmentedProgress label='Transactions confirmed' segments={segments} />
+          <div className='overflow-hidden rounded-[9px] border border-line'>
+            <Table minWidth={420} className='[&_tbody_tr:last-child>td]:border-b-0'>
+              <THead className='bg-surface-2'>
+                <tr>
+                  <TH className='w-12'>TX</TH>
+                  <TH numeric>Wallets</TH>
+                  <TH numeric>Fee</TH>
+                  <TH>Status</TH>
+                  <TH>Tx Hash</TH>
+                </tr>
+              </THead>
+              <tbody>
+                {rows.map((row, i) => (
+                  <TR key={i}>
+                    <TD mono>{i + 1}</TD>
+                    <TD mono numeric>
+                      {row.recipients ?? '—'}
+                    </TD>
+                    <TD mono numeric muted>
+                      {row.fee !== undefined ? formatFee(row.fee) : '—'}
+                    </TD>
+                    <TD>
+                      {row.earlier ? <Badge tone='neutral'>Sent earlier</Badge> : <Badge tone={TX_STATE[row.state].tone}>{TX_STATE[row.state].label}</Badge>}
+                    </TD>
+                    <TD mono muted title={row.txHash}>
+                      {row.txHash ? `${row.txHash.slice(0, 6)}…${row.txHash.slice(-4)}` : '—'}
+                    </TD>
+                  </TR>
+                ))}
+              </tbody>
+            </Table>
+          </div>
+        </>
+      )}
+    </section>
   )
 }

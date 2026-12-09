@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { Client, PrivateKey, mainnet } from "@evolution-sdk/evolution";
-import { MeshWallet } from "@meshsdk/core";
 import {
   assertPreprodAddress,
   createPreprodWallet,
@@ -48,12 +47,18 @@ describe("createPreprodWallet", () => {
     expect(a.address).not.toBe(b.address);
   });
 
-  it("derives the same addresses as the Mesh wallets it replaces (m/1852'/1815'/account'/0/key)", async () => {
-    for (const opts of [{}, { keyIndex: 3 }, { accountIndex: 2 }, { accountIndex: 1, keyIndex: 50 }]) {
-      const mesh = new MeshWallet({ networkId: 0, key: { type: "mnemonic", words }, ...opts });
-      await mesh.init();
-      const evo = await createPreprodWallet(words, { provider, ...opts });
-      expect(evo.address).toBe(await mesh.getChangeAddress());
+  it("derives the same addresses as the Mesh wallets it replaced (m/1852'/1815'/account'/0/key)", async () => {
+    // Frozen from Mesh 1.9 MeshWallet.getChangeAddress() before Mesh was removed (#147).
+    const vector = ("abandon ".repeat(23) + "art").split(" ");
+    const expected: [{ accountIndex?: number; keyIndex?: number }, string][] = [
+      [{}, "addr_test1qqqt0pru382hy9vjlsxv3ye02z50sfvt8xunscg5pgden77z73dpdfng2ctw2ekqplqgrljelz7h4dneac27nn3qx3rqqpavzj"],
+      [{ keyIndex: 3 }, "addr_test1qqw7lmfxspq4pc8rlqfsv568vg6ta4s0czq0we4dlpdnzk7z73dpdfng2ctw2ekqplqgrljelz7h4dneac27nn3qx3rql0dqjz"],
+      [{ accountIndex: 2 }, "addr_test1qzyvhu08nqvmwwnz5wszgjmhmn7ykmrzkdhcnw2s0elerls6nyfe6kqakr9vup485srdmyj7d06jy357u4jhvr726peq0vw4sw"],
+      [{ accountIndex: 1, keyIndex: 50 }, "addr_test1qzakgw8p39k3wklh0f0qjryqpgwdm5uagktq0rrgtprn7hvwmpzru5kuf4mpmvtaf0hlsjtz7t4r2h7tj9v3c02dhljq6ruw27"],
+    ];
+    for (const [opts, address] of expected) {
+      const evo = await createPreprodWallet(vector, { provider, ...opts });
+      expect(evo.address).toBe(address);
     }
   });
 

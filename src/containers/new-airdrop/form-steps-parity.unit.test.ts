@@ -13,7 +13,7 @@ import { deepClone } from '@/functions/deepClone'
 import { INIT_RANK_POINTS, INIT_TRAIT_POINTS, INIT_WHALE_POINTS } from '@/constants'
 import { AmountType, hasDecimalComma, maxRecipientsFor, toTokenAmount } from './helpers/token-amount'
 import { verifyMinRequiredAda } from './helpers/verify-min-required-ada'
-import { parseRecipientRows } from './helpers/recipient-rows'
+import { mergeByStakeKey, parseRecipientRows } from './helpers/recipient-rows'
 import { isRankRowComplete, isTraitRowComplete, isWhaleRowComplete, pointsRowsOnToggle, withoutPointsRow } from './helpers/policy-settings'
 import { resolvePoolIds } from './steps/stake-pools'
 
@@ -300,7 +300,9 @@ describe('Upload File: the recipients and the problems are the old ones', () => 
   it('all the sheets at once', async () => {
     const all = Object.values(ROWS).flat()
     const now = await parseRecipientRows(all, 6, { getWallet })
-    expect(now.recipients).toEqual((await oldParse(withoutScriptRows(all), 6, getWallet)).recipients)
+    // #147: a wallet in several rows is paid once, its amounts added (the old parser listed it twice)
+    const old = (await oldParse(withoutScriptRows(all), 6, getWallet)).recipients
+    expect(now.recipients).toEqual(mergeByStakeKey(old).sort((a, b) => b.payout - a.payout))
     expect(now.errors).toEqual((await oldParse(all, 6, getWallet)).errors)
   })
 

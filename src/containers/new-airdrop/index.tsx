@@ -15,12 +15,10 @@ import { Button as UiButton, Dialog, IconButton, CloseIcon, Stepper, cn, useThem
 import { createModalHandlers } from '@/ui/use-modal'
 import { FooterSlotProvider, SummaryLayout } from './summary-panel'
 import { UNPICKED_STEPS, flowOf, isBackLocked } from './flows'
-import { BeforeYouStart } from './before-you-start'
-import { isUnfrackPromptSkipped } from './helpers/unfrack-reminder'
 import { createStepGuard } from './helpers/step-guard'
 
 interface NewAirdropProps {
-  /** The button that opens the flow; `start` opens the Unfrack prompt, or the flow when that is remembered as ignored. The caller checks the wallet. */
+  /** The button that opens the flow; `start` opens it. The caller checks the wallet. */
   renderTrigger: (start: () => void) => ReactNode
   /** Called after "Finish". */
   onFinished?: () => void
@@ -33,15 +31,11 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
   useConnectedWalletKey()
 
   const [isOpen, setIsOpen] = useState(false)
-  const toggleIsOpen = () => setIsOpen((prev) => !prev)
 
   const [isWarningOpen, setIsWarningOpen] = useState(false)
   const toggleIsWarningOpen = () => setIsWarningOpen((prev) => !prev)
 
-  const [isUnfrackOpen, setIsUnfrackOpen] = useState(false)
-  const toggleIsUnfrackOpen = () => setIsUnfrackOpen((prev) => !prev)
-  // "Remember for 30 days" opens the flow directly
-  const start = () => (isUnfrackPromptSkipped() ? setIsOpen(true) : toggleIsUnfrackOpen())
+  const start = () => setIsOpen(true)
 
   const [step, setStep] = useState(1)
   const incrementStep = () => setStep((prev) => prev + 1)
@@ -279,15 +273,6 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
         >
           <p className='text-muted'>Are you sure you want to cancel this airdrop?</p>
         </Dialog>
-
-        <BeforeYouStart
-          open={isUnfrackOpen}
-          onClose={toggleIsUnfrackOpen}
-          onIgnore={() => {
-            toggleIsUnfrackOpen()
-            toggleIsOpen()
-          }}
-        />
       </div>
     </Fragment>
   )
