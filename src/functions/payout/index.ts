@@ -4,3 +4,5 @@ export * from "./runBatchedPayout";
 export * from "./planTypes";
 export { planPayout } from "./planPayout";
 export { SIZE_MARGIN_BYTES } from "./txMeasure";
+export { withBulkSigning } from "./withBulkSigning";
+export { cip30UtxosToPlannerUtxos } from "./cip30Utxos";

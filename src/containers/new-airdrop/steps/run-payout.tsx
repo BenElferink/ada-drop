@@ -8,13 +8,17 @@ import {
   useState,
 } from "react";
 import {
-  getMeshWallet,
-  useOwnerKey,
+  useConnectedWalletKey,
+  useCip30Api,
 } from "@/containers/connect-wallet/weld";
 import { utils, writeFileXLSX } from "xlsx";
 import { useConnectedWallet } from "@/hooks";
 import { StatusType } from "@/@types/status";
-import { runBatchedPayout } from "@/functions/payout";
+import {
+  runBatchedPayout,
+  withBulkSigning,
+  type PayoutWallet,
+} from "@/functions/payout";
 import {
   completeAirdropRecord,
   createAirdropRecord,
@@ -94,7 +98,8 @@ interface RunPayoutProps {
 
 export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
   ({ defaultData, payoutRecipients }, ref) => {
-    const ownerKey = useOwnerKey();
+    const cip30Api = useCip30Api();
+    const walletKey = useConnectedWalletKey();
     const { stakeKey, lovelaces, tokens } = useConnectedWallet();
 
     const [status, setStatus] = useState({
@@ -373,11 +378,16 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
         unrecordedRef.current = [];
       }
 
+      if (!cip30Api) {
+        setStatus({ type: StatusType.Error, title: "", message: "Connect your wallet to run the payout" });
+        setStarted(false);
+        return;
+      }
+
       const result = await runBatchedPayout({
-        wallet: (await getMeshWallet(ownerKey)) as any,
+        wallet: await withBulkSigning(cip30Api as unknown as PayoutWallet, walletKey),
         recipients: processedRecipients,
         tokenId: defaultData.tokenId,
-        batchSize: 0,
         paidStakeKeys: paidStakeKeysRef.current,
         paidRecipients: dbRecipientsRef.current,
         devFeePaid: devPayed.current,
@@ -481,7 +491,8 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       defaultData,
       processedRecipients,
       devFee,
-      ownerKey,
+      cip30Api,
+      walletKey,
       queueRecordBatch,
       finishRecording,
       seedPaidStateFromRecipients,
