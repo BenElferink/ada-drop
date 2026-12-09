@@ -10,7 +10,6 @@ import { decodeShelleyAddress } from "@/functions/backend/decodeShelleyAddress";
 import { callRoute, createTestDb } from "@/db/testing/routeHarness";
 import type { Db } from "@/db/types";
 import { runBatchedPayout } from "./runBatchedPayout";
-import type { PayoutWallet } from "./types";
 import { confirmTxOnChain } from "./confirmTxOnChain";
 import {
   createPreprodWallet,
@@ -18,8 +17,10 @@ import {
   resolveFundingSource,
   sweepWalletsTo,
 } from "./fundWalletFromFaucet";
-import { createPreprodProvider } from "./preprodProvider";
-import { createMeshPreprodProvider, createMeshPreprodWallet } from "./meshTestWallet.testnet";
+import { createPreprodProvider, createPreprodTipSlot } from "./preprodProvider";
+import { TransactionHash } from "@evolution-sdk/evolution";
+import { createPreprodCip30Wallet } from "./preprodCip30Wallet.testnet";
+import { fromEvolutionProtocolParams } from "./protocolParams";
 
 // End to end on Cardano preprod (#54): a real batched payout whose every tx is recorded through
 // the /api/airdrops write routes, verified on-chain (Koios preprod in place of the mainnet chain
@@ -116,9 +117,9 @@ describe.skipIf(skip)("payout recording on Cardano preprod", () => {
     const payer = await getPreprodPayer({ provider, source: fundingSource, minLovelace: 20_000_000 });
     const creatorStakeKey = stakeKeyOf(payer.address);
 
-    // The Mesh builder still under test needs a MeshWallet (same key as the Evolution payer).
-    const meshPayer = await createMeshPreprodWallet(payer.mnemonic, createMeshPreprodProvider());
-    expect(meshPayer.address).toBe(payer.address);
+    // The payer as a CIP-30 wallet, as the browser hands it to the payout.
+    const wallet = await createPreprodCip30Wallet({ mnemonic: payer.mnemonic, keyIndex: 0, provider });
+    expect(wallet.address).toBe(payer.address);
 
     const recipientWallets = [];
     for (const accountIndex of [1, 2, 3]) {
@@ -140,11 +141,13 @@ describe.skipIf(skip)("payout recording on Cardano preprod", () => {
 
     try {
       const result = await runBatchedPayout({
-        wallet: meshPayer.wallet as unknown as PayoutWallet,
+        wallet: wallet.api,
         recipients,
         tokenId: "lovelace",
-        batchSize: 2, // 3 recipients → 2 chained txs
         devFee: null,
+        getProtocolParams: async () => fromEvolutionProtocolParams(await provider.getProtocolParameters()),
+        getTipSlot: createPreprodTipSlot(),
+        isTxOnChain: (txHash) => provider.awaitTx(TransactionHash.fromHex(txHash), 2_000, 4_000).catch(() => false),
         confirmTx: (txHash) =>
           confirmTxOnChain(txHash, { provider, postConfirmDelayMs: 8_000, pollIntervalMs: 2_000, timeoutMs: 180_000 }),
         // As in run-payout.tsx: record right after submit, before the tx is confirmed.
@@ -167,12 +170,12 @@ describe.skipIf(skip)("payout recording on Cardano preprod", () => {
       await Promise.all(recordings);
       await completeAirdropRecord(airdropId, options);
 
-      expect(submitted).toHaveLength(2);
+      expect(submitted).toEqual(result.txHashes);
       const detail = await callRoute<AirdropDetailResponse>(detailRoute, { query: { airdrop_id: airdropId } });
       expect(detail.status).toBe(200);
       expect(detail.body).toMatchObject({
         creatorStakeKey,
-        txCount: 2,
+        txCount: submitted.length,
         recipientCount: 3,
         totalQty: String(3 * PAYOUT_LOVELACE),
       });
@@ -185,7 +188,7 @@ describe.skipIf(skip)("payout recording on Cardano preprod", () => {
       // Recording the same tx again changes nothing.
       await recordAirdropTx(airdropId, submitted[0], result.paidRecipients.filter((r) => r.txHash === submitted[0]), options);
       const again = await callRoute<AirdropDetailResponse>(detailRoute, { query: { airdrop_id: airdropId } });
-      expect(again.body.txCount).toBe(2);
+      expect(again.body.txCount).toBe(submitted.length);
 
       // The false claim was refused and stored nothing.
       console.log(`False claim (1 lovelace too much) on ${submitted[0]} → ${(lie as AirdropRecordError).status} ${(lie as Error).message}`);

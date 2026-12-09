@@ -283,3 +283,43 @@ export const ensureFragmentedNftWallet = async (
 
   return { ...(await readFixtureState(fixture, provider)), txHashes }
 }
+
+/** Fungible token of the fixture policy, for the token payout test (#146). */
+export const FIXTURE_TOKEN_NAME_HEX = Buffer.from('AdaDropFixtureFT').toString('hex')
+const FIXTURE_TOKEN_SUPPLY = 1_000_000_000n
+
+/**
+ * Makes sure the fixture holds the fungible fixture token (`AdaDropFixtureFT`, 1e9 units, minted
+ * once). Payout tests sweep it back to the fixture, so later runs are a read. Returns its unit.
+ */
+export const ensureFixtureToken = async (options: {
+  provider: ChainProvider
+  mnemonic: string[]
+  keyIndex?: number
+  log?: (message: string) => void
+}): Promise<{ unit: string; held: bigint; txHash: string | null }> => {
+  const { provider, mnemonic, keyIndex = FIXTURE_KEY_INDEX, log = () => {} } = options
+  const fixture = await createPreprodWallet(mnemonic, { provider, keyIndex })
+  assertPreprodAddress(fixture.address)
+  const { script, policyId } = policyOf(paymentKeyHash(fixture.address))
+  const unit = policyId + FIXTURE_TOKEN_NAME_HEX
+  const toAddress = Address.fromBech32(fixture.address)
+  const utxos = await provider.getUtxos(toAddress)
+  const held = utxos.reduce((sum, u) => sum + (Assets.getUnits(u.assets).includes(unit) ? Assets.getByUnit(u.assets, unit) : 0n), 0n)
+  if (held > 0n) {
+    log(`Fixture token ${unit}: ${held} held`)
+    return { unit, held, txHash: null }
+  }
+  const plain = utxos.filter((u) => Assets.getUnits(u.assets).every((x) => x === 'lovelace'))
+  const [largest] = plain.sort((x, y) => (x.assets.lovelace < y.assets.lovelace ? 1 : -1))
+  if (!largest) throw new Error(`Fixture ${fixture.address} has no ADA-only UTxO to mint from`)
+  const built = await fixture.client
+    .newTx()
+    .attachScript({ script: script as Script.Script })
+    .mintAssets({ assets: Assets.fromRecord({ [unit]: FIXTURE_TOKEN_SUPPLY }) })
+    .payToAddress({ address: toAddress, assets: Assets.fromRecord({ lovelace: 2_000_000n, [unit]: FIXTURE_TOKEN_SUPPLY }), autoMinUtxo: true })
+    .build({ availableUtxos: [largest] })
+  const txHash = await submitAndConfirm(provider, built)
+  log(`Minted ${FIXTURE_TOKEN_SUPPLY} fixture tokens ${unit}: ${txHash}`)
+  return { unit, held: FIXTURE_TOKEN_SUPPLY, txHash }
+}

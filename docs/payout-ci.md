@@ -1,13 +1,15 @@
 # Payout CI (Cardano preprod)
 
-Live regression coverage for the batched TX builder used by ADA Drop payouts.
+Live regression coverage for ADA Drop payouts: the size-measured planner (`planPayout`, #64) and
+`runBatchedPayout` (#146), which gets a whole planned chain signed in one wallet approval
+(CIP-103 `signTxs`) and falls back to one `signTx` per TX when it must.
 
 ## What runs where
 
 | Workflow | Trigger | What it proves |
 |---|---|---|
-| `.github/workflows/ci.yml` | PR / push to `main` | Batching, size-retry (`0.decimals`), duplicate-pay guard, `ended`, preprod-only wallet guard — no chain |
-| `.github/workflows/payout-testnet.yml` | Monthly (1st) + manual | ≥2 chained signed+submitted+confirmed TXs on **preprod** from a pre-funded test wallet |
+| `.github/workflows/ci.yml` | PR / push to `main` | Planner packing; on a mock CIP-30 ledger: one `signTxs` per chain, no CIP-103, chained-input refusal, submit failure mid-chain, a "failed" submit that landed, decline, resume after reload; each recipient paid exactly once — no chain |
+| `.github/workflows/payout-testnet.yml` | Monthly (1st) + manual | On **preprod**: the fragmented NFT fixture pays 360 recipients in ADA and in a token, each chain signed in one `signTxs` call |
 
 ## Funding: the reusable preprod test wallet
 
@@ -16,11 +18,16 @@ live test pays from a **pre-funded, reusable preprod wallet** whose mnemonic liv
 `PREPROD_TEST_WALLET_MNEMONIC`. Each run:
 
 1. Loads the wallet (account 0, key 0; `m/1852'/1815'/0'/0/k`) and checks it holds ≥ 20 tADA
-2. Pays 1.5 tADA to 5 addresses derived from the **same mnemonic** (key indexes 1–5), `batchSize: 2` → **3 chained TXs**
-3. Asserts every recipient's output is on chain in the TX that paid it
-4. Sweeps all UTxOs at those 5 addresses back to the payer in one TX (also on failure, and it picks up leftovers of earlier failed runs)
+2. Brings the fragmented NFT fixture (key 50, below) into shape, mints its fungible test token once,
+   and tops its ADA up from key 0 when short
+3. Through a test CIP-30 wallet with CIP-103 on the fixture key (`preprodCip30Wallet.testnet.ts`), pays
+   360 recipients (6 rows each for 60 addresses of the **same mnemonic**, key indexes 101–160) 1.5 tADA, then
+   1,000 test tokens: each payout is a chain of several full TXs, signed in **one** `signTxs` call
+4. Asserts the chain was one wallet approval, each TX's size ≤ `maxTxSize`, and every address holds
+   exactly its rows' payouts, in the TXs recorded for them
+5. Sweeps the 60 addresses back to the fixture (also on failure, and it picks up leftovers of earlier failed runs)
 
-A run spends only fees (~1 tADA), so one faucet top-up lasts for thousands of runs.
+A run spends only fees (a few tADA), so one faucet top-up lasts for many runs.
 
 > **Never use a mnemonic that holds mainnet funds.** The same words control the matching mainnet
 > addresses. Use only the fresh wallet the script below creates.
@@ -28,8 +35,8 @@ A run spends only fees (~1 tADA), so one faucet top-up lasts for thousands of ru
 Wallets, chain access and TX building for this harness run on the [Evolution SDK](https://github.com/no-witness-labs/evolution-sdk)
 (no Mesh). Every wallet comes from a preprod client (chain id 0, network magic 1), every address is
 checked to be a testnet (network id 0) address, and the chain provider is preprod only, so this path
-can't reach mainnet. The Mesh payout builder under test still needs a `MeshWallet`; the two live tests
-build theirs in `meshTestWallet.testnet.ts`, which goes away with that builder (#147).
+can't reach mainnet. The payout sees the wallet only through CIP-30 (`preprodCip30Wallet.testnet.ts`),
+as in the browser; it submits the signed CBOR as is.
 
 ### One-time setup (local)
 
@@ -95,3 +102,9 @@ npm run test:payout:testnet
 - Don't run two live runs with the same wallet at once (local + CI): they compete for the same UTxOs.
 - Service fee (`devFee`) is disabled in the test so mainnet DEV addresses are never used on preprod.
 - Production UI and CI share [`src/functions/payout/runBatchedPayout.ts`](../src/functions/payout/runBatchedPayout.ts).
+  In the browser it reads protocol parameters from `GET /api/protocol-params`, the chain tip slot
+  (for each TX's TTL) from `GET /api/chain-tip` and, after a submit
+  error, asks `GET /api/transaction/<hash>` whether the TX landed. If it didn't, the run stops and
+  returns it in `unresolvedTxs`: it can still land until its TTL slot (1 hour), so the caller passes it
+  back on the next run, which records it if it landed and plans its recipients again only once it
+  has expired.

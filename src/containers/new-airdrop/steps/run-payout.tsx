@@ -8,13 +8,18 @@ import {
   useState,
 } from "react";
 import {
-  getMeshWallet,
-  useOwnerKey,
+  useConnectedWalletKey,
+  useCip30Api,
 } from "@/containers/connect-wallet/weld";
 import { utils, writeFileXLSX } from "xlsx";
 import { useConnectedWallet } from "@/hooks";
 import { StatusType } from "@/@types/status";
-import { runBatchedPayout } from "@/functions/payout";
+import {
+  runBatchedPayout,
+  withBulkSigning,
+  type PayoutWallet,
+  type UnresolvedPayoutTx,
+} from "@/functions/payout";
 import {
   completeAirdropRecord,
   createAirdropRecord,
@@ -94,7 +99,8 @@ interface RunPayoutProps {
 
 export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
   ({ defaultData, payoutRecipients }, ref) => {
-    const ownerKey = useOwnerKey();
+    const cip30Api = useCip30Api();
+    const walletKey = useConnectedWalletKey();
     const { stakeKey, lovelaces, tokens } = useConnectedWallet();
 
     const [status, setStatus] = useState({
@@ -124,6 +130,8 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
     const devPayed = useRef(false);
     /** Stake keys successfully submitted on-chain this run — survives recursive retries (unlike React state). */
     const paidStakeKeysRef = useRef<Set<StakeKey>>(new Set());
+    // TXs whose submit failed but may still land: checked by the next run before it plans (#146).
+    const unresolvedTxsRef = useRef<UnresolvedPayoutTx[]>([]);
     /** Recipients paid so far — must persist across size-retry calls. */
     const dbRecipientsRef = useRef<
       { stakeKey: StakeKey; txHash: string; quantity: number }[]
@@ -373,14 +381,20 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
         unrecordedRef.current = [];
       }
 
+      if (!cip30Api) {
+        setStatus({ type: StatusType.Error, title: "", message: "Connect your wallet to run the payout" });
+        setStarted(false);
+        return;
+      }
+
       const result = await runBatchedPayout({
-        wallet: (await getMeshWallet(ownerKey)) as any,
+        wallet: await withBulkSigning(cip30Api as unknown as PayoutWallet, walletKey),
         recipients: processedRecipients,
         tokenId: defaultData.tokenId,
-        batchSize: 0,
         paidStakeKeys: paidStakeKeysRef.current,
         paidRecipients: dbRecipientsRef.current,
         devFeePaid: devPayed.current,
+        unresolvedTxs: unresolvedTxsRef.current,
         devFee: {
           address: WALLETS["ADDRESSES"]["DEV"],
           stakeKey: WALLETS["STAKE_KEYS"]["DEV"],
@@ -432,6 +446,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       paidStakeKeysRef.current = result.paidStakeKeys;
       dbRecipientsRef.current = result.paidRecipients;
       devPayed.current = result.devFeePaid;
+      unresolvedTxsRef.current = result.unresolvedTxs;
       setProcessedRecipients(result.recipients);
 
       if (result.error) {
@@ -446,7 +461,9 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
         }).length;
         const partial = result.paidRecipients;
         const partialNote = partial.length
-          ? stillUnpaid
+          ? stillUnpaid && result.unresolvedTxs.length
+            ? ` (${partial.length} recipients paid, ${stillUnpaid} remaining)`
+            : stillUnpaid
             ? ` (${partial.length} recipients paid, ${stillUnpaid} remaining — click Build TXs to continue)`
             : ` (${partial.length} recipients paid — progress saved)`
           : "";
@@ -481,7 +498,8 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       defaultData,
       processedRecipients,
       devFee,
-      ownerKey,
+      cip30Api,
+      walletKey,
       queueRecordBatch,
       finishRecording,
       seedPaidStateFromRecipients,
