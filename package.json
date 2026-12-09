@@ -29,8 +29,6 @@
     "@ada-anvil/weld": "^0.7.0",
     "@blockfrost/blockfrost-js": "^6.2.0",
     "@evolution-sdk/evolution": "0.8.0",
-    "@meshsdk/core": "^1.9.1",
-    "@meshsdk/core-csl": "^1.9.1",
     "@neondatabase/serverless": "^1.2.2",
     "axios": "^1.19.0",
     "bech32": "^2.0.0",

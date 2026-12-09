@@ -66,6 +66,10 @@ const readValue = (value: CBOR.CBOR): { lovelace: bigint; assets: PlannerAssets 
   return { lovelace: asBigInt(coin, "Lovelace"), assets };
 };
 
+/** CIP-30 `getBalance` (a CBOR `Value`) → the native assets it holds, as `{ unit, quantity }` (no lovelace). */
+export const cip30BalanceToAssets = (hex: string): { unit: string; quantity: string }[] =>
+  Object.entries(readValue(CBOR.fromCBORHex(hex)).assets).map(([unit, quantity]) => ({ unit, quantity: quantity.toString() }));
+
 /** One CIP-30 `TransactionUnspentOutput` (`[input, output]`) as a planner UTxO. */
 export const cip30UtxoToPlannerUtxo = (hex: string): PlannerUtxo => {
   const decoded = CBOR.fromCBORHex(hex);

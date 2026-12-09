@@ -5,4 +5,5 @@ export * from "./planTypes";
 export { planPayout } from "./planPayout";
 export { SIZE_MARGIN_BYTES } from "./txMeasure";
 export { withBulkSigning } from "./withBulkSigning";
-export { cip30UtxosToPlannerUtxos } from "./cip30Utxos";
+export { cip30UtxosToPlannerUtxos, cip30BalanceToAssets } from "./cip30Utxos";
+export { previewPayout, type PayoutPreview, type PreviewPayoutParams } from "./previewPayout";

@@ -35,7 +35,7 @@ export const getUnpaidRecipients = (
   });
 
 /** CIP-30 `getChangeAddress` gives hex bytes; some wallets answer bech32. */
-const changeAddressToBech32 = (raw: string): string =>
+export const changeAddressToBech32 = (raw: string): string =>
   /^addr(_test)?1/.test(raw) ? raw : Address.toBech32(Address.fromHex(raw));
 
 class StopPayout extends Error {

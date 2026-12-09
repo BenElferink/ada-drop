@@ -1,12 +1,12 @@
-import { useCallback, useEffect } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import api from '@/utils/api'
 import { useWalletStore } from '@/store'
 import type { PopulatedToken } from '@/@types'
-import type { AssetExtended } from '@meshsdk/core'
 import { deepClone } from '@/functions/deepClone'
 import { ADA, CHAIN_API_CONCURRENCY, POPULATED_LOVELACE } from '@/constants'
 import { useWallet } from '@ada-anvil/weld/react'
-import { dropMeshWallet, getMeshWallet, useOwnerKey, useStakeKey } from '@/containers/connect-wallet/weld'
+import { useCip30Api, useOwnerKey, useStakeKey } from '@/containers/connect-wallet/weld'
+import { cip30BalanceToAssets } from '@/functions/payout/cip30Utxos'
 import { chunk, eachLimit, formatTokenAmountFromChain } from '@/functions'
 
 interface UseConnectedWallet {
@@ -17,11 +17,13 @@ interface UseConnectedWallet {
   isFetching: boolean
 }
 
-const fetchTokens = async (assets?: AssetExtended[]): Promise<PopulatedToken[]> => {
+type WalletAsset = { unit: string; quantity: string }
+
+const fetchTokens = async (assets?: WalletAsset[]): Promise<PopulatedToken[]> => {
   try {
     const tokens: PopulatedToken[] = []
 
-    await eachLimit<AssetExtended[]>(chunk<AssetExtended>(assets || [], 10), CHAIN_API_CONCURRENCY, async (items) => {
+    await eachLimit<WalletAsset[]>(chunk<WalletAsset>(assets || [], 10), CHAIN_API_CONCURRENCY, async (items) => {
       for await (const { unit, quantity } of items) {
         try {
           const fetchedToken = await api.token.getData(unit)
@@ -55,14 +57,19 @@ export const useConnectedWallet = (): UseConnectedWallet => {
   // switching accounts inside one wallet keeps the wallet key, so the stake address is part of the identity
   const ownerKey = useOwnerKey()
   const connected = !!ownerKey
+  // the CIP-30 API of the account `ownerKey` names (both change together on connect)
+  const cip30Api = useCip30Api()
+  const apiRef = useRef(cip30Api)
+  apiRef.current = cip30Api
   const { tokens, addTokens, setAssets, resetForWallet, claimFetch, isFetching, setIsFetching } = useWalletStore()
 
   const refetch = useCallback(
     async () => {
-      if (!ownerKey) return
+      const walletApi = apiRef.current
+      if (!ownerKey || !walletApi) return
       setIsFetching(true)
       try {
-        const assets = await (await getMeshWallet(ownerKey)).getAssets()
+        const assets = cip30BalanceToAssets(await walletApi.getBalance())
         if (useWalletStore.getState().ownerKey !== ownerKey) return
         setAssets(assets)
         const fetched = await fetchTokens(assets)
@@ -80,7 +87,6 @@ export const useConnectedWallet = (): UseConnectedWallet => {
   // another wallet or account (or none) is connected: the previous wallet's tokens and assets no longer apply
   useEffect(() => {
     resetForWallet(ownerKey)
-    if (!ownerKey) dropMeshWallet()
   }, [ownerKey, resetForWallet])
 
   // once per account, also when it holds no tokens

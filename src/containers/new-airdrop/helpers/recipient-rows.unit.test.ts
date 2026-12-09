@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Wallet } from '@/@types'
 import { StatusType } from '@/@types/status'
-import { parseRecipientRows, SCRIPT_WALLET_SKIPPED, type RowError } from './recipient-rows'
+import { mergeByStakeKey, parseRecipientRows, SCRIPT_WALLET_SKIPPED, type RowError } from './recipient-rows'
 
 const stake = (n: number) => `stake1u${String(n).padStart(52, '0')}`
 const addr = (n: number) => `addr1q${String(n).padStart(92, '0')}`
@@ -130,5 +130,26 @@ describe('parseRecipientRows: script wallet rows', () => {
         expect(progress).toEqual(WITH_SCRIPTS.map((_, i) => [i + 1, WITH_SCRIPTS.length]))
       }
     })
+  })
+})
+
+describe('parseRecipientRows: the same wallet twice (#147)', () => {
+  it('pays a wallet listed in several rows once, with the amounts added', async () => {
+    const rows = [
+      { wallet: 'wallet1', amount: '5' },
+      { wallet: 'wallet2', amount: '3' },
+      { wallet: 'wallet1', amount: '2.5' },
+    ]
+    const { recipients, errors } = await parseRecipientRows(rows, 6, { getWallet })
+    expect(errors).toEqual([])
+    expect(recipients).toEqual([
+      { stakeKey: stake(1), address: addr(1), txHash: '', payout: 7_500_000 },
+      { stakeKey: stake(2), address: addr(2), txHash: '', payout: 3_000_000 },
+    ])
+  })
+
+  it('leaves rows without a stake key alone', () => {
+    const noKey = { stakeKey: '', address: '', txHash: '', payout: 1 }
+    expect(mergeByStakeKey([noKey, { ...noKey }])).toHaveLength(2)
   })
 })
