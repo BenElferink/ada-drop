@@ -15,7 +15,7 @@ import * as KeyHash from "@evolution-sdk/evolution/KeyHash";
 import * as Transaction from "@evolution-sdk/evolution/Transaction";
 import * as TransactionWitnessSet from "@evolution-sdk/evolution/TransactionWitnessSet";
 import type { PlannedTx } from "./planTypes";
-import { txHashOfCbor, witnessNeeds } from "./txMeasure";
+import { hexToBytes, txHashOfCbor, witnessNeeds } from "./txMeasure";
 import type { PayoutWallet } from "./types";
 
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -107,21 +107,13 @@ export const attachWitnesses = (tx: PlannedTx, witnesses: TransactionWitnessSet.
   if (!witnesses.bootstrapWitnesses?.length) {
     signed = Transaction.addVKeyWitnessesHex(tx.cbor, TransactionWitnessSet.toCBORHex(witnesses));
   } else {
-    // addVKeyWitnesses* drops bootstrap witnesses; same format-preserving round trip with both.
-    const { format, value } = Transaction.fromCBORHexWithFormat(tx.cbor);
-    const merged = new Transaction.Transaction(
-      {
-        body: value.body,
-        witnessSet: new TransactionWitnessSet.TransactionWitnessSet(
-          { ...value.witnessSet, vkeyWitnesses: witnesses.vkeyWitnesses, bootstrapWitnesses: witnesses.bootstrapWitnesses },
-          { disableValidation: true },
-        ),
-        isValid: value.isValid,
-        auxiliaryData: value.auxiliaryData,
-      },
-      { disableValidation: true },
-    );
-    signed = Transaction.toCBORHexWithFormat(merged, format);
+    // addVKeyWitnesses* drops bootstrap witnesses, and the format-preserving re-encode keeps only
+    // the witness keys the unsigned TX had. The planned TX is `[body, {}, true, null]`, so splice:
+    // same body bytes, the wallet's witness set in place of the empty one, same tail.
+    const body = toHex(Transaction.extractBodyBytes(hexToBytes(tx.cbor)));
+    const head = `84${body}a0`;
+    if (!tx.cbor.startsWith(head)) throw new Error(`Planned TX ${tx.txHash} is not [body, {}, …]`);
+    signed = `84${body}${TransactionWitnessSet.toCBORHex(witnesses)}${tx.cbor.slice(head.length)}`;
   }
   if (txHashOfCbor(signed) !== tx.txHash) throw new Error(`Signing changed the body of ${tx.txHash}`);
   return signed;

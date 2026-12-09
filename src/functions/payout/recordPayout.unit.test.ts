@@ -12,29 +12,9 @@ import type { Db } from "@/db/types";
 
 const fake = vi.hoisted(() => ({
   creatorAddress: "",
-  built: [] as { address: string; unit: string; quantity: string }[][],
   chain: new Map<string, ChainTx>(),
   lookups: new Map<string, number>(),
   tamper: null as null | ((tx: ChainTx) => ChainTx),
-}));
-
-vi.mock("@meshsdk/core", () => ({
-  Transaction: class MockTransaction {
-    outputs: { address: string; unit: string; quantity: string }[] = [];
-    sendLovelace({ address }: { address: string }, quantity: string) {
-      this.outputs.push({ address, unit: "lovelace", quantity });
-      return this;
-    }
-    sendAssets({ address }: { address: string }, assets: { unit: string; quantity: string }[]) {
-      this.outputs.push({ address, unit: "lovelace", quantity: "1200000" });
-      for (const a of assets) this.outputs.push({ address, ...a });
-      return this;
-    }
-    async build() {
-      fake.built.push(this.outputs);
-      return `unsigned-${fake.built.length - 1}`;
-    }
-  },
 }));
 
 let currentDb: Db | null = null;
@@ -61,7 +41,13 @@ import recipientsRoute from "@/pages/api/airdrops/[airdrop_id]/recipients";
 import txsRoute from "@/pages/api/airdrops/[airdrop_id]/txs";
 import completeRoute from "@/pages/api/airdrops/[airdrop_id]/complete";
 import { AirdropRecordError, completeAirdropRecord, createAirdropRecord, recordAirdropTx } from "@/functions/recordAirdropTx";
+import * as Address from "@evolution-sdk/evolution/Address";
+import * as Transaction from "@evolution-sdk/evolution/Transaction";
 import { runBatchedPayout } from "./runBatchedPayout";
+import { MAINNET_PROTOCOL_PARAMS } from "./fixtures/mainnetProtocolParams";
+import { createMockLedger, testWallet } from "./fixtures/mockCip30Ledger";
+import { ada, assetsOf } from "./fixtures/plannerWallets";
+import { txHashOfCbor } from "./txMeasure";
 
 type Handler = (req: NextApiRequest, res: NextApiResponse) => unknown;
 
@@ -78,28 +64,45 @@ const options = { fetch: routeFetch, sleep: async () => undefined };
 const CREATOR = 1;
 const DEV = 99;
 
-/** A wallet that "submits" by putting the last built tx on the fake chain, spent from the creator. */
-const fakeWallet = () => {
-  let n = 0;
-  return {
-    signTx: async (tx: string) => `signed:${tx}`,
-    submitTx: async (signed: string) => {
-      const outputs = fake.built[Number(signed.split("-").pop())];
-      const txHash = (++n).toString(16).padStart(64, "a");
-      const byAddress = new Map<string, { unit: string; quantity: string }[]>();
-      for (const { address, unit, quantity } of outputs) byAddress.set(address, [...(byAddress.get(address) || []), { unit, quantity }]);
-      fake.chain.set(txHash, {
-        txHash,
-        inputs: [{ address: fake.creatorAddress, amount: [{ unit: "lovelace", quantity: "900000000" }, { unit: TOKEN, quantity: "10000000" }] }],
-        outputs: [
-          ...[...byAddress].map(([address, amount]) => ({ address, amount })),
-          { address: fake.creatorAddress, amount: [{ unit: "lovelace", quantity: "800000000" }] },
-        ],
-      });
-      return txHash;
-    },
+/**
+ * The creator's wallet on a mock ledger. Each submit also puts the TX on the fake chain the record
+ * routes verify against, spent from the creator, with the outputs the planned TX really has.
+ */
+const creatorWallet = () => {
+  // Fragmented: the 15,000 tokens sit 20 per UTxO, so paying them takes 750+ inputs and the
+  // planner has to spread the payout over several chained TXs.
+  const shapes = Array.from({ length: 760 }, () => ({ lovelace: ada(1.2), assets: { [TOKEN]: 20n } }));
+  const w = testWallet(31, [...shapes, { lovelace: ada(50) }], 1);
+  const ledger = createMockLedger({ changeAddress: w.address, keys: [w.key], utxos: w.utxos });
+  const submitTx = ledger.wallet.submitTx;
+  ledger.wallet.submitTx = async (signed: string) => {
+    const txHash = await submitTx(signed);
+    const tx = Transaction.fromCBORHex(signed);
+    fake.chain.set(txHashOfCbor(signed), {
+      txHash,
+      inputs: [{ address: fake.creatorAddress, amount: [{ unit: "lovelace", quantity: "900000000" }, { unit: TOKEN, quantity: "10000000" }] }],
+      outputs: tx.body.outputs.map((o) => {
+        const address = Address.toBech32(o.address);
+        return {
+          address: address === w.address ? fake.creatorAddress : address,
+          amount: [
+            { unit: "lovelace", quantity: String(o.assets.lovelace) },
+            ...Object.entries(assetsOf(o.assets)).map(([unit, q]) => ({ unit, quantity: String(q) })),
+          ],
+        };
+      }),
+    });
+    return txHash;
   };
+  return ledger;
 };
+
+const payoutDefaults = (ledger: ReturnType<typeof creatorWallet>) => ({
+  wallet: ledger.wallet,
+  getProtocolParams: async () => MAINNET_PROTOCOL_PARAMS,
+  confirmTx: ledger.confirmTx,
+  isTxOnChain: ledger.isTxOnChain,
+});
 
 const recipients: PayoutRecipient[] = [11, 12, 13, 14, 15].map((seed, i) => ({
   stakeKey: stakeKeyOf(seed),
@@ -121,19 +124,19 @@ describe("payout → verified airdrop record (mocked chain)", () => {
     const airdropId = await createAirdropRecord({ creatorStakeKey: stakeKeyOf(CREATOR), tokenId: TOKEN, method: "holders" }, options);
     const recordings: Promise<void>[] = [];
 
+    const ledger = creatorWallet();
     const result = await runBatchedPayout({
-      wallet: fakeWallet(),
+      ...payoutDefaults(ledger),
       recipients,
       tokenId: TOKEN,
-      batchSize: 2,
       devFee: { address: baseAddressOf(DEV), stakeKey: stakeKeyOf(DEV), lovelace: 2_500_000 },
-      confirmTx: async () => undefined,
       onBatchSubmitted: ({ txHash, batchRecipients }) => {
         recordings.push(recordAirdropTx(airdropId, txHash, batchRecipients, options));
       },
     });
     expect(result.error).toBeUndefined();
-    expect(result.txHashes).toHaveLength(3);
+    expect(result.txHashes.length).toBeGreaterThanOrEqual(2);
+    expect(result.signing.bulkCalls).toBe(1);
     await Promise.all(recordings);
     await completeAirdropRecord(airdropId, options);
 
@@ -141,7 +144,7 @@ describe("payout → verified airdrop record (mocked chain)", () => {
     for (const txHash of result.txHashes) expect(fake.lookups.get(txHash)).toBe(4);
 
     const detail = await callRoute<AirdropDetailResponse>(detailRoute, { query: { airdrop_id: airdropId } });
-    expect(detail.body).toMatchObject({ txCount: 3, recipientCount: 5, totalQty: "15000", method: "holders" });
+    expect(detail.body).toMatchObject({ txCount: result.txHashes.length, recipientCount: 5, totalQty: "15000", method: "holders" });
     expect(detail.body.txs.map((t) => t.txHash).sort()).toEqual([...result.txHashes].sort());
 
     const stored = await callRoute<AirdropRecipientsResponse>(recipientsRoute, { query: { airdrop_id: airdropId, limit: "100" } });
@@ -152,19 +155,16 @@ describe("payout → verified airdrop record (mocked chain)", () => {
   });
 
   it("refuses a batch whose on-chain outputs differ from the claim", async () => {
-    fake.built.length = 0;
     fake.tamper = (tx) => ({ ...tx, outputs: tx.outputs.map((o) => ({ ...o, amount: o.amount.map((a) => (a.unit === TOKEN ? { ...a, quantity: "1" } : a)) })) });
     const airdropId = await createAirdropRecord({ creatorStakeKey: stakeKeyOf(CREATOR), tokenId: TOKEN, method: "custom" }, options);
     const errors: unknown[] = [];
 
     await runBatchedPayout({
-      wallet: { ...fakeWallet(), submitTx: async (signed: string) => `b${(await fakeWallet().submitTx(signed)).slice(1)}` },
+      ...payoutDefaults(creatorWallet()),
       recipients: recipients.slice(0, 1),
       tokenId: TOKEN,
       devFee: null,
-      confirmTx: async () => undefined,
       onBatchSubmitted: async ({ txHash, batchRecipients }) => {
-        fake.chain.set(txHash, fake.chain.get(`a${txHash.slice(1)}`)!);
         await recordAirdropTx(airdropId, txHash, batchRecipients, options).catch((e) => errors.push(e));
       },
     });
