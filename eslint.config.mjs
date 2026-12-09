@@ -20,6 +20,7 @@ const eslintConfig = defineConfig([
       // Pre-existing patterns; React Compiler eslint rules are stricter than this codebase today
       "react-hooks/set-state-in-effect": "warn",
       "react-hooks/static-components": "warn",
+      "react-hooks/refs": "warn",
     },
   },
   {
