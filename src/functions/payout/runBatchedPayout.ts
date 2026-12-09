@@ -1,12 +1,10 @@
 import * as Address from "@evolution-sdk/evolution/Address";
-import { SLOT_CONFIG_NETWORK } from "@evolution-sdk/evolution/SlotConfig";
-import { unixTimeToSlot } from "@evolution-sdk/evolution/Time";
 import { MIN_LOVELACES_PER_WALLET } from "@/constants/common";
 import type { PayoutRecipient, StakeKey } from "@/@types";
 import { cip30UtxosToPlannerUtxos } from "./cip30Utxos";
 import { planPayout } from "./planPayout";
 import { PayoutPlanError, type PlannedTx, type PlannerUtxo } from "./planTypes";
-import { fetchIsTxOnChain, fetchProtocolParams } from "./protocolParams";
+import { fetchIsTxOnChain, fetchProtocolParams, fetchTipSlot } from "./protocolParams";
 import { sleep } from "@/functions/sleep";
 import { PayoutSignError, signPlannedTxs, walletErrorInfo } from "./signPlannedTxs";
 import type {
@@ -39,12 +37,6 @@ export const getUnpaidRecipients = (
 /** CIP-30 `getChangeAddress` gives hex bytes; some wallets answer bech32. */
 const changeAddressToBech32 = (raw: string): string =>
   /^addr(_test)?1/.test(raw) ? raw : Address.toBech32(Address.fromHex(raw));
-
-/** Invalid-hereafter slot `ttlSeconds` from now, on the change address's network. */
-const ttlSlot = (changeAddress: string, nowMs: number, ttlSeconds: number): bigint => {
-  const config = changeAddress.startsWith("addr1") ? SLOT_CONFIG_NETWORK.Mainnet : SLOT_CONFIG_NETWORK.Preprod;
-  return unixTimeToSlot(BigInt(Math.floor(nowMs)) + BigInt(ttlSeconds) * 1000n, config);
-};
 
 class StopPayout extends Error {
   constructor(
@@ -88,6 +80,7 @@ export const runBatchedPayout = async (
     onStatus,
     devFee = null,
     getProtocolParams = fetchProtocolParams,
+    getTipSlot = fetchTipSlot,
     ttlSeconds = DEFAULT_TTL_SECONDS,
     now = Date.now,
     isTxOnChain = fetchIsTxOnChain,
@@ -189,9 +182,10 @@ export const runBatchedPayout = async (
     for (const ref of refs ?? []) spentByUs.add(ref);
   };
 
-  const toUnresolved = (tx: PlannedTx, expiresAt: number): UnresolvedPayoutTx => ({
+  const toUnresolved = (tx: PlannedTx, expiresAt: number, ttlSlot: number): UnresolvedPayoutTx => ({
     txHash: tx.txHash,
     inputs: tx.inputs.map(refOf),
+    ttlSlot,
     recipients: tx.recipients.map(({ stakeKey, quantity }) => ({ stakeKey, quantity: Number(quantity) })),
     devFee: !!tx.devFee,
     expiresAt,
@@ -210,6 +204,7 @@ export const runBatchedPayout = async (
     signed: readonly string[],
     batchCount: number,
     expiresAt: number,
+    ttlSlot: number,
   ): Promise<{ sent: number; failedAt?: number; error?: unknown; expired?: boolean }> => {
     let pending: string[] = [];
     let retried = -1;
@@ -235,7 +230,7 @@ export const runBatchedPayout = async (
           await confirmAll(pending);
         } catch (confirmError) {
           // TX k may still land: keep it so no later run pays its recipients again.
-          unresolved.push(toUnresolved(tx, expiresAt));
+          unresolved.push(toUnresolved(tx, expiresAt, ttlSlot));
           throw confirmError;
         }
         if (pending.length && retried !== i) {
@@ -294,13 +289,30 @@ export const runBatchedPayout = async (
         await confirmAll([u.txHash]);
         continue;
       }
-      if (now() > u.expiresAt + expiryGraceMs) {
-        unresolved.shift();
-        continue;
+      let until: number;
+      if (u.ttlSlot !== undefined) {
+        let tip: number;
+        try {
+          tip = await getTipSlot();
+        } catch (error) {
+          throw new StopPayout("CHAIN_ERROR", `Could not read the chain tip to check ${u.txHash}: ${walletErrorInfo(error).message}. Nothing was sent; try again.`, error);
+        }
+        const left = u.ttlSlot - tip + Math.ceil(expiryGraceMs / 1000);
+        if (left < 0) {
+          unresolved.shift();
+          continue;
+        }
+        until = now() + left * 1000;
+      } else {
+        if (now() > u.expiresAt + expiryGraceMs) {
+          unresolved.shift();
+          continue;
+        }
+        until = u.expiresAt + expiryGraceMs;
       }
       throw new StopPayout(
         "SUBMIT_FAILED",
-        `Transaction ${u.txHash} may still reach the chain until about ${timeOf(u.expiresAt + expiryGraceMs)}. Continue after that, so its recipients aren't paid twice.`,
+        `Transaction ${u.txHash} may still reach the chain until about ${timeOf(until)}. Continue after that, so its recipients aren't paid twice.`,
       );
     }
   };
@@ -333,6 +345,14 @@ export const runBatchedPayout = async (
         throw new StopPayout("CHAIN_ERROR", walletErrorInfo(error).message, error);
       }
 
+      let tipSlot: number;
+      try {
+        tipSlot = await getTipSlot();
+      } catch (error) {
+        throw new StopPayout("CHAIN_ERROR", walletErrorInfo(error).message, error);
+      }
+      // TTL from the chain's own clock (1 slot = 1 s); the local clock only times the margin.
+      const ttlSlot = tipSlot + ttlSeconds;
       const planNow = now();
       const expiresAt = planNow + ttlSeconds * 1000;
       let plan;
@@ -344,7 +364,7 @@ export const runBatchedPayout = async (
           recipients: planRecipients(),
           tokenUnit: tokenId,
           devFee: devFeePaid ? null : devFee,
-          ttl: ttlSlot(changeAddress, planNow, ttlSeconds),
+          ttl: BigInt(ttlSlot),
         });
       } catch (error) {
         if (error instanceof PayoutPlanError) {
@@ -398,7 +418,7 @@ export const runBatchedPayout = async (
         throw new StopPayout("SIGN_FAILED", `The wallet could not sign the transaction: ${why}`, stoppedAt?.wallet);
       }
 
-      const sent = await submitChain(toSign, signed, batchCount, expiresAt);
+      const sent = await submitChain(toSign, signed, batchCount, expiresAt, ttlSlot);
       // Near the TTL: what wasn't sent is replanned with a fresh one.
       if (sent.expired) continue;
       if (sent.failedAt !== undefined) {
@@ -406,7 +426,7 @@ export const runBatchedPayout = async (
         // Replanning its recipients then could pay them twice, so first watch for it.
         const failed = toSign[sent.failedAt];
         // Kept as unresolved first, so no throw below can lose it; removed only once it landed.
-        const entry = toUnresolved(failed, expiresAt);
+        const entry = toUnresolved(failed, expiresAt, ttlSlot);
         unresolved.push(entry);
         const message = walletErrorInfo(sent.error).message;
         onStatus?.({

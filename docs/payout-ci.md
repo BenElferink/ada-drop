@@ -102,8 +102,9 @@ npm run test:payout:testnet
 - Don't run two live runs with the same wallet at once (local + CI): they compete for the same UTxOs.
 - Service fee (`devFee`) is disabled in the test so mainnet DEV addresses are never used on preprod.
 - Production UI and CI share [`src/functions/payout/runBatchedPayout.ts`](../src/functions/payout/runBatchedPayout.ts).
-  In the browser it reads protocol parameters from `GET /api/protocol-params` and, after a submit
+  In the browser it reads protocol parameters from `GET /api/protocol-params`, the chain tip slot
+  (for each TX's TTL) from `GET /api/chain-tip` and, after a submit
   error, asks `GET /api/transaction/<hash>` whether the TX landed. If it didn't, the run stops and
-  returns it in `unresolvedTxs`: it can still land until its TTL (1 hour), so the caller passes it
+  returns it in `unresolvedTxs`: it can still land until its TTL slot (1 hour), so the caller passes it
   back on the next run, which records it if it landed and plans its recipients again only once it
   has expired.

@@ -50,11 +50,20 @@ export const fromEvolutionProtocolParams = (p: {
   coinsPerUtxoByte: BigInt(p.coinsPerUtxoByte),
 });
 
-/** Browser default: the app's own API route, read fresh for every plan. */
+/** Browser default: the app's own API route, read before every plan (CDN-cached for minutes; parameters change per epoch). */
 export const fetchProtocolParams = async (): Promise<PlannerProtocolParams> => {
   const res = await fetch("/api/protocol-params");
   if (!res.ok) throw new Error(`Could not read the protocol parameters (${res.status}): ${await res.text().catch(() => "")}`.trim());
   return fromProtocolParamsResponse((await res.json()) as ProtocolParamsResponse);
+};
+
+/** Browser default for `getTipSlot`: the chain's current slot, uncached. */
+export const fetchTipSlot = async (): Promise<number> => {
+  const res = await fetch("/api/chain-tip", { cache: "no-store" });
+  if (!res.ok) throw new Error(`Could not read the chain tip (${res.status})`);
+  const { slot } = (await res.json()) as { slot: number };
+  if (!Number.isSafeInteger(slot)) throw new Error("The chain tip has no slot");
+  return slot;
 };
 
 /** Browser default for `isTxOnChain`: the app's transaction route (404 = not in a block yet). */

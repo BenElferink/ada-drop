@@ -100,6 +100,7 @@ const creatorWallet = () => {
 const payoutDefaults = (ledger: ReturnType<typeof creatorWallet>) => ({
   wallet: ledger.wallet,
   getProtocolParams: async () => MAINNET_PROTOCOL_PARAMS,
+  getTipSlot: async () => Math.floor(Date.now() / 1000),
   confirmTx: ledger.confirmTx,
   isTxOnChain: ledger.isTxOnChain,
 });

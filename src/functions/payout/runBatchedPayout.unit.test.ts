@@ -43,6 +43,7 @@ const setup = ({ recipients, tokenId = "lovelace", wallet = {}, shapes, params =
       tokenId,
       devFee: null,
       getProtocolParams: async () => PP,
+      getTipSlot: async () => Math.floor(Date.now() / 1000),
       confirmTx: ledger.confirmTx,
       isTxOnChain: ledger.isTxOnChain,
       settleMs: 30_000,
@@ -214,7 +215,8 @@ describe("runBatchedPayout fallbacks", { timeout: 30_000 }, () => {
     let clock = start;
     const { ledger, submitted, run } = setup({
       recipients,
-      params: { now: () => clock },
+      // The chain's tip follows the same clock: the TX expires when the tip passes its TTL slot.
+      params: { now: () => clock, getTipSlot: async () => Math.floor(clock / 1000) },
       wallet: {
         submit: (attempt, hash) => {
           if (attempt === 1) firstHash = hash;
@@ -250,7 +252,7 @@ describe("runBatchedPayout fallbacks", { timeout: 30_000 }, () => {
     expect(waiting.txHashes).toEqual([firstHash]);
 
     // Past its TTL and the grace: it can't land any more, so its recipients are planned again.
-    clock = stuck.expiresAt + DEFAULT_EXPIRY_GRACE_MS + 1;
+    clock = stuck.expiresAt + DEFAULT_EXPIRY_GRACE_MS + 2_000;
     const done = await run(resume(waiting));
     expect(done.error).toBeUndefined();
     expect(done.ended).toBe(true);
@@ -363,6 +365,29 @@ describe("runBatchedPayout fallbacks", { timeout: 30_000 }, () => {
     expect(result.unresolvedTxs).toEqual([]);
     expect(result.txHashes).toEqual(ledger.blocks.map((b) => b.hash));
     expectPaidExactlyOnce(ledger, recipients, "lovelace");
+  });
+
+  it("without CIP-103, a wallet that leaves out the chained input's witness is asked once more, not for every TX", async () => {
+    const recipients = lovelaceRecipients(600);
+    const { ledger, run } = setup({ recipients, shapes: [{ lovelace: ada(2_000) }], wallet: { cip103: false, unknownInputs: "omit" } });
+    const result = await run();
+    expect(result.error).toBeUndefined();
+    expect(result.ended).toBe(true);
+    expect(result.txHashes.length).toBeGreaterThanOrEqual(3);
+    // TX 1's missing witness stops the first round at once; then one prompt per TX.
+    expect(result.signing.singleCalls).toBe(result.txHashes.length + 1);
+    expect(ledger.signCalls).toHaveLength(result.txHashes.length + 1);
+    expectPaidExactlyOnce(ledger, recipients, "lovelace");
+  });
+
+  it("a CIP-103 wallet that rejects with nothing (popup closed) counts as a decline: no second prompt", async () => {
+    const recipients = lovelaceRecipients(600);
+    const { ledger, run } = setup({ recipients });
+    const wallet = { ...ledger.wallet, cip103: { signTxs: () => Promise.reject(undefined) } };
+    const result = await run({ wallet });
+    expect(result.errorCode).toBe("USER_DECLINED");
+    expect(result.signing.singleCalls).toBe(0);
+    expect(ledger.blocks).toHaveLength(0);
   });
 
   it("wallet that won't submit on mempool inputs: each chained TX goes out once the one before is confirmed", async () => {

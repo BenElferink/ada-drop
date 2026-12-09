@@ -17,7 +17,7 @@ import {
   resolveFundingSource,
   sweepWalletsTo,
 } from "./fundWalletFromFaucet";
-import { createPreprodProvider } from "./preprodProvider";
+import { createPreprodProvider, createPreprodTipSlot } from "./preprodProvider";
 import { TransactionHash } from "@evolution-sdk/evolution";
 import { createPreprodCip30Wallet } from "./preprodCip30Wallet.testnet";
 import { fromEvolutionProtocolParams } from "./protocolParams";
@@ -146,6 +146,7 @@ describe.skipIf(skip)("payout recording on Cardano preprod", () => {
         tokenId: "lovelace",
         devFee: null,
         getProtocolParams: async () => fromEvolutionProtocolParams(await provider.getProtocolParameters()),
+        getTipSlot: createPreprodTipSlot(),
         isTxOnChain: (txHash) => provider.awaitTx(TransactionHash.fromHex(txHash), 2_000, 4_000).catch(() => false),
         confirmTx: (txHash) =>
           confirmTxOnChain(txHash, { provider, postConfirmDelayMs: 8_000, pollIntervalMs: 2_000, timeoutMs: 180_000 }),

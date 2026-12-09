@@ -75,6 +75,22 @@ const installRateLimitRetry = (host: string) => {
  * - `BLOCKFROST_API_KEY_PREPROD` set: Demeter's Blockfrost-compatible preprod port.
  * - Otherwise: Koios public preprod (no key needed; `KOIOS_API_KEY` raises the rate limit).
  */
+/** Current preprod tip slot from the same backend the provider uses (Koios `/tip`, Blockfrost `/blocks/latest`). */
+export const createPreprodTipSlot = (env: Record<string, string | undefined> = process.env): (() => Promise<number>) => {
+  const blockfrostKey = env.BLOCKFROST_API_KEY_PREPROD
+  return async () => {
+    if (blockfrostKey) {
+      const res = await fetch(`https://${blockfrostKey}.${DEMETER_BLOCKFROST_PREPROD_HOST}/blocks/latest`)
+      if (!res.ok) throw new Error(`Tip lookup failed (${res.status})`)
+      return Number(((await res.json()) as { slot: number }).slot)
+    }
+    const headers: Record<string, string> = env.KOIOS_API_KEY ? { Authorization: `Bearer ${env.KOIOS_API_KEY}` } : {}
+    const res = await fetch(`${KOIOS_PREPROD_BASE_URL}/tip`, { headers })
+    if (!res.ok) throw new Error(`Tip lookup failed (${res.status})`)
+    return Number(((await res.json()) as { abs_slot: number }[])[0].abs_slot)
+  }
+}
+
 export const createPreprodProvider = (env: Record<string, string | undefined> = process.env): { provider: ChainProvider; name: string } => {
   const blockfrostKey = env.BLOCKFROST_API_KEY_PREPROD
   const make = Client.make(preprod)

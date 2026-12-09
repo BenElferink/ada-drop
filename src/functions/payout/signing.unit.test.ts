@@ -5,7 +5,6 @@ import * as Ed25519Signature from "@evolution-sdk/evolution/Ed25519Signature";
 import * as PrivateKey from "@evolution-sdk/evolution/PrivateKey";
 import * as Transaction from "@evolution-sdk/evolution/Transaction";
 import * as TransactionWitnessSet from "@evolution-sdk/evolution/TransactionWitnessSet";
-import * as VKey from "@evolution-sdk/evolution/VKey";
 import { addressBytesToString, cip30UtxoToPlannerUtxo, cip30UtxosToPlannerUtxos, plannerUtxoToCip30Hex } from "./cip30Utxos";
 import { MAINNET_PROTOCOL_PARAMS as PP } from "./fixtures/mainnetProtocolParams";
 import { ada, baseAddress, byronLikeAddress, enterpriseAddress, makeKey, makeRecipients, nftUnit, policy, rng, utxo } from "./fixtures/plannerWallets";
@@ -103,8 +102,8 @@ describe("attaching witnesses", () => {
   it("keeps only the needed keys and refuses a set that misses one", () => {
     const bootstrap = Array.from({ length: tx.witnesses.bootstrap }, () =>
       new BootstrapWitness.BootstrapWitness({
-        publicKey: VKey.fromBytes(new Uint8Array(32).fill(7)),
-        signature: Ed25519Signature.fromBytes(new Uint8Array(64).fill(7)),
+        publicKey: other.vkey,
+        signature: PrivateKey.sign(other.privateKey, hexToBytes(tx.txHash)),
         chainCode: new Uint8Array(32),
         attributes: new Uint8Array([0xa0]),
       }),
@@ -116,10 +115,20 @@ describe("attaching witnesses", () => {
     expect(picked.vkeyWitnesses ?? []).toHaveLength(tx.witnesses.vkey);
     expect(picked.bootstrapWitnesses ?? []).toHaveLength(tx.witnesses.bootstrap);
 
+    // A bootstrap witness whose signature isn't over this TX doesn't count.
+    if (bootstrap.length) {
+      const forged = bootstrap.map((b) => new BootstrapWitness.BootstrapWitness({ ...b, signature: Ed25519Signature.fromBytes(new Uint8Array(64).fill(7)) }));
+      const badBootstrap = TransactionWitnessSet.toCBORHex(new TransactionWitnessSet.TransactionWitnessSet({ vkeyWitnesses: [sign(key)], bootstrapWitnesses: forged }));
+      expect(pickWitnesses(tx, badBootstrap)).toBeNull();
+    }
+
     const missing = TransactionWitnessSet.toCBORHex(TransactionWitnessSet.fromVKeyWitnesses([sign(other)]));
     expect(pickWitnesses(tx, missing)).toBeNull();
     const vkeyTx = plan.txs.find((t) => t.witnesses.vkey > 0)!;
     expect(pickWitnesses(vkeyTx, missing)).toBeNull();
+    // The right key, but signed over another TX of the chain (a misordered CIP-103 answer).
+    const elsewhere = plan.txs.find((t) => t.txHash !== vkeyTx.txHash)!;
+    expect(pickWitnesses(vkeyTx, TransactionWitnessSet.toCBORHex(TransactionWitnessSet.fromVKeyWitnesses([signFor(elsewhere, key)])))).toBeNull();
     const vkeySigned = attachWitnesses(vkeyTx, pickWitnesses(vkeyTx, TransactionWitnessSet.toCBORHex(TransactionWitnessSet.fromVKeyWitnesses([signFor(vkeyTx, key)])))!);
     expect(txHashOfCbor(vkeySigned)).toBe(vkeyTx.txHash);
 

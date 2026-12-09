@@ -42,7 +42,9 @@ export type UnresolvedPayoutTx = {
   inputs?: string[];
   /** Whether it carried the service-fee output. */
   devFee: boolean;
-  /** Unix ms by which its validity interval (invalid-hereafter) has ended. */
+  /** Its invalid-hereafter slot: once the chain tip is past it (plus the grace), it can't land. */
+  ttlSlot?: number;
+  /** Local-clock estimate of when `ttlSlot` passes (display, and entries without `ttlSlot`). */
   expiresAt: number;
 };
 
@@ -75,9 +77,14 @@ export type RunBatchedPayoutParams = {
   devFee?: DevFee | null;
   /** Current protocol parameters, read before every plan. Default: `GET /api/protocol-params`. */
   getProtocolParams?: () => Promise<PlannerProtocolParams>;
-  /** How long each planned TX stays valid, in seconds (default 1 hour). */
+  /**
+   * The chain's current slot, read before every plan and when checking an unresolved TX, so TTLs
+   * don't depend on the browser clock. Default: `GET /api/chain-tip`.
+   */
+  getTipSlot?: () => Promise<number>;
+  /** How long each planned TX stays valid, in seconds (default 1 hour; 1 slot = 1 s). */
   ttlSeconds?: number;
-  /** Clock for the TTL (tests). */
+  /** Local clock: time elapsed since a plan (TTL margin) and displayed times (tests). */
   now?: () => number;
   /**
    * Whether a TX is in a block. Asked after a submit error and for each `unresolvedTxs` entry, so

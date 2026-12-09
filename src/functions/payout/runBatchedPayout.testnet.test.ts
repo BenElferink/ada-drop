@@ -12,7 +12,7 @@ import {
 } from "./fundWalletFromFaucet";
 import { createPreprodCip30Wallet } from "./preprodCip30Wallet.testnet";
 import { FIXTURE_KEY_INDEX, describeFixture, ensureFixtureToken, ensureFragmentedNftWallet } from "./preprodFixture";
-import { createPreprodProvider } from "./preprodProvider";
+import { createPreprodProvider, createPreprodTipSlot } from "./preprodProvider";
 import { fromEvolutionProtocolParams } from "./protocolParams";
 import type { RunBatchedPayoutResult } from "./types";
 
@@ -118,6 +118,7 @@ describe.skipIf(skip)("runBatchedPayout with bulk signing on Cardano preprod", (
         tokenId,
         devFee: null,
         getProtocolParams: async () => fromEvolutionProtocolParams(await provider.getProtocolParameters()),
+        getTipSlot: createPreprodTipSlot(),
         confirmTx: confirm,
         isTxOnChain,
         onBatchSubmitted: ({ txHash }) => {

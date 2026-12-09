@@ -1,22 +1,22 @@
 /**
  * Signing a planned payout chain with the connected CIP-30 wallet (#146).
  *
- * - Bulk: one CIP-103 `signTxs` call for the whole chain, through Evolution's CIP-30 wallet.
+ * - Bulk: one CIP-103 `signTxs` call for the whole chain (`cip103`, then the `experimental` and
+ *   direct namespaces some wallets use), called directly so the wallet's own error survives.
  * - Sequential: one `signTx` per TX (wallets without CIP-103, or after a wallet refused a
  *   chained TX). The witnesses signed before a refusal are kept, so that prefix can still be sent.
  *
- * Every witness set is checked against the keys its TX needs before it is used; a wallet that
- * signs with `partialSign` can return a set that misses a key it doesn't know (TX k's change).
+ * Every witness set is checked before it is used: each signature must verify over its TX's hash,
+ * and every key the TX needs must be there (a wallet that signs with `partialSign` can leave out a
+ * key it doesn't know, such as TX k's change).
  */
-import * as Client from "@evolution-sdk/evolution/sdk/client/Client";
-import { mainnet, preprod } from "@evolution-sdk/evolution/sdk/client/Chain";
-import type * as Wallet from "@evolution-sdk/evolution/sdk/wallet/Wallet";
 import * as KeyHash from "@evolution-sdk/evolution/KeyHash";
 import * as Transaction from "@evolution-sdk/evolution/Transaction";
 import * as TransactionWitnessSet from "@evolution-sdk/evolution/TransactionWitnessSet";
+import * as VKey from "@evolution-sdk/evolution/VKey";
 import type { PlannedTx } from "./planTypes";
 import { hexToBytes, txHashOfCbor, witnessNeeds } from "./txMeasure";
-import type { PayoutWallet } from "./types";
+import type { PayoutWallet, TxSignatureRequest } from "./types";
 
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 
@@ -68,13 +68,19 @@ export class PayoutSignError extends Error {
   }
 }
 
-type BulkApi = Required<Pick<Wallet.WalletApi, "cip103">>["cip103"];
+type SignTxs = (requests: readonly TxSignatureRequest[]) => Promise<readonly string[]>;
 
-/** The wallet signs many TXs in one approval (CIP-103, or the namespaces Evolution also tries). */
-export const supportsBulkSigning = (api: PayoutWallet): boolean => {
-  const a = api as { cip103?: Partial<BulkApi>; experimental?: { signTxs?: unknown }; signTxs?: unknown };
-  return typeof a.cip103?.signTxs === "function" || typeof a.experimental?.signTxs === "function" || typeof a.signTxs === "function";
+/** The wallet's CIP-103 `signTxs` (or the `experimental` / direct namespace some wallets use). */
+const bulkSignTxs = (api: PayoutWallet): SignTxs | undefined => {
+  const a = api as { cip103?: { signTxs?: unknown }; experimental?: { signTxs?: unknown }; signTxs?: unknown };
+  if (typeof a.cip103?.signTxs === "function") return (a.cip103.signTxs as SignTxs).bind(a.cip103);
+  if (typeof a.experimental?.signTxs === "function") return (a.experimental.signTxs as SignTxs).bind(a.experimental);
+  if (typeof a.signTxs === "function") return (a.signTxs as SignTxs).bind(api);
+  return undefined;
 };
+
+/** The wallet signs many TXs in one approval. */
+export const supportsBulkSigning = (api: PayoutWallet): boolean => !!bulkSignTxs(api);
 
 /** Key hashes (hex) a planned TX needs signatures for, and how many bootstrap witnesses. */
 const requiredSigners = (tx: PlannedTx) => {
@@ -88,13 +94,28 @@ const requiredSigners = (tx: PlannedTx) => {
  */
 export const pickWitnesses = (tx: PlannedTx, witnessSetHex: string): TransactionWitnessSet.TransactionWitnessSet | null => {
   const required = requiredSigners(tx);
-  const ws = TransactionWitnessSet.fromCBORHex(witnessSetHex);
+  let ws: TransactionWitnessSet.TransactionWitnessSet;
+  try {
+    ws = TransactionWitnessSet.fromCBORHex(witnessSetHex);
+  } catch {
+    return null;
+  }
+  // A signature over anything but this TX's hash (another TX of the chain, a re-encoded body)
+  // would only fail at submit: drop it here, so the TX counts as missing that witness.
+  const hash = hexToBytes(tx.txHash);
+  const signs = (vkey: VKey.VKey, signature: { bytes: Uint8Array }) => {
+    try {
+      return VKey.verify(vkey, hash, signature.bytes);
+    } catch {
+      return false;
+    }
+  };
   const byKey = new Map<string, TransactionWitnessSet.VKeyWitness>();
   for (const w of ws.vkeyWitnesses ?? []) {
     const keyHash = toHex(KeyHash.fromVKey(w.vkey).hash);
-    if (required.vkeys.has(keyHash) && !byKey.has(keyHash)) byKey.set(keyHash, w);
+    if (required.vkeys.has(keyHash) && !byKey.has(keyHash) && signs(w.vkey, w.signature)) byKey.set(keyHash, w);
   }
-  const bootstrap = (ws.bootstrapWitnesses ?? []).slice(0, required.bootstrap);
+  const bootstrap = (ws.bootstrapWitnesses ?? []).filter((w) => signs(w.publicKey, w.signature)).slice(0, required.bootstrap);
   if (byKey.size !== required.vkeys.size || bootstrap.length !== required.bootstrap) return null;
   return new TransactionWitnessSet.TransactionWitnessSet({
     ...(byKey.size ? { vkeyWitnesses: [...byKey.values()] } : {}),
@@ -142,45 +163,55 @@ export const signPlannedTxs = async (
   txs: readonly PlannedTx[],
   opts: { bulk: boolean; networkId: number },
 ): Promise<SignResult> => {
-  let witnessHexes: string[] = [];
+  const signed: string[] = [];
   let stoppedAt: SignResult["stoppedAt"];
   let calls = 0;
-  const method: SignResult["method"] = opts.bulk && supportsBulkSigning(api) ? "bulk" : "sequential";
-
-  if (method === "bulk") {
-    const client = Client.make(opts.networkId === 1 ? mainnet : preprod).withCip30(api as unknown as Wallet.WalletApi);
-    try {
-      calls += 1;
-      const sets = await client.signTxs(txs.map((t) => t.cbor));
-      if (sets.length !== txs.length) throw new Error(`Wallet returned ${sets.length} witness sets for ${txs.length} transactions`);
-      witnessHexes = sets.map((ws) => TransactionWitnessSet.toCBORHex(ws));
-    } catch (error) {
-      const wallet = walletErrorInfo(error);
-      if (isSignStop(wallet)) throw new PayoutSignError(wallet, error);
-      stoppedAt = { index: 0, reason: "refused", wallet };
-    }
-  } else {
-    for (let i = 0; i < txs.length; i += 1) {
-      try {
-        calls += 1;
-        witnessHexes.push(await api.signTx(txs[i].cbor, true));
-      } catch (error) {
-        const wallet = walletErrorInfo(error);
-        if (isSignStop(wallet)) throw new PayoutSignError(wallet, error);
-        stoppedAt = { index: i, reason: "refused", wallet };
-        break;
-      }
-    }
-  }
-
-  const signed: string[] = [];
-  for (let i = 0; i < witnessHexes.length; i += 1) {
-    const witnesses = pickWitnesses(txs[i], witnessHexes[i]);
+  const signTxs = opts.bulk ? bulkSignTxs(api) : undefined;
+  const method: SignResult["method"] = signTxs ? "bulk" : "sequential";
+  const refusal = (error: unknown) => {
+    // A wallet that rejects with nothing at all (popup closed): treat it as the user saying no.
+    const wallet = error == null ? { message: "The wallet closed the signing request" } : walletErrorInfo(error);
+    if (error == null || isSignStop(wallet)) throw new PayoutSignError(wallet, error);
+    return wallet;
+  };
+  /** Adds TX i's checked witnesses; false (and `stoppedAt`) when one it needs is missing or bad. */
+  const accept = (i: number, witnessSetHex: string) => {
+    const witnesses = pickWitnesses(txs[i], witnessSetHex);
     if (!witnesses) {
       stoppedAt = { index: i, reason: "missing-witness" };
-      break;
+      return false;
     }
     signed.push(attachWitnesses(txs[i], witnesses));
+    return true;
+  };
+
+  if (signTxs) {
+    let sets: readonly string[] = [];
+    try {
+      calls += 1;
+      sets = await signTxs(txs.map((t) => ({ cbor: t.cbor, partialSign: true })));
+      if (!Array.isArray(sets) || sets.length !== txs.length) {
+        throw new Error(`Wallet returned ${Array.isArray(sets) ? sets.length : "no"} witness sets for ${txs.length} transactions`);
+      }
+    } catch (error) {
+      stoppedAt = { index: 0, reason: "refused", wallet: refusal(error) };
+      sets = [];
+    }
+    for (let i = 0; i < sets.length && accept(i, sets[i]); i += 1);
+  } else {
+    // One prompt per TX, each checked before the next prompt: a wallet that can't sign TX k
+    // (its chained input) isn't asked for TX k+1..n in vain.
+    for (let i = 0; i < txs.length; i += 1) {
+      let witnessSetHex: string;
+      try {
+        calls += 1;
+        witnessSetHex = await api.signTx(txs[i].cbor, true);
+      } catch (error) {
+        stoppedAt = { index: i, reason: "refused", wallet: refusal(error) };
+        break;
+      }
+      if (!accept(i, witnessSetHex)) break;
+    }
   }
   return { signed, method, calls, ...(stoppedAt ? { stoppedAt } : {}) };
 };
