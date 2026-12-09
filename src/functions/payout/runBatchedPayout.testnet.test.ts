@@ -86,10 +86,14 @@ describe.skipIf(skip)("runBatchedPayout with bulk signing on Cardano preprod", (
     const held = (await provider.getUtxos(Address.fromBech32(fixture.address))).reduce((s, u) => s + u.assets.lovelace, 0n);
     if (held < FIXTURE_MIN_LOVELACE) {
       const send = FIXTURE_MIN_LOVELACE - held + 50_000_000n;
+      // From the payer's largest ADA-only UTxO: its other UTxOs may carry many assets.
+      const plain = (await provider.getUtxos(Address.fromBech32(payer.address))).filter((u) => Assets.getUnits(u.assets).length === 1);
+      const [largest] = plain.sort((x, y) => (x.assets.lovelace < y.assets.lovelace ? 1 : -1));
+      if (!largest || largest.assets.lovelace < send + 2_000_000n) throw new Error(`Payer ${payer.address} has no ADA-only UTxO above ${send} lovelace`);
       const built = await payer.client
         .newTx()
         .payToAddress({ address: Address.fromBech32(fixture.address), assets: Assets.fromLovelace(send) })
-        .build();
+        .build({ availableUtxos: [largest] });
       const txHash = TransactionHash.toHex(await (await built.sign()).submit());
       console.log(`Topped up the fixture with ${send} lovelace: ${cardanoscan(txHash)}`);
       await confirm(txHash);
