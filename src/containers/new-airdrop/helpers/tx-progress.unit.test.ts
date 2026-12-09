@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { initialTxProgress, txProgressReducer, type TxEvent, type TxProgress } from './tx-progress'
+import { initialTxProgress, sentTxs, txProgressReducer, type TxEvent, type TxProgress } from './tx-progress'
 
 const run = (events: TxEvent[], from: TxProgress = initialTxProgress()) => events.reduce(txProgressReducer, from)
 const states = (p: TxProgress) => p.rows.map((r) => r.state)
-const plan: TxEvent = { type: 'plan', sentBefore: 0, txs: [{ recipients: 200, fee: 900_000n }, { recipients: 200, fee: 900_000n }, { recipients: 50, fee: 300_000n }] }
+const plan: TxEvent = { type: 'plan', sentBefore: [], txs: [{ recipients: 200, fee: 900_000n }, { recipients: 200, fee: 900_000n }, { recipients: 50, fee: 300_000n }] }
 
 describe('txProgressReducer (#147)', () => {
   it('one approval for the chain: signed, submitted, confirmed per TX', () => {
@@ -44,8 +44,25 @@ describe('txProgressReducer (#147)', () => {
     expect(states(p)).toEqual(['submitted', 'pending', 'pending'])
   })
 
+  it('the plan for the rest, after a stop, keeps the TXs this page saw go out', () => {
+    const stopped = run([plan, { type: 'round', batchCount: 3 }, { type: 'sign-request', count: 1, bulk: false }, { type: 'signed', count: 1 }, { type: 'submitted', index: 0, txHash: 'a', recipients: 200 }, { type: 'confirmed', txHash: 'a' }, { type: 'stopped' }])
+    const p = run([{ type: 'plan', sentBefore: [{ txHash: 'a', recipients: 200 }], txs: [{ recipients: 250, fee: 1_000_000n }] }], stopped)
+    expect(states(p)).toEqual(['confirmed', 'pending'])
+    expect(p.rows[0]).toMatchObject({ txHash: 'a', recipients: 200 })
+    expect(p.rows[0].earlier).toBeUndefined()
+    expect(p.rows[1]).toMatchObject({ recipients: 250, fee: 1_000_000n })
+    expect(p.roundStart).toBe(1)
+    expect(p.perTxPrompts).toBe(false)
+  })
+
   it('TXs sent before a reload lead the list', () => {
-    const p = run([{ ...plan, sentBefore: 2 } as TxEvent, { type: 'round', batchCount: 5 }, { type: 'sign-request', count: 3, bulk: true }])
+    const sentBefore = [{ txHash: 'x', recipients: 245 }, { txHash: 'y', recipients: 10 }]
+    const p = run([{ ...plan, sentBefore } as TxEvent, { type: 'round', batchCount: 5 }, { type: 'sign-request', count: 3, bulk: true }])
     expect(states(p)).toEqual(['submitted', 'submitted', 'signing', 'signing', 'signing'])
+    expect(p.rows[0]).toMatchObject({ txHash: 'x', recipients: 245, earlier: true })
+  })
+
+  it('sentTxs groups paid wallets by TX', () => {
+    expect(sentTxs([{ txHash: 'a' }, { txHash: 'b' }, { txHash: 'a' }])).toEqual([{ txHash: 'a', recipients: 2 }, { txHash: 'b', recipients: 1 }])
   })
 })

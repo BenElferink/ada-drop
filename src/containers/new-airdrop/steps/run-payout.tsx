@@ -33,7 +33,7 @@ import { describePayoutError } from "../helpers/payout-errors";
 import { createPayoutSession, type PayoutSession } from "../helpers/payout-session";
 import { payoutStoreKey, type PaidBatch } from "../helpers/payout-store";
 import { observePayoutWallet } from "../helpers/payout-wallet";
-import { initialTxProgress, isSent, txProgressReducer } from "../helpers/tx-progress";
+import { initialTxProgress, isSent, sentTxs, txProgressReducer } from "../helpers/tx-progress";
 import { verifyMinRequiredAda } from "../helpers/verify-min-required-ada";
 import { verifyMinRequiredBalance } from "../helpers/verify-min-required-balance";
 import {
@@ -188,6 +188,8 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
     const [preview, setPreview] = useState<{
       plan: PayoutPlan | null;
       bulkSigning: boolean;
+      /** The plan covers only what is left: earlier TXs already paid some wallets. */
+      partial: boolean;
     } | null>(null);
     const [previewError, setPreviewError] = useState<{ title: string; message: string } | null>(null);
     const [planning, setPlanning] = useState(false);
@@ -353,11 +355,13 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       defaultData,
     ]);
 
-    // The plan preview: after the preflight checks, and again when the list changes (round up).
-    const statusIsError = status.type === StatusType.Error;
+    // The plan preview: after the preflight checks, and again when the list changes, including
+    // after a run stopped part way (the rest is planned again).
+    // A failed preflight check blocks it; an error from a run that stopped doesn't.
+    const blockedByPreflight = status.type === StatusType.Error && allowPreFlightChecks;
     const previewSeq = useRef(0);
     useEffect(() => {
-      if (!ranPreFlightChecks || statusIsError || started || ended || !session) return;
+      if (!ranPreFlightChecks || blockedByPreflight || started || ended || !session) return;
       const walletPromise = getPayoutWallet();
       if (!walletPromise) return;
       const seq = ++previewSeq.current;
@@ -381,15 +385,16 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
         if (seq !== previewSeq.current) return;
         setPlanning(false);
         if (result.plan) {
-          setPreview({ plan: result.plan, bulkSigning: result.bulkSigning });
+          const sentBefore = sentTxs(params.paidRecipients ?? []);
+          setPreview({ plan: result.plan, bulkSigning: result.bulkSigning, partial: !!sentBefore.length });
           dispatchTx({
             type: "plan",
-            sentBefore: new Set(params.paidRecipients?.map((p) => p.txHash)).size,
+            sentBefore,
             txs: result.plan.txs.map((t) => ({ recipients: t.recipients.length, fee: t.fee })),
           });
         } else if (result.errorCode === "NOTHING_TO_PAY") {
           // everything is paid (or waits on a TX that may still land): Sign all settles it
-          setPreview({ plan: null, bulkSigning: true });
+          setPreview({ plan: null, bulkSigning: true, partial: true });
         } else {
           setPreview(null);
           setPreviewError(describePayoutError(result, tokenInfo));
@@ -397,7 +402,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       })();
     }, [
       ranPreFlightChecks,
-      statusIsError,
+      blockedByPreflight,
       started,
       ended,
       session,
@@ -558,11 +563,10 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           return true;
         }).length;
         const partial = result.paidRecipients;
+        // the footer says how to continue
         const partialNote = partial.length
-          ? stillUnpaid && result.unresolvedTxs.length
+          ? stillUnpaid
             ? ` (${partial.length} recipients paid, ${stillUnpaid} remaining)`
-            : stillUnpaid
-            ? ` (${partial.length} recipients paid, ${stillUnpaid} remaining — click Sign all to continue)`
             : ` (${partial.length} recipients paid — progress saved)`
           : "";
         const { title, message } = describePayoutError(
@@ -811,7 +815,11 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       ready: { tone: "accent", label: "Ready" },
       running: {
         tone: "accent",
-        label: txTotal ? `TX ${Math.min(txSent + 1, txTotal)} / ${txTotal}` : "Planning",
+        label: !txTotal
+          ? "Planning"
+          : txSent < txTotal
+            ? `TX ${txSent + 1} / ${txTotal}`
+            : `Confirmed ${txConfirmed} / ${txTotal}`,
       },
       failed: { tone: "danger", label: "Stopped" },
       done: isError
@@ -821,6 +829,8 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
 
     // How the wallet will be (or was) asked: one approval for the chain, or one per TX (#146).
     const planTxCount = plan?.txs.length ?? 0;
+    // prompts still to come: the TXs of this round not yet sent, else the plan's
+    const promptsLeft = (txTotal ? txTotal - txSent : 0) || planTxCount;
     const perTxPrompts =
       txProgress.perTxPrompts ||
       !!signingStats?.sequentialFallback ||
@@ -973,7 +983,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           <Callout className="w-full" tone="warn" title="Your wallet signs one transaction at a time">
             {fellBackToPerTx
               ? "It couldn't approve the whole chain at once, so it now asks for each transaction. Approve every prompt and keep this window open."
-              : `It will ask you ${txTotal ? txTotal - txSent || planTxCount : planTxCount} times, once per transaction. Approve every prompt and keep this window open.`}
+              : `${promptsLeft === 1 ? "It will ask you once." : `It will ask you ${promptsLeft} times, once per transaction.`} Approve every prompt and keep this window open.`}
           </Callout>
         )}
 
@@ -1023,6 +1033,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
                 : `Leaves your wallet: the minimum ADA sent with each token output${plan.totals.devFeeLovelace ? ", the service fee" : ""} and the network fees.`
             }
             rows={txRows}
+            partial={!!preview?.partial}
             formatFee={ada}
           />
         )}

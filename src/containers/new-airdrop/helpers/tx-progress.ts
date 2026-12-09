@@ -11,6 +11,8 @@ export type TxRow = {
   recipients?: number
   /** Network fee in lovelace, as planned. */
   fee?: bigint
+  /** Sent before this page loaded (a resumed payout): whether it is in a block isn't tracked here. */
+  earlier?: boolean
 }
 
 export type TxProgress = {
@@ -26,8 +28,8 @@ export type TxProgress = {
 }
 
 export type TxEvent =
-  /** The plan shown before signing; `sentBefore` TXs went out on an earlier run. */
-  | { type: 'plan'; sentBefore: number; txs: { recipients: number; fee: bigint }[] }
+  /** The plan shown before signing; `sentBefore` went out on an earlier run (or before a reload). */
+  | { type: 'plan'; sentBefore: { txHash: string; recipients: number }[]; txs: { recipients: number; fee: bigint }[] }
   /** `runBatchedPayout` planned and is about to ask the wallet: `batchCount` TXs in all. */
   | { type: 'round'; batchCount: number }
   | { type: 'sign-request'; count: number; bulk: boolean }
@@ -42,6 +44,13 @@ export const initialTxProgress = (): TxProgress => ({ rows: [], roundStart: 0, s
 
 const SENT: TxRowState[] = ['submitted', 'confirming', 'confirmed']
 export const isSent = (row: TxRow) => SENT.includes(row.state)
+
+/** The TXs that paid these recipients, in the order first seen, with how many wallets each paid. */
+export const sentTxs = (paid: { txHash: string }[]) => {
+  const counts = new Map<string, number>()
+  for (const { txHash } of paid) counts.set(txHash, (counts.get(txHash) ?? 0) + 1)
+  return [...counts].map(([txHash, recipients]) => ({ txHash, recipients }))
+}
 
 const firstUnsent = (rows: TxRow[]) => {
   let i = rows.length
@@ -58,8 +67,11 @@ const setRange = (rows: TxRow[], from: number, count: number, state: TxRowState)
 export const txProgressReducer = (p: TxProgress, e: TxEvent): TxProgress => {
   switch (e.type) {
     case 'plan': {
-      const sent: TxRow[] = Array.from({ length: e.sentBefore }, () => ({ state: 'submitted' }))
-      return { ...initialTxProgress(), rows: [...sent, ...e.txs.map((t) => ({ state: 'pending' as const, ...t }))], roundStart: e.sentBefore }
+      // a TX this page already saw go out keeps its row (a replan after a stop); one from before a
+      // reload is marked `earlier`
+      const seen = new Map(p.rows.filter((r) => isSent(r) && r.txHash).map((r) => [r.txHash, r]))
+      const sent: TxRow[] = e.sentBefore.map((t) => seen.get(t.txHash) ?? { state: 'submitted', earlier: true, ...t })
+      return { ...initialTxProgress(), rows: [...sent, ...e.txs.map((t) => ({ state: 'pending' as const, ...t }))], roundStart: sent.length }
     }
     case 'round': {
       const start = firstUnsent(p.rows)

@@ -161,19 +161,25 @@ interface PayoutPlanViewProps {
   /** Explains `adaNeeded` (payouts or min ADA, service fee, fees). */
   adaNeededHint: string
   rows: TxRow[]
+  /** The totals cover only what is left (earlier TXs already paid some wallets). */
+  partial?: boolean
   formatFee: (fee: bigint) => string
 }
 
 /** The payout before and while it is signed (#147): its totals, and one row per transaction. */
-export const PayoutPlanView = ({ recipients, transactions, fees, adaNeeded, adaNeededHint, rows, formatFee }: PayoutPlanViewProps) => {
-  const done = rows.filter((r) => r.state === 'confirmed').length
-  const segments: SegmentState[] = rows.map((r) => (r.state === 'confirmed' ? 'done' : r.state === 'pending' ? 'pending' : 'active'))
+export const PayoutPlanView = ({ recipients, transactions, fees, adaNeeded, adaNeededHint, rows, partial, formatFee }: PayoutPlanViewProps) => {
+  // TXs sent before a reload: shown, but their confirmation isn't tracked on this page
+  const earlier = rows.filter((r) => r.earlier).length
+  const tracked = rows.length - earlier
+  const done = rows.filter((r) => !r.earlier && r.state === 'confirmed').length
+  const segments: SegmentState[] = rows.map((r) => (r.earlier || r.state === 'confirmed' ? 'done' : r.state === 'pending' ? 'pending' : 'active'))
+  const left = partial ? ' left' : ''
 
   return (
     <section aria-label='Payout plan' className='flex w-full flex-col gap-3 rounded-[10px] border border-line p-4'>
       <div className='grid grid-cols-4 gap-3 max-sm:grid-cols-2'>
-        <Stat label='Recipients' value={recipients} />
-        <Stat label='Transactions' value={transactions} />
+        <Stat label={`Recipients${left}`} value={recipients} />
+        <Stat label={`Transactions${left}`} value={transactions} />
         <Stat label='Network fees' value={fees} />
         <Stat label='ADA needed' value={<span title={adaNeededHint}>{adaNeeded}</span>} />
       </div>
@@ -183,7 +189,8 @@ export const PayoutPlanView = ({ recipients, transactions, fees, adaNeeded, adaN
           <div className='flex justify-between gap-3 text-xs'>
             <span className='text-muted'>Transactions confirmed</span>
             <span className='font-mono'>
-              {done} / {rows.length}
+              {done} / {tracked}
+              {!!earlier && <span className='text-muted'>{` · ${earlier} sent earlier`}</span>}
             </span>
           </div>
           <SegmentedProgress label='Transactions confirmed' segments={segments} />
@@ -209,7 +216,7 @@ export const PayoutPlanView = ({ recipients, transactions, fees, adaNeeded, adaN
                       {row.fee !== undefined ? formatFee(row.fee) : '—'}
                     </TD>
                     <TD>
-                      <Badge tone={TX_STATE[row.state].tone}>{TX_STATE[row.state].label}</Badge>
+                      {row.earlier ? <Badge tone='neutral'>Sent earlier</Badge> : <Badge tone={TX_STATE[row.state].tone}>{TX_STATE[row.state].label}</Badge>}
                     </TD>
                     <TD mono muted title={row.txHash}>
                       {row.txHash ? `${row.txHash.slice(0, 6)}…${row.txHash.slice(-4)}` : '—'}
