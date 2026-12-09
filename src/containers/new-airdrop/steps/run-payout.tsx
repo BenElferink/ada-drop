@@ -206,6 +206,9 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
     const [txProgress, dispatchTx] = useReducer(txProgressReducer, undefined, initialTxProgress);
     const [signingStats, setSigningStats] = useState<SigningStats | null>(null);
     const [confirmDiscard, setConfirmDiscard] = useState(false);
+    const [confirmTakeOver, setConfirmTakeOver] = useState(false);
+    /** Re-render after the session changes in place (another wallet took over). */
+    const [, setSessionTick] = useState(0);
 
     /** The connected wallet, asked once for CIP-103 bulk signing (#146). */
     const payoutWalletRef = useRef<{ api: unknown; wallet: Promise<PayoutWallet> } | null>(null);
@@ -650,8 +653,14 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       const run = async () => {
         // take in what another tab of this payout sent meanwhile
         session.sync();
+        if (session.closedElsewhere) {
+          refuse(
+            "This payout was finished or started over in another window since this page opened. Reload this page before paying again.",
+          );
+          return;
+        }
         if (session.payer && session.payer !== stakeKey) {
-          refuse("This payout was sent from another wallet. Switch back to it to continue.");
+          refuse("This payout was sent from another wallet. Switch back to it, or choose to continue with this one.");
           return;
         }
         if (session.isBlocked()) {
@@ -666,7 +675,8 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
       if (!locks) return run();
       let ran = false;
-      await locks.request(`ada-drop:payout-run:${storeKey}`, { ifAvailable: true }, async (lock) => {
+      // per token: lists that overlap (a list that changed) can't run side by side either
+      await locks.request(`ada-drop:payout-run:${defaultData.tokenId}`, { ifAvailable: true }, async (lock) => {
         if (!lock) return;
         ran = true;
         await run();
@@ -679,7 +689,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       getPayoutWallet,
       session,
       stakeKey,
-      storeKey,
+      defaultData.tokenId,
       processedRecipients,
       runLocked,
     ]);
@@ -1048,8 +1058,19 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
         )}
 
         {!!otherPayer && !ended && (
-          <Callout className="w-full" tone="danger" title="Started from another wallet">
-            {`This payout was sent from ${truncateStringInMiddle(otherPayer, 7)}. Switch back to that wallet to continue it, so nothing is paid twice.`}
+          <Callout
+            className="w-full"
+            tone="warn"
+            title="Started from another wallet"
+            action={
+              !started ? (
+                <Button size="sm" variant="ghost" onClick={() => setConfirmTakeOver(true)}>
+                  Continue with this wallet
+                </Button>
+              ) : undefined
+            }
+          >
+            {`This payout was sent from ${truncateStringInMiddle(otherPayer, 7)}. Switch back to that wallet, or continue with this one: wallets already paid stay paid either way.`}
           </Callout>
         )}
 
@@ -1222,6 +1243,28 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
             note="The list is final on this step, so Back is locked: to change it, cancel and start over. Keep this window open until every transaction confirms."
           />
         </Summary>
+
+        <ConfirmPopup
+          open={confirmTakeOver}
+          title="Continue with this wallet?"
+          note={
+            <Callout tone="neutral">
+              The rest of the payout is paid from the connected wallet. Wallets
+              already paid, and the service fee if it went out, are not paid
+              again.
+            </Callout>
+          }
+          approveText="Continue"
+          denyText="Back"
+          onApprove={() => {
+            setConfirmTakeOver(false);
+            if (!session || !stakeKey) return;
+            session.takeOverPayer(stakeKey);
+            airdropIdRef.current = null;
+            setSessionTick((n) => n + 1);
+          }}
+          onDeny={() => setConfirmTakeOver(false)}
+        />
 
         <ConfirmPopup
           open={confirmDiscard}

@@ -9,6 +9,8 @@ import {
 } from '@/functions/payout'
 import {
   clearSavedPayout,
+  closeSavedPayout,
+  closedPayouts,
   emptyPayoutState,
   findRelatedPayouts,
   hasProgress,
@@ -27,6 +29,14 @@ import {
 export type PayoutSession = ReturnType<typeof createPayoutSession>
 
 const clone = (s: PayoutState): PayoutState => JSON.parse(JSON.stringify(s)) as PayoutState
+
+/** Another page finished or started over this payout (or a related one) since this page opened. */
+export class PayoutClosedElsewhereError extends Error {
+  constructor() {
+    super('This payout was finished or started over in another window since this page opened, so nothing was sent. Reload this page before paying again')
+    this.name = 'PayoutClosedElsewhereError'
+  }
+}
 
 export class PayoutNotSavedError extends Error {
   constructor() {
@@ -58,6 +68,13 @@ export const createPayoutSession = ({
   const own = loadSavedPayout(key, now())
   const related = findRelatedPayouts(tokenId, key, recipients, devFeeAddress, now())
   let pendingRetire = related.map((r) => r.key)
+  /** Tombstones that were there when this page opened (earlier, finished airdrops). */
+  const seenClosed = closedPayouts(tokenId, now())
+  let closedElsewhere = false
+  const checkClosedElsewhere = () => {
+    for (const [k, id] of closedPayouts(tokenId, now())) if (seenClosed.get(k) !== id) closedElsewhere = true
+    return closedElsewhere
+  }
 
   let loaded: PayoutState = own && hasProgress(own) ? own : emptyPayoutState()
   for (const r of related) loaded = unionPayoutState(loaded, r.saved)
@@ -79,6 +96,7 @@ export const createPayoutSession = ({
     : null
 
   const persist = (): SaveOutcome => {
+    checkClosedElsewhere()
     const stored = loadSavedPayout(key, now())
     state = mergePayoutState(state, stored ?? emptyPayoutState(), base)
     const outcome = saveSavedPayout(key, state, now())
@@ -140,14 +158,38 @@ export const createPayoutSession = ({
       return saveIssue
     },
 
-    /** Take in what another tab saved to this key since: call before a run starts. */
+    /**
+     * The payout was finished or started over in another window since this page opened: running
+     * it here would pay it again. Reloading opens it afresh.
+     */
+    get closedElsewhere() {
+      return closedElsewhere
+    },
+
+    /**
+     * Before a run: take in what another tab saved to this key, and any saved payout of this token
+     * that paid a wallet on this list since this page opened.
+     */
     sync: () => {
+      if (checkClosedElsewhere()) return
+      for (const r of findRelatedPayouts(tokenId, key, recipients, devFeeAddress, now())) {
+        state = unionPayoutState(state, restorePayoutState(r.saved, recipients, devFeeAddress, tokenId).state)
+        if (!pendingRetire.includes(r.key)) pendingRetire.push(r.key)
+      }
       persist()
     },
 
     /** The wallet about to pay; kept with the first TX it sends. */
     setPayer: (stakeKey: string) => {
       if (!hasProgress(state)) state.payer = stakeKey
+    },
+
+    /** Continue with another wallet than the one that started (the user confirmed it). */
+    takeOverPayer: (stakeKey: string) => {
+      state.payer = stakeKey
+      // the airdrop record belongs to the first wallet: the new one starts its own
+      state.airdropId = null
+      persist()
     },
 
     /** What `runBatchedPayout` (and the plan preview) is told about earlier progress. */
@@ -163,6 +205,7 @@ export const createPayoutSession = ({
      * the browser refuses the save, the TX isn't sent (a reload would forget it).
      */
     onSubmit: (txHash: string, cbor: string) => {
+      if (checkClosedElsewhere()) throw new PayoutClosedElsewhereError()
       if (!state.inFlight.some((t) => t.txHash === txHash)) state.inFlight.push({ txHash, cbor, at: now() })
       if (persist() === 'failed') {
         state.inFlight = state.inFlight.filter((t) => t.txHash !== txHash)
@@ -206,7 +249,7 @@ export const createPayoutSession = ({
     finish: () => {
       state = emptyPayoutState()
       base = emptyPayoutState()
-      clearSavedPayout(key)
+      seenClosed.set(key, closeSavedPayout(key, 'finished', now()))
       for (const k of pendingRetire) clearSavedPayout(k)
       pendingRetire = []
     },
@@ -222,7 +265,7 @@ export const createPayoutSession = ({
     discard: () => {
       state = emptyPayoutState()
       base = emptyPayoutState()
-      clearSavedPayout(key)
+      seenClosed.set(key, closeSavedPayout(key, 'discarded', now()))
       for (const k of pendingRetire) clearSavedPayout(k)
       pendingRetire = []
     },

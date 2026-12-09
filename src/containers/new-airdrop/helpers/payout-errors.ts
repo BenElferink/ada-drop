@@ -20,6 +20,7 @@ export const describePayoutError = (
   // the page refused to send a TX it couldn't save first (see PayoutSession.onSubmit)
   for (let c: unknown = errorCause, depth = 0; c && typeof c === 'object' && depth < 5; c = (c as { cause?: unknown }).cause, depth += 1) {
     if ((c as { name?: unknown }).name === 'PayoutNotSavedError') return { title: "Progress couldn't be saved", message: error }
+    if ((c as { name?: unknown }).name === 'PayoutClosedElsewhereError') return { title: 'Finished in another window', message: error }
   }
 
   switch (errorCode) {

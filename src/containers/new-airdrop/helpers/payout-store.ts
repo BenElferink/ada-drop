@@ -36,9 +36,14 @@ export type SavedPayout = {
   airdropId: string | null
   /** Paid TXs the server couldn't record yet. */
   unrecorded: PaidBatch[]
+  /**
+   * Set when the payout finished or was started over: a tombstone, so a page opened before that
+   * (another tab) can tell and won't pay it again. A page opened after it starts a new payout.
+   */
+  closed?: { id: string; at: number; reason: 'finished' | 'discarded' }
 }
 
-export type PayoutState = Omit<SavedPayout, 'v' | 'savedAt'>
+export type PayoutState = Omit<SavedPayout, 'v' | 'savedAt' | 'closed'>
 
 const PREFIX = 'ada-drop:payout:v2:'
 /** A payout left unfinished longer than this is forgotten. */
@@ -105,13 +110,51 @@ export const hasProgress = (s: Pick<PayoutState, 'paid' | 'devFeePaid' | 'unreso
 /** `saved`; `failed` when storage refused the write (quota); `unavailable` when there is none. */
 export type SaveOutcome = 'saved' | 'failed' | 'unavailable'
 
+/** Marks the payout finished or started over (see `SavedPayout.closed`); returns the tombstone's id. */
+export const closeSavedPayout = (key: string, reason: 'finished' | 'discarded', now = Date.now()): string => {
+  const id = `${now.toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  try {
+    const saved: SavedPayout = { ...emptyPayoutState(), v: 2, savedAt: now, closed: { id, at: now, reason } }
+    storage()?.setItem(key, JSON.stringify(saved))
+  } catch {
+    clearSavedPayout(key)
+  }
+  return id
+}
+
+/** The tombstones of this token's payouts, by key: what a page saw when it opened. */
+export const closedPayouts = (tokenId: string, now = Date.now()): Map<string, string> => {
+  const out = new Map<string, string>()
+  const s = storage()
+  if (!s) return out
+  try {
+    for (const key of keysOf(s, tokenPrefix(tokenId))) {
+      const id = loadSavedPayout(key, now)?.closed?.id
+      if (id) out.set(key, id)
+    }
+  } catch {
+    // storage blocked mid-scan
+  }
+  return out
+}
+
+const keysOf = (s: Storage, prefix: string) => {
+  const keys: string[] = []
+  for (let i = 0; i < s.length; i += 1) {
+    const k = s.key(i)
+    if (k && k.startsWith(prefix)) keys.push(k)
+  }
+  return keys
+}
+
 export const saveSavedPayout = (key: string, data: PayoutState, now = Date.now()): SaveOutcome => {
   const s = storage()
   if (!s) return 'unavailable'
   try {
-    const saved: SavedPayout = { ...data, v: 2, savedAt: now }
+    const saved: SavedPayout = { ...data, v: 2, savedAt: now, closed: undefined }
     if (hasProgress(saved)) s.setItem(key, JSON.stringify(saved))
-    else s.removeItem(key)
+    // nothing to keep: leave a tombstone where there is one
+    else if (!loadSavedPayout(key, now)?.closed) s.removeItem(key)
     return 'saved'
   } catch {
     return 'failed'
@@ -149,13 +192,15 @@ export const mergePayoutState = (mine: PayoutState, stored: PayoutState, base: P
   const paidHashes = new Set(paid.map((p) => p.txHash))
   const unresolvedTxs = addForeign(mine.unresolvedTxs, stored.unresolvedTxs, base.unresolvedTxs, txId).filter((u) => !paidHashes.has(u.txHash))
   const unresolvedHashes = new Set(unresolvedTxs.map((u) => u.txHash))
+  // a field this page changed since `base` is its own; otherwise the stored one wins if set
+  const pick = <T>(m: T, st: T, b: T) => (m !== b ? m : (st ?? m))
   return {
-    payer: mine.payer ?? stored.payer,
+    payer: pick(mine.payer, stored.payer, base.payer),
     paid,
     devFeePaid: mine.devFeePaid || (stored.devFeePaid && !base.devFeePaid),
     unresolvedTxs,
     inFlight: addForeign(mine.inFlight, stored.inFlight, base.inFlight, txId).filter((t) => !paidHashes.has(t.txHash) && !unresolvedHashes.has(t.txHash)),
-    airdropId: mine.airdropId ?? stored.airdropId,
+    airdropId: pick(mine.airdropId, stored.airdropId, base.airdropId),
     unrecorded: addForeign(mine.unrecorded, stored.unrecorded, base.unrecorded, txId),
   }
 }
@@ -265,12 +310,7 @@ export const findRelatedPayouts = (
   const listed = new Set(recipients.map((r) => r.stakeKey))
   const found: { key: string; saved: SavedPayout }[] = []
   try {
-    const keys: string[] = []
-    for (let i = 0; i < s.length; i += 1) {
-      const k = s.key(i)
-      if (k && k.startsWith(prefix) && k !== ownKey) keys.push(k)
-    }
-    for (const key of keys) {
+    for (const key of keysOf(s, prefix).filter((k) => k !== ownKey)) {
       const saved = loadSavedPayout(key, now)
       if (!saved || !hasProgress(saved)) continue
       const { keys: touched, unreadable } = touchedStakeKeys(saved, recipients, devFeeAddress, tokenId)

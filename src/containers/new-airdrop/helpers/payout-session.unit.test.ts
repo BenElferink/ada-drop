@@ -109,7 +109,8 @@ describe('payout session: reload safety (#147)', { timeout: 30_000 }, () => {
     expect(result.ended).toBe(true)
     expectEachPaidOnce(ctx, ctx.recipients)
     // finished: nothing left to restore, so the same list can be airdropped again later
-    expect(store.has(ctx.key)).toBe(false)
+    expect(JSON.parse(store.get(ctx.key)!).closed?.reason).toBe('finished')
+    expect(pageLoad(ctx).session.resumedFrom).toBeNull()
   })
 
   it('a reload after the run stopped on a TX that may still land: the next run checks it first', async () => {
@@ -198,6 +199,59 @@ describe('payout session: reload safety (#147)', { timeout: 30_000 }, () => {
     const result = await tabB.run()
     expect(result.ended).toBe(true)
     expectEachPaidOnce(ctx, ctx.recipients)
+  })
+
+  it('a tab opened before another tab finished the payout pays nobody again', async () => {
+    const ctx = setup()
+    const tabB = pageLoad(ctx) // left at "Ready"
+    const done = await pageLoad(ctx).run()
+    expect(done.ended).toBe(true)
+    tabB.session.sync()
+    expect(tabB.session.closedElsewhere).toBe(true)
+    // even run anyway, its submit refuses
+    const result = await tabB.run()
+    expect(result.errorCause).toMatchObject({ name: 'PayoutClosedElsewhereError' })
+    expectEachPaidOnce(ctx, ctx.recipients)
+    // a page opened after it starts a new payout of the same list
+    const later = pageLoad(ctx)
+    later.session.sync()
+    expect(later.session.closedElsewhere).toBe(false)
+  })
+
+  it('a tab with an overlapping list opened before another finished pays nobody again', async () => {
+    const ctx = setup()
+    const changed = [...ctx.recipients.slice(1), ...ctx.spare]
+    const tabL2 = pageLoad(ctx, {}, changed)
+    await pageLoad(ctx).run()
+    tabL2.session.sync()
+    expect(tabL2.session.closedElsewhere).toBe(true)
+    await tabL2.run()
+    expectEachPaidOnce(ctx, ctx.recipients)
+    expect(ctx.ledger.paidTo(ctx.spare[0].address)).toHaveLength(0)
+  })
+
+  it('a stop in one tab is taken in by an overlapping list in another', async () => {
+    const ctx = setup({ cip103: false, unknownInputs: 'throw', decline: (call) => call === 3 })
+    const changed = [...ctx.recipients.slice(1), ...ctx.spare]
+    const tabL2 = pageLoad(ctx, {}, changed) // opened before L1 paid anything
+    const stopped = await pageLoad(ctx).run()
+    expect(stopped.paidRecipients.length).toBeGreaterThan(0)
+    const result = await tabL2.run()
+    expect(result.error).toBeUndefined()
+    expectEachPaidOnce(ctx, changed)
+  })
+
+  it('another wallet can take over once the user confirms', async () => {
+    const ctx = setup({ cip103: false, unknownInputs: 'throw', decline: (call) => call === 3 })
+    const first = pageLoad(ctx)
+    first.session.setPayer('stake_test1walletA')
+    await first.run()
+    first.session.setAirdropId('airdrop-a')
+    const again = pageLoad(ctx)
+    again.session.takeOverPayer('stake_test1walletB')
+    expect(again.session.payer).toBe('stake_test1walletB')
+    expect(again.session.airdropId).toBeNull()
+    expect(again.session.devFeePaid).toBe(true)
   })
 
   it('a write by one tab keeps what the other tab saved', async () => {
