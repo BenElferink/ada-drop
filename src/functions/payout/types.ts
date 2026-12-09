@@ -30,6 +30,20 @@ export type DevFee = {
   lovelace: number;
 };
 
+/**
+ * A TX whose submit errored and that wasn't seen on chain. It may still land until it expires, so
+ * its recipients are not planned again before then. Plain data: the caller keeps it (across a
+ * reload too) and passes it back as `unresolvedTxs`.
+ */
+export type UnresolvedPayoutTx = {
+  txHash: string;
+  recipients: { stakeKey: StakeKey; quantity: number }[];
+  /** Whether it carried the service-fee output. */
+  devFee: boolean;
+  /** Unix ms by which its validity interval (invalid-hereafter) has ended. */
+  expiresAt: number;
+};
+
 export type BatchSubmittedInfo = {
   txHash: string;
   batchRecipients: PaidRecipient[];
@@ -46,23 +60,30 @@ export type RunBatchedPayoutParams = {
   paidStakeKeys?: Set<StakeKey>;
   /** Recipients already recorded as paid this run. */
   paidRecipients?: PaidRecipient[];
+  /**
+   * TXs an earlier run couldn't resolve (its `unresolvedTxs`). Each is checked before anything is
+   * planned: recorded if it landed, dropped once expired, otherwise the run stops untouched.
+   */
+  unresolvedTxs?: UnresolvedPayoutTx[];
+  /** Kept after an unresolved TX expires, for chain indexers that lag (default 10 min). */
+  expiryGraceMs?: number;
   /** Whether the service-fee output was already included in a submitted TX. */
   devFeePaid?: boolean;
   /** Service fee sink; omit/null to skip (e.g. testnet CI). */
   devFee?: DevFee | null;
   /** Current protocol parameters, read before every plan. Default: `GET /api/protocol-params`. */
   getProtocolParams?: () => Promise<PlannerProtocolParams>;
-  /** How long each planned TX stays valid, in seconds (default 3 hours). */
+  /** How long each planned TX stays valid, in seconds (default 1 hour). */
   ttlSeconds?: number;
   /** Clock for the TTL (tests). */
   now?: () => number;
   /**
-   * Whether a TX is in a block. Asked after a submit error, before anything is replanned, so a
-   * TX that reached the chain anyway is recorded instead of paid again.
+   * Whether a TX is in a block. Asked after a submit error and for each `unresolvedTxs` entry, so
+   * a TX that reached the chain anyway is recorded instead of paid again.
    * Default: `GET /api/transaction/<hash>`.
    */
   isTxOnChain?: (txHash: string) => Promise<boolean>;
-  /** How long to watch for a TX whose submit failed before replanning (default 90 s). */
+  /** How long to watch for a TX whose submit failed before stopping (default 90 s). */
   settleMs?: number;
   /** Poll interval while watching (default 10 s). */
   settlePollMs?: number;
@@ -82,7 +103,8 @@ export type RunBatchedPayoutParams = {
  * Why a payout stopped. The planner's codes come through as they are; the rest:
  * - `USER_DECLINED`: the user declined signing, or the wallet withdrew access
  * - `SIGN_FAILED`: the wallet couldn't sign (and no fallback was left)
- * - `SUBMIT_FAILED`: the wallet couldn't submit a TX (and replanning made no progress)
+ * - `SUBMIT_FAILED`: the wallet couldn't submit a TX, or an unresolved TX may still land; see
+ *   `unresolvedTxs`
  * - `WALLET_ERROR`: reading UTxOs or the change address failed
  * - `CHAIN_ERROR`: protocol parameters or a confirmation failed
  */
@@ -113,6 +135,8 @@ export type RunBatchedPayoutResult = {
   paidStakeKeys: Set<StakeKey>;
   devFeePaid: boolean;
   signing: SigningStats;
+  /** TXs that may still land: keep them and pass them back as `unresolvedTxs` before retrying. */
+  unresolvedTxs: UnresolvedPayoutTx[];
   /** Readable reason (a wallet's `info`, never "[object Object]"). */
   error?: string;
   errorCode?: PayoutErrorCode;

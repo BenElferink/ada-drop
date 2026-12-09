@@ -50,9 +50,13 @@ export const walletErrorInfo = (error: unknown): WalletErrorInfo => {
 /**
  * The user said no (CIP-30 TxSignError 2 UserDeclined), or the wallet withdrew access
  * (APIError -3 Refused, -4 AccountChange). Signing stops: no other prompt is opened.
+ * A numeric code decides on its own; the wording is read only when there is none, and then
+ * "rejected" alone (as in "rejected: unknown input") doesn't count, so the fallback still runs.
  */
 export const isSignStop = ({ code, message }: WalletErrorInfo): boolean =>
-  code === 2 || code === -3 || code === -4 || /declin|reject|cancel|denied|abort/i.test(message);
+  code !== undefined
+    ? code === 2 || code === -3 || code === -4
+    : /declin|cancel|denied|abort|user reject|rejected by (the )?user/i.test(message);
 
 /** Signing stopped by the user or the wallet. Nothing signed in that call is used. */
 export class PayoutSignError extends Error {

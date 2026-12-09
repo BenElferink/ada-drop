@@ -15,9 +15,14 @@ import type {
   RunBatchedPayoutParams,
   RunBatchedPayoutResult,
   SigningStats,
+  UnresolvedPayoutTx,
 } from "./types";
 
-export const DEFAULT_TTL_SECONDS = 3 * 60 * 60;
+/** Long enough to approve and send a whole chain; short, so a TX left unresolved expires soon. */
+export const DEFAULT_TTL_SECONDS = 60 * 60;
+export const DEFAULT_EXPIRY_GRACE_MS = 10 * 60 * 1000;
+
+const timeOf = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
 export const getUnpaidRecipients = (
   recipients: PayoutRecipient[],
@@ -66,8 +71,10 @@ class StopPayout extends Error {
  *   prefix is sent, and from then on each round plans afresh and signs only its first TX, which
  *   spends confirmed UTxOs only.
  * - Submitting TX k fails: the TXs before it are confirmed and TX k is sent once more (its inputs
- *   are now on chain); if that fails too, the rest is replanned from fresh UTxOs. A round that
- *   sends nothing stops with an error instead of looping.
+ *   are now on chain). If that fails too and TX k doesn't show up on chain, the run stops and
+ *   returns TX k in `unresolvedTxs`: a submit error doesn't prove it stayed off chain, and it can
+ *   land until its TTL, so its recipients are never replanned before then. The next run checks it
+ *   first (recorded if it landed, dropped once expired).
  */
 export const runBatchedPayout = async (
   params: RunBatchedPayoutParams,
@@ -87,7 +94,9 @@ export const runBatchedPayout = async (
     settleMs = 90_000,
     settlePollMs = 10_000,
     wait = sleep,
+    expiryGraceMs = DEFAULT_EXPIRY_GRACE_MS,
   } = params;
+  const unresolved: UnresolvedPayoutTx[] = (params.unresolvedTxs ?? []).map((u) => ({ ...u, recipients: [...u.recipients] }));
 
   let recipients = initialRecipients.map((r) => ({ ...r }));
   const paidStakeKeys = params.paidStakeKeys
@@ -116,6 +125,7 @@ export const runBatchedPayout = async (
       paidStakeKeys,
       devFeePaid,
       signing: { ...signing },
+      unresolvedTxs: unresolved.map((u) => ({ ...u, recipients: [...u.recipients] })),
       ...(stop ? { error: stop.message, errorCode: stop.code, errorCause: stop.original ?? stop } : {}),
     };
   };
@@ -131,7 +141,10 @@ export const runBatchedPayout = async (
   };
 
   /** Records a submitted TX: duplicate-pay state, then `onBatchSubmitted` (the DB write). */
-  const markSubmitted = async (tx: PlannedTx, batchCount: number) => {
+  const markSubmitted = async (
+    tx: { txHash: string; recipients: readonly { stakeKey: StakeKey; quantity: bigint | number }[]; devFee: unknown },
+    batchCount: number,
+  ) => {
     const { txHash } = tx;
     const batchPaid: PaidRecipient[] = [];
     for (const { stakeKey, quantity } of tx.recipients) {
@@ -217,9 +230,48 @@ export const runBatchedPayout = async (
     }
   };
 
+  /**
+   * Settles earlier unresolved TXs before planning: records the ones that landed, drops the ones
+   * past their TTL (and the grace), and stops while any can still land.
+   */
+  const resolveEarlier = async () => {
+    while (unresolved.length) {
+      const u = unresolved[0];
+      if (u.recipients.every((r) => paidStakeKeys.has(r.stakeKey))) {
+        unresolved.shift();
+        continue;
+      }
+      let landed: boolean;
+      try {
+        landed = await isTxOnChain(u.txHash);
+      } catch (error) {
+        throw new StopPayout(
+          "SUBMIT_FAILED",
+          `Could not check whether ${u.txHash} reached the chain (${walletErrorInfo(error).message}). Nothing was sent; try again.`,
+          error,
+        );
+      }
+      if (landed) {
+        unresolved.shift();
+        await markSubmitted(u, batchIndex + 1);
+        await confirmAll([u.txHash]);
+        continue;
+      }
+      if (now() > u.expiresAt + expiryGraceMs) {
+        unresolved.shift();
+        continue;
+      }
+      throw new StopPayout(
+        "SUBMIT_FAILED",
+        `Transaction ${u.txHash} may still reach the chain until about ${timeOf(u.expiresAt + expiryGraceMs)}. Continue after that, so its recipients aren't paid twice.`,
+      );
+    }
+  };
+
   let sequential = false;
 
   try {
+    await resolveEarlier();
     for (;;) {
       if (!unpaidCount()) return result();
 
@@ -240,6 +292,8 @@ export const runBatchedPayout = async (
         throw new StopPayout("CHAIN_ERROR", walletErrorInfo(error).message, error);
       }
 
+      const planNow = now();
+      const expiresAt = planNow + ttlSeconds * 1000;
       let plan;
       try {
         plan = planPayout({
@@ -249,7 +303,7 @@ export const runBatchedPayout = async (
           recipients: planRecipients(),
           tokenUnit: tokenId,
           devFee: devFeePaid ? null : devFee,
-          ttl: ttlSlot(changeAddress, now(), ttlSeconds),
+          ttl: ttlSlot(changeAddress, planNow, ttlSeconds),
         });
       } catch (error) {
         if (error instanceof PayoutPlanError) throw new StopPayout(error.code, error.message, error);
@@ -312,10 +366,17 @@ export const runBatchedPayout = async (
           batchSize: failed.recipients.length,
           batchCount,
         });
+        const entry: UnresolvedPayoutTx = {
+          txHash: failed.txHash,
+          recipients: failed.recipients.map(({ stakeKey, quantity }) => ({ stakeKey, quantity: Number(quantity) })),
+          devFee: !!failed.devFee,
+          expiresAt,
+        };
         let landed: boolean;
         try {
           landed = await settle(failed.txHash);
         } catch (error) {
+          unresolved.push(entry);
           throw new StopPayout(
             "SUBMIT_FAILED",
             `The wallet could not submit ${failed.txHash} (${message}), and checking whether it reached the chain failed (${walletErrorInfo(error).message}). Nothing was resent; check the transaction before continuing.`,
@@ -328,8 +389,13 @@ export const runBatchedPayout = async (
           await confirmAll([failed.txHash]);
           continue;
         }
-        if (!sent.sent) throw new StopPayout("SUBMIT_FAILED", `The wallet could not submit the transaction: ${message}`, sent.error);
-        // Some TXs of this round went through: replan the rest from fresh UTxOs.
+        // Not seen, but it can still land until its TTL: never replan its recipients before then.
+        unresolved.push(entry);
+        throw new StopPayout(
+          "SUBMIT_FAILED",
+          `The wallet could not submit ${failed.txHash} (${message}), and it hasn't reached the chain yet. Nothing was resent. It may still land until about ${timeOf(expiresAt + expiryGraceMs)}; continue after that, so its recipients aren't paid twice.`,
+          sent.error,
+        );
       }
     }
   } catch (error) {

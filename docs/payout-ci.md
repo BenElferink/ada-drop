@@ -103,4 +103,7 @@ npm run test:payout:testnet
 - Service fee (`devFee`) is disabled in the test so mainnet DEV addresses are never used on preprod.
 - Production UI and CI share [`src/functions/payout/runBatchedPayout.ts`](../src/functions/payout/runBatchedPayout.ts).
   In the browser it reads protocol parameters from `GET /api/protocol-params` and, after a submit
-  error, asks `GET /api/transaction/<hash>` whether the TX landed before replanning anything.
+  error, asks `GET /api/transaction/<hash>` whether the TX landed. If it didn't, the run stops and
+  returns it in `unresolvedTxs`: it can still land until its TTL (1 hour), so the caller passes it
+  back on the next run, which records it if it landed and plans its recipients again only once it
+  has expired.

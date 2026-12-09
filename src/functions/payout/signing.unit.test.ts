@@ -66,6 +66,10 @@ describe("wallet errors", () => {
     expect(isSignStop(walletErrorInfo(new Error("user rejected the request")))).toBe(true);
     expect(isSignStop(walletErrorInfo({ code: 1, info: "ProofGeneration" }))).toBe(false);
     expect(isSignStop(walletErrorInfo({ code: -2, info: "Internal" }))).toBe(false);
+    // A code decides; wording counts only without one, and a refused input isn't the user.
+    expect(isSignStop(walletErrorInfo({ code: 1, info: "Transaction rejected by user" }))).toBe(false);
+    expect(isSignStop(walletErrorInfo(new Error("Transaction rejected: unknown input")))).toBe(false);
+    expect(isSignStop(walletErrorInfo(new Error("User canceled")))).toBe(true);
   });
 
   it("detects CIP-103 and the namespaces Evolution also tries", () => {

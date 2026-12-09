@@ -4,7 +4,7 @@ import { MAINNET_PROTOCOL_PARAMS as PP } from "./fixtures/mainnetProtocolParams"
 import { createMockLedger, testWallet, type MockWalletOptions } from "./fixtures/mockCip30Ledger";
 import { ada, makeRecipients, nftUnit, policy, rng } from "./fixtures/plannerWallets";
 import type { PlannerAssets } from "./planTypes";
-import { getUnpaidRecipients, runBatchedPayout } from "./runBatchedPayout";
+import { DEFAULT_EXPIRY_GRACE_MS, DEFAULT_TTL_SECONDS, getUnpaidRecipients, runBatchedPayout } from "./runBatchedPayout";
 import type { BatchSubmittedInfo, RunBatchedPayoutParams } from "./types";
 
 const TOKEN = `${"ab".repeat(28)}${Buffer.from("DROP").toString("hex")}`;
@@ -207,11 +207,14 @@ describe("runBatchedPayout fallbacks", { timeout: 30_000 }, () => {
     expectRecordedBeforeConfirm(ledger.events);
   });
 
-  it("submit of TX k fails twice: keeps TXs before k, replans the rest from fresh UTxOs", async () => {
+  it("submit of TX k fails twice and it isn't seen: stops with it unresolved, waits while it can land, replans once it expired", async () => {
     const recipients = lovelaceRecipients(600);
     let firstHash = "";
+    const start = Date.now();
+    let clock = start;
     const { ledger, submitted, run } = setup({
       recipients,
+      params: { now: () => clock },
       wallet: {
         submit: (attempt, hash) => {
           if (attempt === 1) firstHash = hash;
@@ -219,12 +222,69 @@ describe("runBatchedPayout fallbacks", { timeout: 30_000 }, () => {
         },
       },
     });
-    const result = await run();
-    expect(result.error).toBeUndefined();
-    expect(result.ended).toBe(true);
-    expect(result.txHashes[0]).toBe(firstHash);
-    expect(result.signing.bulkCalls).toBe(2); // the replanned chain is approved once more
+    const first = await run();
+    expect(first.errorCode).toBe("SUBMIT_FAILED");
+    expect(first.error).toContain("Nothing was resent");
+    expect(first.txHashes).toEqual([firstHash]);
+    expect(first.unresolvedTxs).toHaveLength(1);
+    const [stuck] = first.unresolvedTxs;
+    expect(stuck.txHash).not.toBe(firstHash);
+    expect(stuck.recipients.length).toBeGreaterThan(0);
+    expect(stuck.expiresAt).toBe(start + DEFAULT_TTL_SECONDS * 1000);
+
+    const resume = (r: typeof first) => ({
+      recipients: r.recipients,
+      paidStakeKeys: r.paidStakeKeys,
+      paidRecipients: r.paidRecipients,
+      devFeePaid: r.devFeePaid,
+      unresolvedTxs: r.unresolvedTxs,
+    });
+    // Still inside its validity window: nothing is planned, signed or sent.
+    clock += 30 * 60 * 1000;
+    const signsBefore = ledger.signCalls.length;
+    const waiting = await run(resume(first));
+    expect(waiting.errorCode).toBe("SUBMIT_FAILED");
+    expect(waiting.error).toContain("may still reach the chain");
+    expect(waiting.unresolvedTxs).toEqual(first.unresolvedTxs);
+    expect(ledger.signCalls.length).toBe(signsBefore);
+    expect(waiting.txHashes).toEqual([firstHash]);
+
+    // Past its TTL and the grace: it can't land any more, so its recipients are planned again.
+    clock = stuck.expiresAt + DEFAULT_EXPIRY_GRACE_MS + 1;
+    const done = await run(resume(waiting));
+    expect(done.error).toBeUndefined();
+    expect(done.ended).toBe(true);
+    expect(done.unresolvedTxs).toEqual([]);
+    expect(done.txHashes[0]).toBe(firstHash);
+    expect(done.txHashes).not.toContain(stuck.txHash);
     expect(new Set(submitted.map((s) => s.txHash)).size).toBe(submitted.length);
+    expectPaidExactlyOnce(ledger, recipients, "lovelace");
+  });
+
+  it("a failed submit that lands after the run stopped is recorded by the next run, not paid again", async () => {
+    const recipients = lovelaceRecipients(600);
+    const { ledger, run } = setup({ recipients, wallet: { submit: (attempt) => (attempt === 2 ? "accept-then-throw" : "ok") } });
+    // The chain API lags past the settle window: the TX looks absent.
+    const first = await run({ isTxOnChain: async () => false });
+    expect(first.errorCode).toBe("SUBMIT_FAILED");
+    expect(first.unresolvedTxs).toHaveLength(1);
+    const lateHash = first.unresolvedTxs[0].txHash;
+    expect(first.txHashes).not.toContain(lateHash);
+    expect(ledger.blocks.map((b) => b.hash)).toContain(lateHash); // it did land
+
+    const done = await run({
+      recipients: first.recipients,
+      paidStakeKeys: first.paidStakeKeys,
+      paidRecipients: first.paidRecipients,
+      devFeePaid: first.devFeePaid,
+      unresolvedTxs: first.unresolvedTxs,
+    });
+    expect(done.error).toBeUndefined();
+    expect(done.ended).toBe(true);
+    expect(done.unresolvedTxs).toEqual([]);
+    expect(done.txHashes).toContain(lateHash);
+    expect(done.txHashes).toEqual(ledger.blocks.map((b) => b.hash));
+    expect(done.paidRecipients.filter((p) => p.txHash === lateHash)).toHaveLength(first.unresolvedTxs[0].recipients.length);
     expectPaidExactlyOnce(ledger, recipients, "lovelace");
   });
 
@@ -259,6 +319,18 @@ describe("runBatchedPayout fallbacks", { timeout: 30_000 }, () => {
     expect(result.ended).toBe(false);
     expect(result.txHashes).toHaveLength(1);
     expect(ledger.blocks).toHaveLength(1);
+    expect(result.unresolvedTxs).toHaveLength(1); // it may still land: kept for the next run
+  });
+
+  it("a next run whose check of an unresolved TX fails sends nothing", async () => {
+    const recipients = lovelaceRecipients(20);
+    const { ledger, run } = setup({ recipients });
+    const unresolvedTxs = [{ txHash: "ff".repeat(32), recipients: [{ stakeKey: recipients[0].stakeKey, quantity: recipients[0].payout }], devFee: false, expiresAt: Date.now() + 60_000 }];
+    const result = await run({ unresolvedTxs, isTxOnChain: async () => Promise.reject(new Error("chain API down")) });
+    expect(result.errorCode).toBe("SUBMIT_FAILED");
+    expect(result.unresolvedTxs).toEqual(unresolvedTxs);
+    expect(ledger.signCalls).toHaveLength(0);
+    expect(ledger.blocks).toHaveLength(0);
   });
 
   it("first submit refused for good: stops with a readable error", async () => {
