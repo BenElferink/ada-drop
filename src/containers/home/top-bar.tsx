@@ -1,7 +1,7 @@
 'use client'
 
 import type { Ref } from 'react'
-import { useRewardAddress } from '@meshsdk/react'
+import { useStakeKey } from '@/containers/connect-wallet/weld'
 import { ConnectWallet } from '@/containers/connect-wallet'
 import { NewAirdrop } from '@/containers/new-airdrop'
 import { useChainLoad } from '@/hooks/useChainLoad'
@@ -54,7 +54,7 @@ const ChainReadout = () => {
 }
 
 export const TopBar = ({ search, onSearch, searchRef, newRef, onAirdropFinished }: Props) => {
-  const connected = !!useRewardAddress()
+  const connected = !!useStakeKey()
 
   return (
     <header className='flex min-h-14 shrink-0 flex-wrap items-center gap-x-3.5 gap-y-2 border-b border-line bg-bg px-4 py-2'>
