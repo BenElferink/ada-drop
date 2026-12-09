@@ -4,6 +4,7 @@ import {
   useEffect,
   useImperativeHandle,
   useMemo,
+  useReducer,
   useRef,
   useState,
 } from "react";
@@ -15,10 +16,12 @@ import { utils, writeFileXLSX } from "xlsx";
 import { useConnectedWallet } from "@/hooks";
 import { StatusType } from "@/@types/status";
 import {
+  previewPayout,
   runBatchedPayout,
   withBulkSigning,
+  type PayoutPlan,
   type PayoutWallet,
-  type UnresolvedPayoutTx,
+  type SigningStats,
 } from "@/functions/payout";
 import {
   completeAirdropRecord,
@@ -26,6 +29,11 @@ import {
   recordAirdropTx,
 } from "@/functions/recordAirdropTx";
 import { deepClone } from "@/functions/deepClone";
+import { describePayoutError } from "../helpers/payout-errors";
+import { createPayoutSession, type PayoutSession } from "../helpers/payout-session";
+import { payoutStoreKey, type PaidBatch } from "../helpers/payout-store";
+import { observePayoutWallet } from "../helpers/payout-wallet";
+import { initialTxProgress, isSent, txProgressReducer } from "../helpers/tx-progress";
 import { verifyMinRequiredAda } from "../helpers/verify-min-required-ada";
 import { verifyMinRequiredBalance } from "../helpers/verify-min-required-balance";
 import {
@@ -39,9 +47,7 @@ import type {
   AirdropMethodCode,
   AirdropSettings,
   FormRef,
-  PayoutProgressCounts,
   PayoutRecipient,
-  StakeKey,
 } from "@/@types";
 import {
   formatTokenAmountFromChain,
@@ -56,14 +62,12 @@ import {
   Button,
   Callout,
   IconButton,
-  SegmentedProgress,
   Spinner,
   TD,
   TH,
   THead,
   TR,
   Table,
-  type SegmentState,
   type Tone,
 } from "@/ui";
 import { StepHeading } from "../components";
@@ -71,6 +75,7 @@ import { FooterAction, Summary, SummaryPanel } from "../summary-panel";
 import {
   ConfirmPopup,
   DownloadIcon,
+  PayoutPlanView,
   PlusIcon,
   RowStatus,
   SendIcon,
@@ -87,10 +92,19 @@ const METHOD_CODES: Record<AirdropMethodType, AirdropMethodCode | null> = {
   [AirdropMethodType.CustomList]: "custom",
 };
 
-type PaidBatch = {
-  txHash: string;
-  recipients: { stakeKey: StakeKey; quantity: number }[];
+/** Rows marked paid from what an earlier run (or page load) sent. */
+const withPaid = (
+  rows: PayoutRecipient[],
+  paid: readonly { stakeKey: string; txHash: string }[],
+): PayoutRecipient[] => {
+  const hashOf = new Map(paid.map((p) => [p.stakeKey, p.txHash]));
+  return rows.map((r) =>
+    !r.txHash && hashOf.has(r.stakeKey) ? { ...r, txHash: hashOf.get(r.stakeKey) } : r,
+  );
 };
+
+const timeOf = (ms: number) =>
+  new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
 interface RunPayoutProps {
   defaultData: Data;
@@ -112,9 +126,6 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
     const [ranPreFlightChecks, setRanPreFlightChecks] = useState(false);
     const [started, setStarted] = useState(false);
     const [ended, setEnded] = useState(false);
-    const [progress, setProgress] = useState<PayoutProgressCounts>({
-      batch: { current: 0, max: 0 },
-    });
 
     const [processedRecipients, setProcessedRecipients] = useState(
       deepClone(payoutRecipients),
@@ -127,27 +138,86 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
         ),
       [payoutRecipients],
     );
-    const devPayed = useRef(false);
-    /** Stake keys successfully submitted on-chain this run — survives recursive retries (unlike React state). */
-    const paidStakeKeysRef = useRef<Set<StakeKey>>(new Set());
-    // TXs whose submit failed but may still land: checked by the next run before it plans (#146).
-    const unresolvedTxsRef = useRef<UnresolvedPayoutTx[]>([]);
-    /** Recipients paid so far — must persist across size-retry calls. */
-    const dbRecipientsRef = useRef<
-      { stakeKey: StakeKey; txHash: string; quantity: number }[]
-    >([]);
+    const devFeeParams = useMemo(
+      () => ({
+        address: WALLETS["ADDRESSES"]["DEV"],
+        stakeKey: WALLETS["STAKE_KEYS"]["DEV"],
+        lovelace: devFee,
+      }),
+      [devFee],
+    );
+
+    /**
+     * What was paid, and what may still land, for this wallet, token and list: kept in this browser
+     * so a reload resumes the payout instead of paying anyone twice (#147).
+     */
+    const storeKey = stakeKey
+      ? payoutStoreKey(stakeKey, defaultData.tokenId, payoutRecipients)
+      : null;
+    const [session, setSession] = useState<PayoutSession | null>(null);
     /** Server-side airdrop record for this run — created with the first paid batch. */
     const airdropIdRef = useRef<string | null>(null);
     /** Batch recordings run one after another, in the background of the payout. */
     const recordingRef = useRef<Promise<void>>(Promise.resolve());
     /** Batches the server couldn't record yet; retried when the payout stops. */
     const unrecordedRef = useRef<PaidBatch[]>([]);
+    const startedRef = useRef(false);
+
+    const openSession = useCallback(
+      (key: string | null) => {
+        const next = createPayoutSession({
+          key,
+          recipients: payoutRecipients,
+          devFeeAddress: WALLETS["ADDRESSES"]["DEV"],
+        });
+        airdropIdRef.current = next.airdropId;
+        unrecordedRef.current = [...next.unrecorded];
+        setSession(next);
+        setProcessedRecipients((prev) => withPaid(prev, next.paid));
+        return next;
+      },
+      [payoutRecipients],
+    );
+
+    // once the paying wallet is known (and again if it changes before the payout starts)
+    useEffect(() => {
+      if (!startedRef.current) openSession(storeKey);
+    }, [storeKey, openSession]);
+
+    /** The plan shown before signing, from the same inputs the payout signs with. */
+    const [preview, setPreview] = useState<{
+      plan: PayoutPlan | null;
+      bulkSigning: boolean;
+    } | null>(null);
+    const [previewError, setPreviewError] = useState<{ title: string; message: string } | null>(null);
+    const [planning, setPlanning] = useState(false);
+    const [txProgress, dispatchTx] = useReducer(txProgressReducer, undefined, initialTxProgress);
+    const [signingStats, setSigningStats] = useState<SigningStats | null>(null);
+    const [confirmDiscard, setConfirmDiscard] = useState(false);
+
+    /** The connected wallet, asked once for CIP-103 bulk signing (#146). */
+    const payoutWalletRef = useRef<{ api: unknown; wallet: Promise<PayoutWallet> } | null>(null);
+    const getPayoutWallet = useCallback((): Promise<PayoutWallet> | null => {
+      if (!cip30Api) return null;
+      if (payoutWalletRef.current?.api !== cip30Api) {
+        payoutWalletRef.current = {
+          api: cip30Api,
+          wallet: withBulkSigning(cip30Api as unknown as PayoutWallet, walletKey),
+        };
+      }
+      return payoutWalletRef.current.wallet;
+    }, [cip30Api, walletKey]);
+
     const ticker = useMemo(
       () =>
         defaultData.tokenName.ticker ||
         defaultData.tokenName.display ||
         defaultData.tokenName.onChain,
       [defaultData],
+    );
+    const tokenInfo = useMemo(
+      () => ({ ticker, decimals: defaultData.tokenAmount.decimals }),
+      [ticker, defaultData],
     );
 
     useImperativeHandle(ref, () => ({
@@ -160,7 +230,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           setStatus({
             type: StatusType.Warning,
             title: "",
-            message: 'Payout not started, please click "Batch TXs"',
+            message: 'Payout not started, please click "Sign all"',
           });
         }
         if (isOk && !ended) {
@@ -283,6 +353,61 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       defaultData,
     ]);
 
+    // The plan preview: after the preflight checks, and again when the list changes (round up).
+    const statusIsError = status.type === StatusType.Error;
+    const previewSeq = useRef(0);
+    useEffect(() => {
+      if (!ranPreFlightChecks || statusIsError || started || ended || !session) return;
+      const walletPromise = getPayoutWallet();
+      if (!walletPromise) return;
+      const seq = ++previewSeq.current;
+      setPlanning(true);
+      setPreviewError(null);
+      void (async () => {
+        const params = session.runParams();
+        // Wallets in a TX that may still land are checked when the payout starts, not planned now.
+        const pending = session.unresolvedTxs.flatMap((u) => u.recipients.map((r) => r.stakeKey));
+        // let the "Planning" state paint before the (synchronous) planner runs
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        const result = await previewPayout({
+          wallet: await walletPromise,
+          recipients: processedRecipients,
+          tokenId: defaultData.tokenId,
+          paidStakeKeys: new Set([...(params.paidStakeKeys ?? []), ...pending]),
+          paidRecipients: params.paidRecipients,
+          devFeePaid: params.devFeePaid || session.unresolvedTxs.some((u) => u.devFee),
+          devFee: devFeeParams,
+        });
+        if (seq !== previewSeq.current) return;
+        setPlanning(false);
+        if (result.plan) {
+          setPreview({ plan: result.plan, bulkSigning: result.bulkSigning });
+          dispatchTx({
+            type: "plan",
+            sentBefore: new Set(params.paidRecipients?.map((p) => p.txHash)).size,
+            txs: result.plan.txs.map((t) => ({ recipients: t.recipients.length, fee: t.fee })),
+          });
+        } else if (result.errorCode === "NOTHING_TO_PAY") {
+          // everything is paid (or waits on a TX that may still land): Sign all settles it
+          setPreview({ plan: null, bulkSigning: true });
+        } else {
+          setPreview(null);
+          setPreviewError(describePayoutError(result, tokenInfo));
+        }
+      })();
+    }, [
+      ranPreFlightChecks,
+      statusIsError,
+      started,
+      ended,
+      session,
+      getPayoutWallet,
+      processedRecipients,
+      defaultData,
+      devFeeParams,
+      tokenInfo,
+    ]);
+
     // The server verifies each tx on-chain before storing it (#54).
     const recordBatch = useCallback(
       async ({ txHash, recipients }: PaidBatch, timeoutMs?: number) => {
@@ -297,6 +422,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
               tokenId: defaultData.tokenId,
               method: METHOD_CODES[defaultData.airdropMethod] ?? null,
             });
+            session?.setAirdropId(airdropIdRef.current);
           }
           await recordAirdropTx(airdropIdRef.current, txHash, claimed, {
             timeoutMs,
@@ -305,9 +431,10 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
         } catch (error) {
           console.error("Error recording airdrop tx:", txHash, error);
           unrecordedRef.current.push({ txHash, recipients });
+          session?.setUnrecorded(unrecordedRef.current);
         }
       },
-      [defaultData, stakeKey],
+      [defaultData, stakeKey, session],
     );
 
     const queueRecordBatch = useCallback(
@@ -336,6 +463,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
         for (const batch of unrecordedRef.current.splice(0)) {
           await recordBatch(batch, 2 * 60_000);
         }
+        session?.setUnrecorded(unrecordedRef.current);
 
         if (
           complete &&
@@ -349,104 +477,74 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
 
         return unrecordedRef.current.length;
       },
-      [recordBatch],
-    );
-
-    const seedPaidStateFromRecipients = useCallback(
-      (recipients: PayoutRecipient[]) => {
-        const alreadyPaid = recipients.filter(({ txHash }) => !!txHash);
-        paidStakeKeysRef.current = new Set(
-          alreadyPaid.map(({ stakeKey: sk }) => sk),
-        );
-        dbRecipientsRef.current = alreadyPaid.map(
-          ({ stakeKey: sk, txHash, payout }) => ({
-            stakeKey: sk,
-            txHash: txHash as string,
-            quantity: payout,
-          }),
-        );
-      },
-      [],
+      [recordBatch, session],
     );
 
     const runPayout = useCallback(async (): Promise<void> => {
       setAllowPreFlightChecks(false);
       setStarted(true);
+      startedRef.current = true;
       setStatus({ type: StatusType.Info, title: "", message: "" });
 
-      // Seed from any wallets already marked paid (resume after partial failure).
-      seedPaidStateFromRecipients(processedRecipients);
-      if (!paidStakeKeysRef.current.size) {
-        airdropIdRef.current = null;
-        unrecordedRef.current = [];
-      }
-
-      if (!cip30Api) {
+      const walletPromise = getPayoutWallet();
+      if (!walletPromise || !session) {
         setStatus({ type: StatusType.Error, title: "", message: "Connect your wallet to run the payout" });
         setStarted(false);
+        startedRef.current = false;
         return;
       }
 
+      setStatus({
+        type: StatusType.Info,
+        title: "Planning",
+        message: "Reading your wallet and planning the transactions…",
+      });
+      // let that paint before the (synchronous) planner runs
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      const wallet = observePayoutWallet(await walletPromise, {
+        onSignRequest: (count, bulk) => dispatchTx({ type: "sign-request", count, bulk }),
+        onSigned: (count) => dispatchTx({ type: "signed", count }),
+        onSubmit: session.onSubmit,
+      });
+
       const result = await runBatchedPayout({
-        wallet: await withBulkSigning(cip30Api as unknown as PayoutWallet, walletKey),
+        wallet,
         recipients: processedRecipients,
         tokenId: defaultData.tokenId,
-        paidStakeKeys: paidStakeKeysRef.current,
-        paidRecipients: dbRecipientsRef.current,
-        devFeePaid: devPayed.current,
-        unresolvedTxs: unresolvedTxsRef.current,
-        devFee: {
-          address: WALLETS["ADDRESSES"]["DEV"],
-          stakeKey: WALLETS["STAKE_KEYS"]["DEV"],
-          lovelace: devFee,
-        },
+        ...session.runParams(),
+        devFee: devFeeParams,
         confirmTx: async (txHash) => {
+          dispatchTx({ type: "confirming", txHash });
           setStatus({
             type: StatusType.Info,
             title: "Awaiting network confirmation",
             message: txHash,
           });
           await txConfirmation(txHash);
+          dispatchTx({ type: "confirmed", txHash });
         },
-        onStatus: ({ message, batchCount }) => {
-          setStatus({
-            type: StatusType.Info,
-            title: "Batching transactions",
-            message,
+        onStatus: ({ title, message, batchCount }) => {
+          setStatus({ type: StatusType.Info, title, message });
+          // a new signing round (the first, or a replan after a refused chain)
+          if (title === "Waiting for your wallet") dispatchTx({ type: "round", batchCount });
+        },
+        onBatchSubmitted: async (info) => {
+          session.onBatchSubmitted(info);
+          setProcessedRecipients((prev) => withPaid(prev, info.allPaidRecipients));
+          queueRecordBatch({ txHash: info.txHash, recipients: info.batchRecipients });
+          dispatchTx({
+            type: "submitted",
+            index: info.batchIndex,
+            txHash: info.txHash,
+            recipients: info.batchRecipients.length,
           });
-          setProgress({ batch: { current: 0, max: batchCount } });
-        },
-        onBatchSubmitted: async ({
-          txHash,
-          batchRecipients,
-          allPaidRecipients,
-          batchIndex,
-          batchCount,
-        }) => {
-          paidStakeKeysRef.current = new Set(
-            allPaidRecipients.map((r) => r.stakeKey),
-          );
-          dbRecipientsRef.current = allPaidRecipients;
-          devPayed.current = true;
-
-          setProcessedRecipients((prev) =>
-            prev.map((item) => {
-              const paid = allPaidRecipients.find(
-                (r) => r.stakeKey === item.stakeKey,
-              );
-              return paid ? { ...item, txHash: paid.txHash } : item;
-            }),
-          );
-
-          queueRecordBatch({ txHash, recipients: batchRecipients });
-          setProgress({ batch: { current: batchIndex + 1, max: batchCount } });
         },
       });
 
-      paidStakeKeysRef.current = result.paidStakeKeys;
-      dbRecipientsRef.current = result.paidRecipients;
-      devPayed.current = result.devFeePaid;
-      unresolvedTxsRef.current = result.unresolvedTxs;
+      session.applyResult(result);
+      dispatchTx({ type: "stopped" });
+      setSigningStats(result.signing);
       setProcessedRecipients(result.recipients);
 
       if (result.error) {
@@ -464,25 +562,33 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           ? stillUnpaid && result.unresolvedTxs.length
             ? ` (${partial.length} recipients paid, ${stillUnpaid} remaining)`
             : stillUnpaid
-            ? ` (${partial.length} recipients paid, ${stillUnpaid} remaining — click Build TXs to continue)`
+            ? ` (${partial.length} recipients paid, ${stillUnpaid} remaining — click Sign all to continue)`
             : ` (${partial.length} recipients paid — progress saved)`
           : "";
+        const { title, message } = describePayoutError(
+          { error: result.error, errorCode: result.errorCode, errorCause: result.errorCause },
+          tokenInfo,
+        );
 
         setStatus({
           type: StatusType.Error,
-          title: "",
-          message: `${result.error}${partialNote}`,
+          title,
+          message: `${message}${partialNote}`,
         });
-        setProgress({ batch: { current: 0, max: 0 } });
         setStarted(false);
+        startedRef.current = false;
 
         await finishRecording(!!result.ended);
-        if (result.ended) setEnded(true);
+        if (result.ended) {
+          session.finish();
+          setEnded(true);
+        }
         return;
       }
 
       setStatus({ type: StatusType.Info, title: "", message: "" });
       const unrecorded = await finishRecording(true);
+      session.finish();
       setStatus(
         unrecorded
           ? {
@@ -493,16 +599,17 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           : { type: StatusType.Info, title: "", message: "" },
       );
       setStarted(false);
+      startedRef.current = false;
       setEnded(true);
     }, [
       defaultData,
       processedRecipients,
-      devFee,
-      cip30Api,
-      walletKey,
+      devFeeParams,
+      getPayoutWallet,
+      session,
+      tokenInfo,
       queueRecordBatch,
       finishRecording,
-      seedPaidStateFromRecipients,
     ]);
 
     const downloadReceipt = useCallback(() => {
@@ -664,23 +771,18 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       return ticker === "ADA" ? range : `${range} ${ticker}`;
     }, [processedRecipients, defaultData, ticker]);
 
-    const batchCurrent = progress.batch?.current || 0;
-    const batchSegments: SegmentState[] = Array.from(
-      { length: progress.batch?.max || 0 },
-      (_, i) =>
-        i < batchCurrent
-          ? "done"
-          : i === batchCurrent && started
-            ? "active"
-            : "pending",
-    );
-
-    // Display only: which of the step's states to show, read from the payout's own state.
-    const batchMax = progress.batch?.max || 0;
+    // Display only: where the payout stands, read from its own state.
+    const plan = preview?.plan ?? null;
+    const txRows = txProgress.rows;
+    const txTotal = txRows.length;
+    const txSent = txRows.filter(isSent).length;
+    const txConfirmed = txRows.filter((r) => r.state === "confirmed").length;
+    const awaitingSignature = txRows.some((r) => r.state === "signing");
     const paidCount = processedRecipients.filter(({ txHash }) => !!txHash).length;
     const isError = status.type === StatusType.Error;
     const phase:
       | "checking"
+      | "planning"
       | "blocked"
       | "ready"
       | "running"
@@ -691,22 +793,25 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
         ? "running"
         : !ranPreFlightChecks
           ? "checking"
-          : !isError
-            ? "ready"
-            : // the preflight checks stop for good once a payout has started
+          : isError
+            ? // the preflight checks stop for good once a payout has started
               allowPreFlightChecks
               ? "blocked"
-              : "failed";
+              : "failed"
+            : previewError
+              ? "blocked"
+              : planning || !preview
+                ? "planning"
+                : "ready";
 
     const badge: Record<typeof phase, { tone: Tone; label: string }> = {
       checking: { tone: "neutral", label: "Checking" },
+      planning: { tone: "neutral", label: "Planning" },
       blocked: { tone: "danger", label: "Can't pay yet" },
       ready: { tone: "accent", label: "Ready" },
       running: {
         tone: "accent",
-        label: batchMax
-          ? `Batch ${Math.min(batchCurrent + 1, batchMax)} / ${batchMax}`
-          : "Building",
+        label: txTotal ? `TX ${Math.min(txSent + 1, txTotal)} / ${txTotal}` : "Planning",
       },
       failed: { tone: "danger", label: "Stopped" },
       done: isError
@@ -714,26 +819,51 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
         : { tone: "ok", label: "Done" },
     };
 
+    // How the wallet will be (or was) asked: one approval for the chain, or one per TX (#146).
+    const planTxCount = plan?.txs.length ?? 0;
+    const perTxPrompts =
+      txProgress.perTxPrompts ||
+      !!signingStats?.sequentialFallback ||
+      (!!preview && !preview.bulkSigning && planTxCount > 1);
+    const fellBackToPerTx =
+      (txProgress.perTxPrompts || !!signingStats?.sequentialFallback) && !!preview?.bulkSigning;
+
     // One line in the footer on what happens next.
     const nextLine = {
       checking: "Checking your wallet covers the airdrop and fees…",
+      planning: "Planning the transactions from your wallet…",
       blocked: "Your wallet can't cover this payout yet, see above.",
       ready:
         status.title === "Insufficient recipients"
           ? `${totalUnderMin.wallets} wallet(s) under ${ADA["SYMBOL"]}${MIN_ADA_PER_WALLET} are skipped unless you round them up.`
-          : "Next: your wallet asks you to sign each batch.",
-      running: !batchMax
-        ? "Building the transactions. Keep this window open."
-        : batchCurrent >= batchMax
-          ? "Every batch is submitted. Saving the history…"
-          : `Sign batch ${batchCurrent + 1} of ${batchMax} in your wallet. Keep this window open.`,
+          : !planTxCount
+            ? "Next: Sign all checks the earlier transactions and finishes the payout."
+            : perTxPrompts
+              ? `Next: your wallet asks you to sign each of the ${planTxCount} transactions.`
+              : planTxCount > 1
+                ? `Next: your wallet asks once to sign all ${planTxCount} transactions.`
+                : "Next: your wallet asks you to sign the transaction.",
+      running: awaitingSignature
+        ? "Approve in your wallet. Keep this window open."
+        : !txTotal
+          ? "Planning the transactions. Keep this window open."
+          : txConfirmed >= txTotal
+            ? "Every transaction is confirmed. Saving the history…"
+            : txSent >= txTotal
+              ? `Waiting for confirmations (${txConfirmed} of ${txTotal}). Keep this window open.`
+              : `Sending transaction ${txSent + 1} of ${txTotal}. Keep this window open.`,
       failed: paidCount
-        ? `${paidCount} wallet(s) paid. Build TXs again to continue.`
-        : "Nothing was sent. Build TXs again to retry.",
+        ? `${paidCount} wallet(s) paid. Sign all again to continue.`
+        : "Nothing was sent. Sign all again to retry.",
       done: isError
         ? "Every wallet is paid, but see the error above. Download the receipt, then Finish."
         : "Every transaction is submitted. Download the receipt, then Finish.",
     }[phase];
+
+    const ada = (lovelace: bigint | number) =>
+      `${ADA["SYMBOL"]}${prettyNumber(formatTokenAmountFromChain(Number(lovelace), ADA["DECIMALS"], false))}`;
+    const resumed = !ended ? session?.resumedFrom : null;
+    const pendingTxs = !started && !ended ? (session?.unresolvedTxs ?? []) : [];
 
     return (
       <>
@@ -775,35 +905,75 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
             <Button
               size="lg"
               variant="primary"
-              // spinner while the preflight checks run
+              // spinner while the preflight checks and the plan run
               leading={
-                ranPreFlightChecks ? (
+                ranPreFlightChecks && !planning ? (
                   <SendIcon />
                 ) : (
-                  <Spinner className="size-3.5" label="Running preflight checks" />
+                  <Spinner className="size-3.5" label="Preparing the payout" />
                 )
               }
               loading={started}
-              disabled={!ranPreFlightChecks || started || ended}
+              disabled={!ranPreFlightChecks || planning || started || ended}
               onClick={() => {
                 runPayout();
               }}
             >
               {!started
-                ? "Build TXs"
-                : !batchMax
-                  ? "Building TXs…"
-                  : batchCurrent >= batchMax
-                    ? "Saving…"
-                    : `Signing ${batchCurrent + 1} of ${batchMax}…`}
+                ? planTxCount > 1
+                  ? `Sign all (${planTxCount} TXs)`
+                  : "Sign all"
+                : awaitingSignature
+                  ? "Approve in wallet…"
+                  : !txTotal
+                    ? "Planning…"
+                    : txSent < txTotal
+                      ? `Sending ${txSent + 1} of ${txTotal}…`
+                      : txConfirmed < txTotal
+                        ? `Confirming ${txConfirmed + 1} of ${txTotal}…`
+                        : "Saving…"}
             </Button>
           )}
         </FooterAction>
 
+        {resumed && (
+          <Callout
+            className="w-full"
+            title="Resuming an unfinished payout"
+            action={
+              !started && session?.canDiscard() ? (
+                <Button size="sm" variant="ghost" onClick={() => setConfirmDiscard(true)}>
+                  Start over
+                </Button>
+              ) : undefined
+            }
+          >
+            {`Saved ${new Date(resumed.savedAt).toLocaleString()}: ${resumed.paid} wallet(s) already paid${
+              session?.devFeePaid ? ", service fee included" : ""
+            }. They won't be paid again.`}
+          </Callout>
+        )}
+
+        {!!pendingTxs.length && (
+          <Callout className="w-full" tone="warn" title="A transaction may still land">
+            {`${pendingTxs.length} earlier transaction(s) for ${pendingTxs.reduce((n, u) => n + u.recipients.length, 0)} wallet(s) may still reach the chain until about ${timeOf(
+              Math.max(...pendingTxs.map((u) => u.expiresAt)),
+            )}. Sign all checks them first and pays those wallets only if they never landed.`}
+          </Callout>
+        )}
+
         {phase === "ready" && !status.message && (
           <Callout className="w-full" title="Ready to pay">
-            Check the list below, then click Build TXs at the bottom. Your
-            wallet asks you to sign each batch.
+            Check the plan and the list below, then click Sign all at the
+            bottom.
+          </Callout>
+        )}
+
+        {perTxPrompts && !ended && (
+          <Callout className="w-full" tone="warn" title="Your wallet signs one transaction at a time">
+            {fellBackToPerTx
+              ? "It couldn't approve the whole chain at once, so it now asks for each transaction. Approve every prompt and keep this window open."
+              : `It will ask you ${txTotal ? txTotal - txSent || planTxCount : planTxCount} times, once per transaction. Approve every prompt and keep this window open.`}
           </Callout>
         )}
 
@@ -817,6 +987,13 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           title={status.title}
           message={status.message}
         />
+        {previewError && !status.message && (
+          <StatusNote
+            type={StatusType.Error}
+            title={previewError.title}
+            message={previewError.message}
+          />
+        )}
         {status.title === "Insufficient recipients" && (
           <Button
             size="lg"
@@ -828,17 +1005,27 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           </Button>
         )}
 
-        {progress.batch?.max ? (
-          <div className="flex w-full flex-col gap-2">
-            <div className="flex justify-between gap-3 text-xs">
-              <span className="text-muted">TX batches</span>
-              <span className="font-mono">
-                {progress.batch.current} / {progress.batch.max}
-              </span>
-            </div>
-            <SegmentedProgress label="TX batches" segments={batchSegments} />
+        {phase === "planning" && !plan && (
+          <div role="status" className="flex w-full items-center gap-2 text-xs text-muted">
+            <Spinner className="size-3.5 text-accent" label="Planning" />
+            Planning the transactions for {walletsLabel} wallets…
           </div>
-        ) : null}
+        )}
+        {plan && (
+          <PayoutPlanView
+            recipients={plan.totals.recipientCount}
+            transactions={plan.totals.txCount}
+            fees={ada(plan.totals.fees)}
+            adaNeeded={ada(plan.totals.lovelaceNeeded)}
+            adaNeededHint={
+              defaultData.tokenId === "lovelace"
+                ? `Leaves your wallet: the payouts${plan.totals.devFeeLovelace ? ", the service fee" : ""} and the network fees.`
+                : `Leaves your wallet: the minimum ADA sent with each token output${plan.totals.devFeeLovelace ? ", the service fee" : ""} and the network fees.`
+            }
+            rows={txRows}
+            formatFee={ada}
+          />
+        )}
 
         <div className="w-full overflow-hidden rounded-[10px] border border-line">
           <Table
@@ -898,6 +1085,10 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
               { label: "Per wallet", value: perWallet },
               { label: "Service fee", value: serviceFeeAda },
               {
+                label: "Network fees",
+                value: plan ? ada(plan.totals.fees) : "—",
+              },
+              {
                 label: "Paying from",
                 value: (
                   <span title={stakeKey}>
@@ -907,10 +1098,35 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
               },
             ]}
             total={`${totalAmount} + ${serviceFeeAda}`}
-            totalHint="Network fees not included"
-            note="The list is final on this step, so Back is locked: to change it, cancel and start over. Keep this window open until every batch confirms."
+            totalHint={
+              plan
+                ? `+ ${ada(plan.totals.fees)} network fees`
+                : "Network fees not included"
+            }
+            note="The list is final on this step, so Back is locked: to change it, cancel and start over. Keep this window open until every transaction confirms."
           />
         </Summary>
+
+        <ConfirmPopup
+          open={confirmDiscard}
+          title="Start this payout over?"
+          note={
+            <Callout tone="warn">
+              The wallets marked paid will be paid again. Do this only if the
+              earlier payout never went out, or you mean to pay them twice.
+            </Callout>
+          }
+          approveText="Start over"
+          denyText="Keep"
+          onApprove={() => {
+            setConfirmDiscard(false);
+            if (!session?.canDiscard()) return;
+            session.discard();
+            setProcessedRecipients(deepClone(payoutRecipients));
+            openSession(storeKey);
+          }}
+          onDeny={() => setConfirmDiscard(false)}
+        />
 
         <ConfirmPopup
           open={warn.isOpen}

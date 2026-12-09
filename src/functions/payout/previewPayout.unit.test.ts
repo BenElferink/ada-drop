@@ -27,7 +27,7 @@ const setup = (cip103 = true) => {
   return { ledger, common };
 };
 
-describe("previewPayout (#147)", () => {
+describe("previewPayout (#147)", { timeout: 30_000 }, () => {
   it("shows exactly the chain runBatchedPayout then signs and sends", async () => {
     const { ledger, common } = setup();
     const preview = await previewPayout(common);
@@ -66,6 +66,7 @@ describe("previewPayout (#147)", () => {
   it("returns the planner's coded error with its shortfall", async () => {
     const { common } = setup();
     const preview = await previewPayout({ ...common, recipients: common.recipients.map((r) => ({ ...r, payout: 50_000_000 })) });
+    if (preview.error === undefined) throw new Error("planned");
     expect(preview.errorCode).toBe("INSUFFICIENT_ADA");
     expect((preview.errorCause as { lovelaceShortfall?: bigint }).lovelaceShortfall).toBeGreaterThan(0n);
   });

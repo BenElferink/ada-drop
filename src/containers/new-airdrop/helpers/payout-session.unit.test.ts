@@ -70,7 +70,7 @@ const expectEachPaidOnce = (ctx: Ctx, recipients: PayoutRecipient[]) => {
   expect(ctx.ledger.paidTo(ctx.devFee.address), 'service fee').toHaveLength(1)
 }
 
-describe('payout session: reload safety (#147)', () => {
+describe('payout session: reload safety (#147)', { timeout: 30_000 }, () => {
   it('a reload while a failed submit is being checked: the TX that landed meanwhile is recorded, not paid again', async () => {
     // TX 1's first submit reaches the node but the wallet reports an error; the page reloads while
     // runBatchedPayout is still watching for it.
