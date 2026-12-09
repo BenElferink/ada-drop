@@ -11,7 +11,15 @@ import type { PayoutRecipient, StakeKey } from "@/@types";
 import { MIN_LOVELACES_PER_WALLET } from "@/constants/common";
 import { buildPayoutTx, planPayout, preparePlan } from "./planPayout";
 import { PayoutPlanError, type PayoutPlan, type PlanPayoutParams, type PlannerAssets, type PlannerUtxo } from "./planTypes";
-import { SIZE_MARGIN_BYTES, minLovelaceFor, splitAssetsByValueSize, valueSize } from "./txMeasure";
+import {
+  SIZE_MARGIN_BYTES,
+  minLovelaceFor,
+  multiAssetBytes,
+  outputFixedBytes,
+  splitAssetsByValueSize,
+  toEvolutionAssets,
+  valueSize,
+} from "./txMeasure";
 import { MAINNET_PROTOCOL_PARAMS as PP } from "./fixtures/mainnetProtocolParams";
 import {
   ada,
@@ -72,11 +80,12 @@ const checkPlan = (name: string, plan: PayoutPlan, params: PlanPayoutParams, wal
     params.utxos.map((u) => [`${u.txHash}#${u.outputIndex}`, { lovelace: u.lovelace, assets: u.assets, address: u.address }]),
   );
   const paidCount = new Map<string, number>();
-  const recipientsByAddress = new Map<string, PayoutRecipient>(
-    params.recipients.filter((r) => !r.txHash).map((r) => [r.address, r]),
-  );
+  const recipientsByKey = new Map<string, PayoutRecipient>(params.recipients.filter((r) => !r.txHash).map((r) => [r.stakeKey, r]));
+  const { minFeeA, minFeeB } = protocolParams;
+  const minFee = (bytes: number) => BigInt(minFeeA) * BigInt(bytes) + BigInt(minFeeB);
   let devOutputs = 0;
   const decoded: Transaction.Transaction[] = [];
+  const changeRefs = new Set<string>();
 
   signed.forEach((s, k) => {
     const planned = plan.txs[k];
@@ -93,7 +102,24 @@ const checkPlan = (name: string, plan: PayoutPlan, params: PlanPayoutParams, wal
     for (const w of tx.witnessSet.vkeyWitnesses ?? []) {
       expect(VKey.verify(w.vkey, TransactionHash.toBytes(TransactionHash.fromHex(planned.txHash)), w.signature.bytes)).toBe(true);
     }
-    expect(tx.body.fee).toBeGreaterThanOrEqual(BigInt(protocolParams.minFeeA) * BigInt(s.size) + BigInt(protocolParams.minFeeB));
+    expect(tx.body.fee).toBeGreaterThanOrEqual(minFee(s.size + SIZE_MARGIN_BYTES));
+    // No overpaying: beyond the size-based fee, only dust with nowhere else to go (checked
+    // against the pool below), plus a few bytes when change shrank while the fee converged.
+    expect(tx.body.fee - planned.dustToFee).toBeLessThanOrEqual(minFee(s.size + SIZE_MARGIN_BYTES + 80));
+    expect(planned.dustToFee).toBeLessThan(protocolParams.coinsPerUtxoByte * 300n);
+    // Payment outputs, by the roles the plan declares; each is checked against the input list.
+    const roles = new Map<number, { stakeKey: string | null; address: string; payout: bigint }>();
+    if (planned.devFee) {
+      expect(k).toBe(0);
+      expect(planned.devFee.outputIndex).toBe(0);
+      roles.set(0, { stakeKey: null, address: params.devFee!.address, payout: BigInt(params.devFee!.lovelace) });
+    }
+    for (const declared of planned.recipients) {
+      const recipient = recipientsByKey.get(declared.stakeKey);
+      expect(recipient, `TX ${k} pays ${declared.stakeKey}, who is not an unpaid recipient`).toBeDefined();
+      expect(roles.has(declared.outputIndex)).toBe(false);
+      roles.set(declared.outputIndex, { stakeKey: recipient!.stakeKey, address: recipient!.address, payout: BigInt(recipient!.payout) });
+    }
 
     let lovelace = 0n;
     const balance: PlannerAssets = {};
@@ -111,28 +137,35 @@ const checkPlan = (name: string, plan: PayoutPlan, params: PlanPayoutParams, wal
       const units = outputUnits(out);
       lovelace -= out.assets.lovelace;
       for (const [u, q] of Object.entries(units)) balance[u] = (balance[u] ?? 0n) - q;
-      expect(valueSize(out.assets.lovelace, units)).toBeLessThanOrEqual(protocolParams.maxValueSize);
       expect(Assets.toCBORBytes(out.assets).length).toBeLessThanOrEqual(protocolParams.maxValueSize);
       const minUtxo = protocolParams.coinsPerUtxoByte * (160n + BigInt(TxOut.toCBORBytes(out).length));
       expect(out.assets.lovelace).toBeGreaterThanOrEqual(minUtxo);
       known.set(`${planned.txHash}#${index}`, { lovelace: out.assets.lovelace, assets: units, address });
 
-      if (params.devFee && address === params.devFee.address) {
-        expect(k).toBe(0);
-        expect(out.assets.lovelace).toBe(BigInt(params.devFee.lovelace));
+      const role = roles.get(index);
+      if (!role) {
+        // Not a payment: must be change, after every payment output.
+        expect(address, `TX ${k} output ${index} is neither a payment nor change`).toBe(wallet.changeAddress);
+        expect(index).toBeGreaterThanOrEqual(roles.size);
+        changeRefs.add(`${planned.txHash}#${index}`);
+        return;
+      }
+      expect(address, `TX ${k} output ${index} goes to the wrong address`).toBe(role.address);
+      if (role.stakeKey === null) {
+        expect(out.assets.lovelace).toBe(role.payout);
+        expect(Object.keys(units)).toHaveLength(0);
         devOutputs++;
         return;
       }
-      if (address === wallet.changeAddress) return;
-      const recipient = recipientsByAddress.get(address);
-      expect(recipient, `TX ${k} output ${index} pays an unknown address`).toBeDefined();
       if (params.tokenUnit === "lovelace") {
-        expect(out.assets.lovelace).toBe(BigInt(recipient!.payout));
+        expect(out.assets.lovelace).toBe(role.payout);
         expect(Object.keys(units)).toHaveLength(0);
       } else {
-        expect(units).toEqual({ [params.tokenUnit]: BigInt(recipient!.payout) });
+        expect(units).toEqual({ [params.tokenUnit]: role.payout });
+        // Token outputs carry exactly their min ADA: the smallest coin whose own encoding is counted.
+        expect(out.assets.lovelace).toBe(minUtxo);
       }
-      paidCount.set(recipient!.stakeKey, (paidCount.get(recipient!.stakeKey) ?? 0) + 1);
+      paidCount.set(role.stakeKey, (paidCount.get(role.stakeKey) ?? 0) + 1);
     });
     expect(lovelace, `TX ${k} lovelace conservation`).toBe(0n);
     expect(Object.entries(balance).filter(([, q]) => q !== 0n), `TX ${k} asset conservation`).toEqual([]);
@@ -149,9 +182,7 @@ const checkPlan = (name: string, plan: PayoutPlan, params: PlanPayoutParams, wal
   // Across the chain: wallet inputs = recipient outputs + dev fee + fees + change still unspent.
   const consumed = params.utxos.filter((u) => !known.has(`${u.txHash}#${u.outputIndex}`));
   const consumedLovelace = consumed.reduce((s, u) => s + u.lovelace, 0n);
-  const leftoverChange = [...known.entries()]
-    .filter(([ref, v]) => v.address === wallet.changeAddress && plan.txs.some((t) => ref.startsWith(t.txHash)))
-    .reduce((s, [, v]) => s + v.lovelace, 0n);
+  const leftoverChange = [...known.entries()].filter(([ref]) => changeRefs.has(ref)).reduce((s, [, v]) => s + v.lovelace, 0n);
   const fees = decoded.reduce((s, t) => s + t.body.fee, 0n);
   expect(fees).toBe(plan.totals.fees);
   expect(consumedLovelace).toBe(plan.totals.recipientLovelace + plan.totals.devFeeLovelace + fees + leftoverChange);
@@ -168,14 +199,20 @@ const checkPlan = (name: string, plan: PayoutPlan, params: PlanPayoutParams, wal
       const result = buildPayoutTx(prepared.ctx, pool, payments);
       expect(result.ok, `TX ${k} could take one more recipient`).toBe(false);
       expect(!result.ok && result.reason).toBe("size");
+      expect(!result.ok && result.reason === "size" && result.size).toBeGreaterThan(plan.sizeLimit);
     }
     const tx = decoded[k];
+    if (planned.dustToFee > 0n) {
+      // Dust goes to the fee only when no unspent ADA-only UTxO could have carried it.
+      const spentNow = new Set(tx.body.inputs.map((i) => `${TransactionHash.toHex(i.transactionId)}#${Number(i.index)}`));
+      expect(pool.filter((u) => !spentNow.has(`${u.txHash}#${u.outputIndex}`) && !Object.keys(u.assets).length)).toEqual([]);
+    }
     const spent = new Set(tx.body.inputs.map((i) => `${TransactionHash.toHex(i.transactionId)}#${Number(i.index)}`));
     pool = [
       ...pool.filter((u) => !spent.has(`${u.txHash}#${u.outputIndex}`)),
       ...tx.body.outputs
         .map((out, index) => ({ out, index }))
-        .filter(({ out }) => Address.toBech32(out.address) === wallet.changeAddress)
+        .filter(({ index }) => changeRefs.has(`${planned.txHash}#${index}`))
         .map(({ out, index }) => ({
           txHash: planned.txHash,
           outputIndex: index,
@@ -278,6 +315,29 @@ describe("planPayout wallet shapes", { timeout: 60_000 }, () => {
     expect(plan.totals.quantity).toBe(recipients.reduce((s, x) => s + BigInt(x.payout), 0n));
     expect(plan.totals.recipientLovelace).toBeGreaterThan(0n);
   });
+
+  it("token payout from 400 small NFT-heavy UTxOs (no ADA-only UTxO) stays fast", () => {
+    const r = rng(6);
+    const w = walletWithKeys(r, 1);
+    const token = `${policy(r)}${Buffer.from("DROP").toString("hex")}`;
+    // 8000 assets in all: building their change through Assets.fromRecord took minutes.
+    const utxos = Array.from({ length: 400 }, (_, i) => {
+      const own = policy(r);
+      const assets: PlannerAssets = {};
+      for (let j = 0; j < 20; j++) assets[`${own}${r.hex(14)}`] = 1n;
+      if (i % 3 === 0) assets[token] = 1000n;
+      return utxo(r, w.address(0), ada(3), assets);
+    });
+    const wallet: Wallet = { utxos, changeAddress: w.address(0), keys: w.map };
+    const recipients = makeRecipients(r, 200, () => r.int(100, 600));
+    const params: PlanPayoutParams = { utxos, changeAddress: wallet.changeAddress, protocolParams: PP, recipients, tokenUnit: token, devFee: DEV_FEE(r) };
+    const started = performance.now();
+    const plan = planPayout(params);
+    const seconds = (performance.now() - started) / 1000;
+    checkPlan("400 NFT-heavy UTxOs (8000 assets), token payout", plan, params, wallet);
+    expect(plan.txs.some((t) => t.change.length > 2)).toBe(true);
+    expect(seconds, "planning time (s)").toBeLessThan(45);
+  });
 });
 
 describe("planPayout properties on generated wallets", { timeout: 60_000 }, () => {
@@ -301,8 +361,13 @@ describe("planPayout properties on generated wallets", { timeout: 60_000 }, () =
       const recipients = isToken
         ? makeRecipients(r, count, () => Math.max(1, Math.floor(Number(tokenTotal) / count / 2)))
         : makeRecipients(r, count, () => Math.max(1, Math.floor((Number(lovelaceTotal) / count) * 0.6) - r.int(0, 300_000)));
-      // Some already paid, some below the minimum: both skipped.
+      // Some already paid, some below the minimum (both skipped), one paid at the change address.
       if (recipients.length > 3) recipients[1].txHash = "ab".repeat(32);
+      if (!isToken && recipients.length > 5) {
+        recipients[2].payout = r.int(0, MIN_LOVELACES_PER_WALLET - 1);
+        recipients[4].payout = -1;
+      }
+      if (recipients.length > 6 && r.next() < 0.5) recipients[6].address = w.address(0);
       const wallet: Wallet = { utxos, changeAddress: w.address(0), keys: w.map };
       const params: PlanPayoutParams = {
         utxos,
@@ -330,7 +395,7 @@ describe("planPayout properties on generated wallets", { timeout: 60_000 }, () =
   }
 });
 
-describe("planPayout errors and rules", () => {
+describe("planPayout errors and rules", { timeout: 60_000 }, () => {
   const r = rng(9);
   const w = walletWithKeys(r, 1);
   const base = (over: Partial<PlanPayoutParams> = {}): PlanPayoutParams => ({
@@ -457,6 +522,16 @@ describe("planPayout errors and rules", () => {
     expect(planPayout(base()).txs[0].dustToFee).toBe(0n);
   });
 
+  it("adds an input to carry a sub-min remainder instead of burning it as fee", () => {
+    const k = makeKey(r);
+    const utxos = [utxo(r, w.address(0), ada(10)), utxo(r, w.address(0), ada(5))];
+    const plan = planPayout(base({ utxos, recipients: [{ stakeKey: "stake1carry" as StakeKey, address: baseAddress(k), payout: 9_500_000 }] }));
+    const tx = plan.txs[0];
+    expect(tx.inputs).toHaveLength(2);
+    expect(tx.dustToFee).toBe(0n);
+    expect(tx.fee).toBeLessThan(BigInt(PP.minFeeA) * BigInt(tx.size + SIZE_MARGIN_BYTES + 80) + BigInt(PP.minFeeB));
+  });
+
   it("pays when only folding a sub-min remainder into the fee works (inputs run out)", () => {
     // B holds an NFT and exactly its min UTxO at a (shorter) enterprise address. As change at the
     // base change address it needs more, so adding B can't help: A's small remainder goes to the fee.
@@ -510,13 +585,133 @@ describe("planPayout errors and rules", () => {
     expect(Transaction.fromCBORHex(plan.txs[0].cbor).body.ttl).toBe(123_456_789n);
   });
 
+  it("pays everyone left when only n − 1 recipients run short of ADA (token change needs its own min ADA)", () => {
+    // Recipients on enterprise addresses (small min ADA); token change at the base change
+    // address needs more min ADA than one such recipient frees. Funded to the exact amount
+    // paying everyone in one TX needs, all but one recipient is short while all of them fit.
+    const token = `${policy(r)}${Buffer.from("DROP").toString("hex")}`;
+    const rr = rng(77);
+    const recipients = makeRecipients(rr, 260, () => 1000, { enterpriseShare: 1 });
+    const wallet = (lovelace: bigint, list: PayoutRecipient[]) =>
+      base({
+        tokenUnit: token,
+        recipients: list,
+        utxos: [{ ...utxo(rr, w.address(0), lovelace, { [token]: BigInt(list.length * 1000) }), txHash: "ee".repeat(32), outputIndex: 0 }],
+      });
+    // N = one more than the planner's first guess (size limit / output bytes), so it probes N − 1.
+    const sizing = preparePlan(wallet(ada(10_000), recipients));
+    const N = Math.floor((sizing.ctx.sizeLimit - 400) / sizing.queue[0].outputBytes) + 1;
+    const plain = recipients.slice(0, N);
+    const rich = preparePlan(wallet(ada(10_000), plain));
+    const all = buildPayoutTx(rich.ctx, rich.pool, rich.queue);
+    if (!all.ok) throw new Error(`all ${N} recipients should fit in one TX: ${all.reason}`);
+    const exact = all.tx.payments.reduce((s, p) => s + p.lovelace, 0n) + all.tx.fee;
+    const tight = preparePlan(wallet(exact, plain));
+    expect(buildPayoutTx(tight.ctx, tight.pool, tight.queue).ok).toBe(true);
+    const nMinus1 = buildPayoutTx(tight.ctx, tight.pool, tight.queue.slice(0, N - 1));
+    expect(!nMinus1.ok && nMinus1.reason).toBe("ada");
+    const plan = planPayout(wallet(exact, plain));
+    expect(plan.txs).toHaveLength(1);
+    expect(plan.txs[0].recipients).toHaveLength(N);
+  });
+
+  it("prefers one large UTxO over hundreds of small ones when it frees more ADA", () => {
+    const nft = `${policy(r)}${r.hex(8)}`;
+    const small = Array.from({ length: 700 }, () => utxo(r, w.address(0), ada(1.5)));
+    const big = utxo(r, w.address(0), ada(10_000), { [nft]: 1n });
+    const plan = planPayout(base({ utxos: [...small, big], recipients: makeRecipients(r, 1, () => 1_000_000_000) }));
+    expect(plan.txs[0].inputs).toEqual([big]);
+
+    const token = `${policy(r)}${r.hex(4)}`;
+    const crumbs = Array.from({ length: 600 }, () => utxo(r, w.address(0), ada(1.3), { [token]: 10n }));
+    const hoard = utxo(r, w.address(0), ada(50), { [token]: 1_000_000n, [nft]: 1n });
+    const tokenPlan = planPayout(base({ tokenUnit: token, utxos: [...crumbs, hoard], recipients: makeRecipients(r, 1, () => 5000) }));
+    expect(tokenPlan.txs[0].inputs).toEqual([hoard]);
+  });
+
+  it("reports an ADA shortfall that, once added, is enough", () => {
+    const k = makeKey(r);
+    const shortfallOf = (params: PlanPayoutParams) => {
+      const error = code(() => planPayout(params)) as PayoutPlanError;
+      expect(error.code).toBe("INSUFFICIENT_ADA");
+      return error.lovelaceShortfall!;
+    };
+    const cases: [PlannerUtxo[], number][] = [
+      // Passes the up-front check; the fee and the NFT's change min ADA tip it over.
+      [[utxo(r, w.address(0), ada(100), { [`${policy(r)}${r.hex(6)}`]: 1n })], 99_500_000],
+      // The remainder is below min UTxO and the fee alone is a little short.
+      [[utxo(r, w.address(0), ada(10))], 9_840_000],
+    ];
+    for (const [utxos, payout] of cases) {
+      const recipients = [{ stakeKey: "stake1short" as StakeKey, address: baseAddress(k), payout }];
+      const shortfall = shortfallOf(base({ utxos, recipients }));
+      // Tight: within one input's fee of the true gap, not the min UTxO of a change output.
+      expect(shortfall).toBeLessThan(ada(0.9));
+      const topUp = utxo(r, w.address(0), shortfall);
+      const plan = planPayout(base({ utxos: [...utxos, topUp], recipients }));
+      expect(plan.txs).toHaveLength(1);
+    }
+    expect(shortfallOf(base({ utxos: [utxo(r, w.address(0), ada(10))], recipients: [{ stakeKey: "stake1short" as StakeKey, address: baseAddress(k), payout: 9_840_000 }] }))).toBeLessThan(ada(0.05));
+  });
+
+  it("rejects an out-of-range TTL and malformed containers with INVALID_INPUT", () => {
+    for (const ttl of [-1n, 2n ** 64n, 5 as unknown as bigint]) {
+      expect((code(() => planPayout(base({ ttl }))) as PayoutPlanError).code).toBe("INVALID_INPUT");
+    }
+    expect(planPayout(base({ ttl: 2n ** 64n - 1n })).txs).toHaveLength(1);
+    const good = base();
+    const broken: Partial<PlanPayoutParams>[] = [
+      { utxos: [{ ...good.utxos[0], assets: undefined as unknown as PlannerAssets }] },
+      { utxos: [{ ...good.utxos[0], address: undefined as unknown as string }] },
+      { utxos: null as unknown as PlannerUtxo[] },
+      { recipients: null as unknown as PayoutRecipient[] },
+      { recipients: [null as unknown as PayoutRecipient] },
+      { devFee: { address: undefined as unknown as string, stakeKey: "stake1x" as StakeKey, lovelace: 3_000_000 } },
+    ];
+    for (const over of broken) {
+      const error = code(() => planPayout(base(over)));
+      expect(error).toBeInstanceOf(PayoutPlanError);
+      expect((error as PayoutPlanError).code).toBe("INVALID_INPUT");
+    }
+  });
+
+  it("skips zero and negative lovelace payouts like getUnpaidRecipients", () => {
+    const recipients = makeRecipients(r, 3, () => 2_000_000);
+    recipients[0].payout = 0;
+    recipients[1].payout = -5;
+    const plan = planPayout(base({ recipients }));
+    expect(plan.skipped.map((x) => x.reason)).toEqual(["below-min-lovelace", "below-min-lovelace"]);
+    expect(plan.txs[0].recipients.map((x) => x.stakeKey)).toEqual([recipients[2].stakeKey]);
+  });
+
+  it("computes value and output sizes exactly as Evolution serializes them", () => {
+    const rr = rng(55);
+    for (let trial = 0; trial < 40; trial++) {
+      const assets: PlannerAssets = {};
+      const policies = Array.from({ length: rr.int(1, 30) }, () => policy(rr));
+      for (let i = rr.int(0, 300); i > 0; i--) {
+        assets[`${policies[rr.int(0, policies.length - 1)]}${rr.hex(rr.int(0, 32))}`] = rr.bigint(1n, rr.next() < 0.5 ? 30n : 2n ** 64n - 1n);
+      }
+      const lovelace = [0n, 23n, 24n, 255n, 65_536n, 2n ** 32n, 2n ** 64n - 1n][trial % 7];
+      const fast = toEvolutionAssets(lovelace, assets);
+      const reference = Assets.fromRecord({ ...assets, lovelace });
+      const hex = (a: Assets.Assets) => Buffer.from(Assets.toCBORBytes(a, CBOR.CANONICAL_OPTIONS)).toString("hex");
+      expect(hex(fast)).toBe(hex(reference));
+      expect(valueSize(lovelace, assets)).toBe(Assets.toCBORBytes(reference).length);
+      const address = Address.fromBech32(trial % 2 ? w.address(0) : enterpriseAddress(w.keys[0]));
+      const out = new TxOut.TransactionOutput({ address, assets: reference });
+      expect(outputFixedBytes(address) + valueSize(lovelace, assets)).toBe(TxOut.toCBORBytes(out).length);
+      expect(multiAssetBytes(assets) === 0).toBe(Object.keys(assets).length === 0);
+    }
+  });
+
   it("splits change groups to fit maxValueSize exactly as serialized", () => {
     const p = policy(r);
     const assets: PlannerAssets = {};
     for (let i = 0; i < 400; i++) assets[`${p}${r.hex(r.int(0, 32))}`] = r.bigint(1n, 2n ** 40n);
     const groups = splitAssetsByValueSize(assets, PP.maxValueSize);
     expect(groups.length).toBeGreaterThan(1);
-    for (const g of groups) expect(valueSize(2n ** 64n - 1n, g)).toBeLessThanOrEqual(PP.maxValueSize);
+    for (const g of groups) expect(Assets.toCBORBytes(Assets.fromRecord({ ...g, lovelace: 2n ** 64n - 1n })).length).toBeLessThanOrEqual(PP.maxValueSize);
     const merged: PlannerAssets = Object.assign({}, ...groups);
     expect(merged).toEqual(Object.fromEntries(Object.entries(assets).filter(([, q]) => q > 0n)));
   });

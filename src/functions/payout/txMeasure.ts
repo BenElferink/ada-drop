@@ -3,11 +3,14 @@
  * Pure: no wallet, browser or network.
  */
 import * as Address from "@evolution-sdk/evolution/Address";
+import * as AssetName from "@evolution-sdk/evolution/AssetName";
 import * as Assets from "@evolution-sdk/evolution/Assets";
 import * as BootstrapWitness from "@evolution-sdk/evolution/BootstrapWitness";
 import * as CBOR from "@evolution-sdk/evolution/CBOR";
 import * as Credential from "@evolution-sdk/evolution/Credential";
 import * as Ed25519Signature from "@evolution-sdk/evolution/Ed25519Signature";
+import * as MultiAsset from "@evolution-sdk/evolution/MultiAsset";
+import * as PolicyId from "@evolution-sdk/evolution/PolicyId";
 import * as Transaction from "@evolution-sdk/evolution/Transaction";
 import * as TransactionBody from "@evolution-sdk/evolution/TransactionBody";
 import * as TransactionHash from "@evolution-sdk/evolution/TransactionHash";
@@ -121,8 +124,27 @@ const parseAddressUncached = (address: string): ParsedAddress | null => {
 // Values and outputs
 // ---------------------------------------------------------------------------
 
-export const toEvolutionAssets = (lovelace: bigint, assets: PlannerAssets): Assets.Assets =>
-  Assets.fromRecord({ ...assets, lovelace });
+/**
+ * Builds Evolution assets directly from their maps. `Assets.fromRecord` merges one unit at a time
+ * and takes ~0.9 ms per asset (hundreds of ms for an NFT-heavy change output); this is linear.
+ */
+export const toEvolutionAssets = (lovelace: bigint, assets: PlannerAssets): Assets.Assets => {
+  const units = Object.keys(assets).sort(compareUnits);
+  if (!units.length) return Assets.fromLovelace(lovelace);
+  const byPolicy = new Map<string, Map<AssetName.AssetName, bigint>>();
+  const map = new Map<PolicyId.PolicyId, Map<AssetName.AssetName, bigint>>();
+  for (const unit of units) {
+    const policyHex = unitPolicy(unit);
+    let names = byPolicy.get(policyHex);
+    if (!names) {
+      names = new Map();
+      byPolicy.set(policyHex, names);
+      map.set(new PolicyId.PolicyId({ hash: hexToBytes(policyHex) }), names);
+    }
+    names.set(new AssetName.AssetName({ bytes: hexToBytes(unit.slice(56)) }), assets[unit]);
+  }
+  return Assets.withMultiAsset(lovelace, new MultiAsset.MultiAsset({ map }));
+};
 
 export const makeOutput = (
   address: Address.Address,
@@ -134,8 +156,41 @@ export const makeOutput = (
 export const outputSize = (output: TxOut.TransactionOutput): number =>
   TxOut.toCBORBytes(output, MEASURE_CODEC).length;
 
+/** Serialized size of a value as Evolution encodes it (used by the plan self-check). */
+export const encodedValueSize = (assets: Assets.Assets): number =>
+  Assets.toCBORBytes(assets, VALUE_MEASURE_CODEC).length;
+
+/**
+ * Bytes a value's native assets add to it: with assets a value is `[coin, { policy: { name: qty } }]`,
+ * so this is the array header plus the multi-asset map (0 for an ADA-only value, which is a bare
+ * coin). Exact for definite-length minimal CBOR; tests compare it with Evolution's encoding.
+ */
+export const multiAssetBytes = (assets: PlannerAssets): number => {
+  const policies = new Map<string, { count: number; bytes: number }>();
+  for (const unit of Object.keys(assets)) {
+    const policy = unitPolicy(unit);
+    const nameLen = unitNameLen(unit);
+    const entry = policies.get(policy) ?? { count: 0, bytes: 0 };
+    entry.count++;
+    entry.bytes += cborHeadLen(nameLen) + nameLen + cborHeadLen(assets[unit]);
+    policies.set(policy, entry);
+  }
+  if (!policies.size) return 0;
+  let bytes = 1 + cborHeadLen(policies.size);
+  for (const { count, bytes: names } of policies.values()) bytes += 30 + cborHeadLen(count) + names;
+  return bytes;
+};
+
+/** Serialized size of a value: its coin plus its native assets. */
 export const valueSize = (lovelace: bigint, assets: PlannerAssets): number =>
-  Assets.toCBORBytes(toEvolutionAssets(lovelace, assets), VALUE_MEASURE_CODEC).length;
+  cborHeadLen(lovelace) + multiAssetBytes(assets);
+
+/**
+ * Bytes of an output to `address` other than its value. Outputs without datum or script ref are
+ * encoded `[address, value]`, so this does not depend on the value.
+ */
+export const outputFixedBytes = (address: Address.Address): number =>
+  outputSize(makeOutput(address, 0n, {})) - cborHeadLen(0n);
 
 /** `coinsPerUtxoByte * (160 + serialized output size)`. */
 export const minUtxoOf = (
@@ -144,25 +199,27 @@ export const minUtxoOf = (
 ): bigint => params.coinsPerUtxoByte * (MIN_UTXO_OVERHEAD_BYTES + BigInt(outputSize(output)));
 
 /**
- * Smallest lovelace this output can hold, at the fixed point where the lovelace field's own
- * encoding is counted. Never below `floor`.
+ * Smallest lovelace an output can hold when everything but its coin takes `fixedBytes`: the fixed
+ * point where the coin's own encoding is counted.
  */
-export const minLovelaceFor = (
-  address: Address.Address,
-  assets: PlannerAssets,
-  params: PlannerProtocolParams,
-  floor = 0n,
-): bigint => {
-  let lovelace = floor;
+export const minLovelaceForBytes = (fixedBytes: number, params: PlannerProtocolParams): bigint => {
+  let lovelace = 0n;
   for (let i = 0; i < 8; i++) {
-    const required = minUtxoOf(makeOutput(address, lovelace, assets), params);
+    const required = params.coinsPerUtxoByte * (MIN_UTXO_OVERHEAD_BYTES + BigInt(fixedBytes + cborHeadLen(lovelace)));
     if (lovelace >= required) return lovelace;
     lovelace = required;
   }
   throw new Error("min UTxO did not converge");
 };
 
-const cborHeadLen = (n: number | bigint): number => {
+/** Smallest lovelace an output to `address` holding `assets` can carry. */
+export const minLovelaceFor = (
+  address: Address.Address,
+  assets: PlannerAssets,
+  params: PlannerProtocolParams,
+): bigint => minLovelaceForBytes(outputFixedBytes(address) + multiAssetBytes(assets), params);
+
+export const cborHeadLen = (n: number | bigint): number => {
   const v = BigInt(n);
   if (v < 24n) return 1;
   if (v < 0x100n) return 2;
@@ -363,4 +420,4 @@ export const bodyHash = (body: TransactionBody.TransactionBody): string =>
 export const txHashOfCbor = (cbor: string): string =>
   TransactionHash.toHex(TransactionBody.toHashFromBytes(Transaction.extractBodyBytes(hexToBytes(cbor))));
 
-const hexToBytes = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (b) => parseInt(b, 16));
+export const hexToBytes = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (b) => parseInt(b, 16));
