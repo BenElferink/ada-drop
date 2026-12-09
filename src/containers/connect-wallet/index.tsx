@@ -63,7 +63,6 @@ export const ConnectWallet = () => {
       await connectAsync(walletId)
     } catch (e) {
       setError(e)
-      toast({ unique: true, tone: 'danger', title: extractError(e).message })
     } finally {
       setPendingWalletId('')
     }

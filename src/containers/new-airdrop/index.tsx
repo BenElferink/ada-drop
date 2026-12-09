@@ -1,6 +1,6 @@
 import React, { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { useWallet } from '@ada-anvil/weld/react'
+import { useConnectedWalletKey } from '@/containers/connect-wallet/weld'
 import { useKeyDown } from '@/hooks/useKeyDown'
 import { INIT_AIRDROP_SETTINGS } from '@/constants'
 import { HoldersJourney } from './journeys/holders'
@@ -30,7 +30,7 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
   // the console surfaces follow the page's theme
   const { theme } = useTheme()
   // Still subscribed so this re-renders on wallet changes exactly as before #69 (the removed default trigger read it).
-  useWallet()
+  useConnectedWalletKey()
 
   const [isOpen, setIsOpen] = useState(false)
   const toggleIsOpen = () => setIsOpen((prev) => !prev)

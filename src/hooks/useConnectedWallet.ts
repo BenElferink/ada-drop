@@ -54,7 +54,7 @@ export const useConnectedWallet = (): UseConnectedWallet => {
   const stakeKey = useStakeKey()
   const walletKey = useConnectedWalletKey()
   const connected = !!walletKey
-  const { tokens, addTokens, setAssets } = useWalletStore()
+  const { tokens, addTokens, setAssets, resetForWallet } = useWalletStore()
   const [isFetching, setIsFetching] = useState(false)
 
   const refetch = useCallback(
@@ -63,8 +63,10 @@ export const useConnectedWallet = (): UseConnectedWallet => {
       setIsFetching(true)
       try {
         const assets = await (await getMeshWallet(walletKey)).getAssets()
+        if (useWalletStore.getState().walletKey !== walletKey) return
         setAssets(assets)
-        addTokens(await fetchTokens(assets))
+        const fetched = await fetchTokens(assets)
+        if (useWalletStore.getState().walletKey === walletKey) addTokens(fetched)
       } catch (error) {
         console.error(error)
       }
@@ -73,6 +75,11 @@ export const useConnectedWallet = (): UseConnectedWallet => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [walletKey]
   )
+
+  // another wallet (or none) is connected: the previous wallet's tokens and assets no longer apply
+  useEffect(() => {
+    resetForWallet(walletKey)
+  }, [walletKey, resetForWallet])
 
   useEffect(() => {
     if (connected && !tokens.length) refetch()
