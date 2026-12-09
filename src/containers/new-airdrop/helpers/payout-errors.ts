@@ -17,6 +17,11 @@ export const describePayoutError = (
   const ada = (lovelace: bigint) => `${ADA['SYMBOL']}${prettyNumber(Math.ceil(formatTokenAmountFromChain(Number(lovelace), ADA['DECIMALS'], false) * 100) / 100)}`
   const tokens = (q: bigint) => prettyNumber(formatTokenAmountFromChain(Number(q), token.decimals, false), token.decimals)
 
+  // the page refused to send a TX it couldn't save first (see PayoutSession.onSubmit)
+  for (let c: unknown = errorCause, depth = 0; c && typeof c === 'object' && depth < 5; c = (c as { cause?: unknown }).cause, depth += 1) {
+    if ((c as { name?: unknown }).name === 'PayoutNotSavedError') return { title: "Progress couldn't be saved", message: error }
+  }
+
   switch (errorCode) {
     case 'USER_DECLINED':
       return { title: 'Signing declined', message: `Your wallet said: “${error.replace(/[.\s]+$/, '')}”. Nothing more was sent; Sign all to try again.` }

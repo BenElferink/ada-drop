@@ -7,20 +7,28 @@ import { MAINNET_PROTOCOL_PARAMS as PP } from '@/functions/payout/fixtures/mainn
 import { createMockLedger, testWallet, type MockWalletOptions } from '@/functions/payout/fixtures/mockCip30Ledger'
 import { ada, makeRecipients, rng } from '@/functions/payout/fixtures/plannerWallets'
 import { runBatchedPayout, type RunBatchedPayoutParams } from '@/functions/payout'
-import { createPayoutSession } from './payout-session'
+import { createPayoutSession, PayoutNotSavedError } from './payout-session'
 import { observePayoutWallet } from './payout-wallet'
 import { payoutStoreKey } from './payout-store'
 
-const CREATOR = 'stake_test1creator'
 const TIP = 150_000_000
 
 let store: Map<string, string>
+let refuseWrites = false
 beforeEach(() => {
   store = new Map()
+  refuseWrites = false
   vi.stubGlobal('localStorage', {
     getItem: (k: string) => store.get(k) ?? null,
-    setItem: (k: string, v: string) => void store.set(k, v),
+    setItem: (k: string, v: string) => {
+      if (refuseWrites) throw new DOMException('quota', 'QuotaExceededError')
+      store.set(k, v)
+    },
     removeItem: (k: string) => void store.delete(k),
+    key: (i: number) => [...store.keys()][i] ?? null,
+    get length() {
+      return store.size
+    },
   })
 })
 afterEach(() => vi.unstubAllGlobals())
@@ -28,23 +36,24 @@ afterEach(() => vi.unstubAllGlobals())
 const setup = (wallet: Partial<MockWalletOptions> = {}) => {
   const w = testWallet(21, [...Array.from({ length: 30 }, () => ({ lovelace: ada(1.5) })), { lovelace: ada(4_000) }])
   const ledger = createMockLedger({ changeAddress: w.address, keys: [w.key], utxos: w.utxos, ...wallet })
-  const all = makeRecipients(rng(5), 501, () => 2_000_000, { networkId: 0 })
+  const all = makeRecipients(rng(5), 502, () => 2_000_000, { networkId: 0 })
   const dev = all[0]
-  const recipients = all.slice(1)
+  const recipients = all.slice(1, -1)
   const devFee = { address: dev.address, stakeKey: dev.stakeKey, lovelace: 250_000_000 }
-  const key = payoutStoreKey(CREATOR, 'lovelace', recipients)
-  return { ledger, recipients, devFee, key }
+  const key = payoutStoreKey('lovelace', recipients)
+  return { ledger, recipients, devFee, key, spare: all.slice(-1) }
 }
 
 type Ctx = ReturnType<typeof setup>
 
 /** One page load: a session restored from storage, and a run through it (as the payout step does). */
-const pageLoad = (ctx: Ctx, overrides: Partial<RunBatchedPayoutParams> = {}) => {
-  const session = createPayoutSession({ key: ctx.key, recipients: ctx.recipients, devFeeAddress: ctx.devFee.address })
+const pageLoad = (ctx: Ctx, overrides: Partial<RunBatchedPayoutParams> = {}, recipients: PayoutRecipient[] = ctx.recipients) => {
+  const session = createPayoutSession({ key: payoutStoreKey('lovelace', recipients), tokenId: 'lovelace', recipients, devFeeAddress: ctx.devFee.address })
   const run = async () => {
+    session.sync()
     const result = await runBatchedPayout({
       wallet: observePayoutWallet(ctx.ledger.wallet, { onSubmit: session.onSubmit }),
-      recipients: ctx.recipients,
+      recipients,
       tokenId: 'lovelace',
       devFee: ctx.devFee,
       ...session.runParams(),
@@ -141,13 +150,93 @@ describe('payout session: reload safety (#147)', { timeout: 30_000 }, () => {
     expect(reloaded.session.canDiscard()).toBe(false)
   })
 
-  it('another recipient list or token starts clean', () => {
+  it('the key is the token and the list, not the wallet: switching account keeps the progress', async () => {
+    const ctx = setup({ cip103: false, unknownInputs: 'throw', decline: (call) => call === 3 })
+    expect(payoutStoreKey('lovelace', ctx.recipients.slice(1))).not.toBe(ctx.key)
+    expect(payoutStoreKey('abc', ctx.recipients)).not.toBe(ctx.key)
+    expect(payoutStoreKey('lovelace', [...ctx.recipients].reverse())).toBe(ctx.key)
+
+    const first = pageLoad(ctx)
+    first.session.setPayer('stake_test1walletA')
+    await first.run()
+    expect(first.session.payer).toBe('stake_test1walletA')
+    // another account (or a reload with it): the same record, which names the wallet that paid
+    const again = pageLoad(ctx)
+    expect(again.session.payer).toBe('stake_test1walletA')
+    again.session.setPayer('stake_test1walletB')
+    expect(again.session.payer).toBe('stake_test1walletA')
+    expect(again.session.devFeePaid).toBe(true)
+  })
+
+  it('a list that changed after a stop resumes: wallets paid earlier and the fee are not paid again', async () => {
+    const ctx = setup({ cip103: false, unknownInputs: 'throw', decline: (call) => call === 3 })
+    const stopped = await pageLoad(ctx).run()
+    expect(stopped.errorCode).toBe('USER_DECLINED')
+    const paidKeys = new Set(stopped.paidRecipients.map((p) => p.stakeKey))
+    expect(paidKeys.size).toBeGreaterThan(0)
+
+    // a fresh snapshot: one wallet left (an unpaid one), one joined
+    const dropped = ctx.recipients.find((r) => !paidKeys.has(r.stakeKey))!
+    const changed = [...ctx.recipients.filter((r) => r !== dropped), ...ctx.spare]
+    const second = pageLoad(ctx, {}, changed)
+    expect(second.session.resumedFrom?.listChanged).toBe(true)
+    expect(second.session.devFeePaid).toBe(true)
+    expect(store.has(ctx.key)).toBe(false) // the old record is taken in, not left to be found twice
+    const result = await second.run()
+    expect(result.error).toBeUndefined()
+    expect(result.ended).toBe(true)
+    expectEachPaidOnce(ctx, changed)
+    expect(ctx.ledger.paidTo(dropped.address)).toHaveLength(0)
+  })
+
+  it('two tabs on one payout: the second takes in what the first sent before it runs', async () => {
+    const ctx = setup({ cip103: false, unknownInputs: 'throw', decline: (call) => call === 3 })
+    const tabA = pageLoad(ctx)
+    const tabB = pageLoad(ctx) // open before A pays anything
+    expect(tabB.session.resumedFrom).toBeNull()
+    await tabA.run()
+    const result = await tabB.run()
+    expect(result.ended).toBe(true)
+    expectEachPaidOnce(ctx, ctx.recipients)
+  })
+
+  it('a write by one tab keeps what the other tab saved', async () => {
+    const ctx = setup({ cip103: false, unknownInputs: 'throw', decline: (call) => call === 3 })
+    const tabA = pageLoad(ctx)
+    const tabB = pageLoad(ctx)
+    await tabA.run()
+    const paidByA = tabA.session.paid.length
+    tabB.session.setAirdropId('airdrop-b') // B writes without having synced
+    const reloaded = pageLoad(ctx)
+    expect(reloaded.session.paid).toHaveLength(paidByA)
+    expect(reloaded.session.devFeePaid).toBe(true)
+    expect(reloaded.session.airdropId).toBe('airdrop-b')
+  })
+
+  it('an in-flight TX that cannot be read blocks the payout until it could no longer land', () => {
     const ctx = setup()
-    store.set(ctx.key, JSON.stringify({ v: 1, savedAt: Date.now(), paid: [{ stakeKey: 'x', txHash: 'h', quantity: 1 }], devFeePaid: true, unresolvedTxs: [], inFlight: [], airdropId: null, unrecorded: [] }))
-    expect(payoutStoreKey(CREATOR, 'lovelace', ctx.recipients.slice(1))).not.toBe(ctx.key)
-    expect(payoutStoreKey(CREATOR, 'abc', ctx.recipients)).not.toBe(ctx.key)
-    expect(payoutStoreKey(CREATOR, 'lovelace', [...ctx.recipients].reverse())).toBe(ctx.key)
-    const other = createPayoutSession({ key: payoutStoreKey(CREATOR, 'abc', ctx.recipients), recipients: ctx.recipients, devFeeAddress: null })
+    const at = Date.now()
+    store.set(ctx.key, JSON.stringify({ v: 2, savedAt: at, payer: null, paid: [], devFeePaid: false, unresolvedTxs: [], inFlight: [{ txHash: 'ff'.repeat(32), cbor: 'not cbor', at }], airdropId: null, unrecorded: [] }))
+    const reloaded = pageLoad(ctx)
+    expect(reloaded.session.blockedUntil).toBeGreaterThan(at)
+    expect(reloaded.session.canDiscard()).toBe(false)
+  })
+
+  it('a refused save stops the TX before it is sent', async () => {
+    const ctx = setup()
+    const page = pageLoad(ctx)
+    refuseWrites = true
+    const result = await page.run()
+    expect(result.error).toBeDefined()
+    for (const r of ctx.recipients) expect(ctx.ledger.paidTo(r.address)).toHaveLength(0)
+    expect(page.session.saveIssue).toBe('failed')
+    expect(() => page.session.onSubmit('aa'.repeat(32), '')).toThrow(PayoutNotSavedError)
+  })
+
+  it('another token starts clean', () => {
+    const ctx = setup()
+    store.set(ctx.key, JSON.stringify({ v: 2, savedAt: Date.now(), payer: null, paid: [{ stakeKey: ctx.recipients[0].stakeKey, txHash: 'h', quantity: 1 }], devFeePaid: true, unresolvedTxs: [], inFlight: [], airdropId: null, unrecorded: [] }))
+    const other = createPayoutSession({ key: payoutStoreKey('abc', ctx.recipients), tokenId: 'abc', recipients: ctx.recipients, devFeeAddress: null })
     expect(other.resumedFrom).toBeNull()
   })
 })

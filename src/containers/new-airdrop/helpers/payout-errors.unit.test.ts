@@ -35,4 +35,9 @@ describe('describePayoutError (#147)', () => {
   it('falls back to the error itself', () => {
     expect(describePayoutError({ error: 'boom' }, ada)).toEqual({ title: 'Payout stopped', message: 'boom' })
   })
+
+  it('a TX the page refused to send unsaved says so', () => {
+    const cause = Object.assign(new Error('refused'), { name: 'PayoutNotSavedError' })
+    expect(describePayoutError({ error: 'The wallet could not submit …', errorCode: 'SUBMIT_FAILED', errorCause: cause }, ada).title).toBe("Progress couldn't be saved")
+  })
 })

@@ -34,8 +34,24 @@ describe('txConfirmation', () => {
     expect(getData.mock.calls.length).toBeLessThan(70)
   })
 
-  it('stops at once on any other lookup error', async () => {
-    getData.mockRejectedValueOnce(new Error('Blockfrost down'))
-    await expect(txConfirmation('cc', { now, wait })).rejects.toThrow('Blockfrost down')
+  it('retries network errors, rate limits and server errors until it lands', async () => {
+    getData
+      .mockRejectedValueOnce(new Error('Network Error'))
+      .mockRejectedValueOnce(Object.assign(new Error('429'), { response: { status: 429, data: { message: 'Too many requests' } } }))
+      .mockRejectedValueOnce(Object.assign(new Error('503'), { response: { status: 503, data: 'Service Unavailable' } }))
+      .mockResolvedValueOnce({ block: 'b2' })
+    await expect(txConfirmation('dd', { now, wait, settleMs: 0 })).resolves.toEqual({ block: 'b2' })
+  })
+
+  it('names the last lookup error when it gives up', async () => {
+    getData.mockImplementation(async () => {
+      throw Object.assign(new Error('502'), { response: { status: 502, data: { message: 'Bad gateway' } } })
+    })
+    await expect(txConfirmation('ee', { now, wait, timeoutMs: 10_000 })).rejects.toThrow(/last lookup error: Bad gateway\)\. Check ee/)
+  })
+
+  it('stops at once on any other lookup error, read from an object body too', async () => {
+    getData.mockRejectedValueOnce(Object.assign(new Error('400'), { response: { status: 400, data: { message: 'Invalid hash' } } }))
+    await expect(txConfirmation('cc', { now, wait })).rejects.toThrow('Invalid hash')
   })
 })

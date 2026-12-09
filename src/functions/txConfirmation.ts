@@ -16,10 +16,27 @@ export type TxConfirmationOptions = {
 
 export const TX_CONFIRMATION_TIMEOUT_MS = 15 * 60 * 1000
 
-/** Waits until the TX is in a block. Throws when the lookup fails, or after `timeoutMs` without it landing. */
+const messageOf = (error: any): string => {
+  const data = error?.response?.data
+  if (typeof data === 'string' && data) return data
+  if (data && typeof data === 'object') return typeof data.message === 'string' ? data.message : JSON.stringify(data)
+  return error?.message || error?.toString() || 'UNKNOWN ERROR'
+}
+
+/** A lookup that may work on the next try: no response (network), rate limited, or a server error. */
+const isTransient = (error: any) => {
+  const status = error?.response?.status
+  return status === undefined || status === 429 || status >= 500
+}
+
+/**
+ * Waits until the TX is in a block. Not indexed yet, network blips, rate limits and server errors
+ * are retried until `timeoutMs`; any other lookup error stops at once.
+ */
 export const txConfirmation = async (txHash: string, options: TxConfirmationOptions = {}): Promise<Transaction> => {
   const { timeoutMs = TX_CONFIRMATION_TIMEOUT_MS, pollMs = 1000, settleMs = 30_000, now = Date.now, wait = sleep } = options
   const deadline = now() + timeoutMs
+  let lastError = ''
 
   for (;;) {
     try {
@@ -30,13 +47,18 @@ export const txConfirmation = async (txHash: string, options: TxConfirmationOpti
         return data
       }
     } catch (error: any) {
-      const errMsg = error?.response?.data || error?.message || error?.toString() || 'UNKNOWN ERROR'
-      // not indexed yet: keep waiting; anything else stops
-      if (errMsg !== `The requested component has not been found. ${txHash}`) throw new Error(errMsg)
+      const errMsg = messageOf(error)
+      // not indexed yet: keep waiting
+      if (errMsg !== `The requested component has not been found. ${txHash}`) {
+        if (!isTransient(error)) throw new Error(errMsg)
+        lastError = errMsg
+      }
     }
 
     if (now() >= deadline) {
-      throw new Error(`Not in a block after ${Math.round(timeoutMs / 60_000)} minutes. Check ${txHash} on an explorer before continuing.`)
+      throw new Error(
+        `Not in a block after ${Math.round(timeoutMs / 60_000)} minutes${lastError ? ` (last lookup error: ${lastError})` : ''}. Check ${txHash} on an explorer before continuing.`,
+      )
     }
     await wait(pollMs)
   }

@@ -31,7 +31,7 @@ import {
 import { deepClone } from "@/functions/deepClone";
 import { describePayoutError } from "../helpers/payout-errors";
 import { createPayoutSession, type PayoutSession } from "../helpers/payout-session";
-import { payoutStoreKey, type PaidBatch } from "../helpers/payout-store";
+import { isExpiredUnresolved, payoutStoreKey, type PaidBatch } from "../helpers/payout-store";
 import { observePayoutWallet } from "../helpers/payout-wallet";
 import { initialTxProgress, isSent, sentTxs, txProgressReducer } from "../helpers/tx-progress";
 import { verifyMinRequiredAda } from "../helpers/verify-min-required-ada";
@@ -126,6 +126,8 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
     const [ranPreFlightChecks, setRanPreFlightChecks] = useState(false);
     const [started, setStarted] = useState(false);
     const [ended, setEnded] = useState(false);
+    /** The history writes after a stopped run: Sign all waits for them. */
+    const [recording, setRecording] = useState(false);
 
     const [processedRecipients, setProcessedRecipients] = useState(
       deepClone(payoutRecipients),
@@ -148,13 +150,21 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
     );
 
     /**
-     * What was paid, and what may still land, for this wallet, token and list: kept in this browser
-     * so a reload resumes the payout instead of paying anyone twice (#147).
+     * What was paid, and what may still land, for this token and list: kept in this browser so a
+     * reload resumes the payout instead of paying anyone twice (#147). Not keyed by the wallet, so
+     * switching account can't hide it; the wallet that paid is kept inside.
      */
-    const storeKey = stakeKey
-      ? payoutStoreKey(stakeKey, defaultData.tokenId, payoutRecipients)
-      : null;
+    const storeKey = useMemo(
+      () => payoutStoreKey(defaultData.tokenId, payoutRecipients),
+      [defaultData.tokenId, payoutRecipients],
+    );
     const [session, setSession] = useState<PayoutSession | null>(null);
+    const devFeePaid = !!session?.devFeePaid;
+    /** This payout's TXs came from another wallet: only that wallet may continue it. */
+    const otherPayer =
+      session?.payer && stakeKey && session.payer !== stakeKey ? session.payer : null;
+    /** An earlier TX this page can't read may still land until then. */
+    const blockedUntil = session?.isBlocked() ? session.blockedUntil : 0;
     /** Server-side airdrop record for this run — created with the first paid batch. */
     const airdropIdRef = useRef<string | null>(null);
     /** Batch recordings run one after another, in the background of the payout. */
@@ -164,9 +174,10 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
     const startedRef = useRef(false);
 
     const openSession = useCallback(
-      (key: string | null) => {
+      (key: string) => {
         const next = createPayoutSession({
           key,
+          tokenId: defaultData.tokenId,
           recipients: payoutRecipients,
           devFeeAddress: WALLETS["ADDRESSES"]["DEV"],
         });
@@ -176,10 +187,9 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
         setProcessedRecipients((prev) => withPaid(prev, next.paid));
         return next;
       },
-      [payoutRecipients],
+      [payoutRecipients, defaultData.tokenId],
     );
 
-    // once the paying wallet is known (and again if it changes before the payout starts)
     useEffect(() => {
       if (!startedRef.current) openSession(storeKey);
     }, [storeKey, openSession]);
@@ -262,9 +272,11 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
 
         if (!!lovelaces) {
           setTimeout(() => {
+            // a resumed payout: only what is left has to be covered
+            const unpaid = processedRecipients.filter(({ txHash }) => !txHash);
             const { isError: balanceErr, missingBalance } =
               verifyMinRequiredBalance(
-                processedRecipients,
+                unpaid,
                 tokens,
                 defaultData.tokenId,
               );
@@ -283,10 +295,9 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
               });
             } else {
               const isLovelace = defaultData.tokenId === "lovelace";
-              const devFeeAda = formatTokenAmountFromChain(
-                devFee,
-                ADA["DECIMALS"],
-              );
+              const devFeeAda = devFeePaid
+                ? 0
+                : formatTokenAmountFromChain(devFee, ADA["DECIMALS"]);
 
               const {
                 isError: adaErr,
@@ -294,7 +305,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
                 ownedAda,
                 missingAda,
               } = verifyMinRequiredAda(
-                processedRecipients,
+                unpaid,
                 lovelaces,
                 isLovelace,
               );
@@ -317,7 +328,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
               } else {
                 const hasRecipientsWithLessThanMinimumLovelaces =
                   defaultData.tokenId === "lovelace" &&
-                  processedRecipients.some(
+                  unpaid.some(
                     (recipient) => recipient.payout < MIN_LOVELACES_PER_WALLET,
                   );
 
@@ -351,6 +362,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       lovelaces,
       tokens,
       devFee,
+      devFeePaid,
       processedRecipients,
       defaultData,
     ]);
@@ -369,8 +381,10 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       setPreviewError(null);
       void (async () => {
         const params = session.runParams();
-        // Wallets in a TX that may still land are checked when the payout starts, not planned now.
-        const pending = session.unresolvedTxs.flatMap((u) => u.recipients.map((r) => r.stakeKey));
+        // Wallets in a TX that may still land are checked when the payout starts, not planned now;
+        // one past its TTL can't land, and the payout plans its wallets again (as runBatchedPayout does).
+        const live = session.unresolvedTxs.filter((u) => !isExpiredUnresolved(u));
+        const pending = live.flatMap((u) => u.recipients.map((r) => r.stakeKey));
         // let the "Planning" state paint before the (synchronous) planner runs
         await new Promise((resolve) => setTimeout(resolve, 0));
         const result = await previewPayout({
@@ -379,7 +393,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           tokenId: defaultData.tokenId,
           paidStakeKeys: new Set([...(params.paidStakeKeys ?? []), ...pending]),
           paidRecipients: params.paidRecipients,
-          devFeePaid: params.devFeePaid || session.unresolvedTxs.some((u) => u.devFee),
+          devFeePaid: params.devFeePaid || live.some((u) => u.devFee),
           devFee: devFeeParams,
         });
         if (seq !== previewSeq.current) return;
@@ -485,20 +499,12 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       [recordBatch, session],
     );
 
-    const runPayout = useCallback(async (): Promise<void> => {
-      setAllowPreFlightChecks(false);
-      setStarted(true);
-      startedRef.current = true;
-      setStatus({ type: StatusType.Info, title: "", message: "" });
-
-      const walletPromise = getPayoutWallet();
-      if (!walletPromise || !session) {
-        setStatus({ type: StatusType.Error, title: "", message: "Connect your wallet to run the payout" });
-        setStarted(false);
-        startedRef.current = false;
-        return;
-      }
-
+    const runLocked = useCallback(async (
+      walletPromise: Promise<PayoutWallet>,
+      session: PayoutSession,
+      recipients: PayoutRecipient[],
+    ): Promise<void> => {
+      setProcessedRecipients(recipients);
       setStatus({
         type: StatusType.Info,
         title: "Planning",
@@ -515,7 +521,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
 
       const result = await runBatchedPayout({
         wallet,
-        recipients: processedRecipients,
+        recipients,
         tokenId: defaultData.tokenId,
         ...session.runParams(),
         devFee: devFeeParams,
@@ -579,14 +585,17 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           title,
           message: `${message}${partialNote}`,
         });
-        setStarted(false);
-        startedRef.current = false;
 
+        // Sign all waits for the history writes, so a second run can't start a second record
+        setRecording(true);
         await finishRecording(!!result.ended);
+        setRecording(false);
         if (result.ended) {
           session.finish();
           setEnded(true);
         }
+        setStarted(false);
+        startedRef.current = false;
         return;
       }
 
@@ -607,13 +616,72 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       setEnded(true);
     }, [
       defaultData,
-      processedRecipients,
       devFeeParams,
-      getPayoutWallet,
-      session,
       tokenInfo,
       queueRecordBatch,
       finishRecording,
+    ]);
+
+    const runPayout = useCallback(async (): Promise<void> => {
+      setAllowPreFlightChecks(false);
+      setStarted(true);
+      startedRef.current = true;
+      setStatus({ type: StatusType.Info, title: "", message: "" });
+
+      const walletPromise = getPayoutWallet();
+      if (!walletPromise || !session) {
+        setStatus({ type: StatusType.Error, title: "", message: "Connect your wallet to run the payout" });
+        setStarted(false);
+        startedRef.current = false;
+        return;
+      }
+
+      // a preview still being planned must not reset the TX rows of this run
+      previewSeq.current += 1;
+      setPlanning(false);
+
+      const refuse = (message: string) => {
+        setStatus({ type: StatusType.Error, title: "", message });
+        setStarted(false);
+        startedRef.current = false;
+      };
+      if (!stakeKey) return refuse("Connect your wallet to run the payout");
+
+      const run = async () => {
+        // take in what another tab of this payout sent meanwhile
+        session.sync();
+        if (session.payer && session.payer !== stakeKey) {
+          refuse("This payout was sent from another wallet. Switch back to it to continue.");
+          return;
+        }
+        if (session.isBlocked()) {
+          refuse(`An earlier transaction can't be checked. Continue after about ${timeOf(session.blockedUntil)}.`);
+          return;
+        }
+        session.setPayer(stakeKey);
+        await runLocked(walletPromise, session, withPaid(processedRecipients, session.paid));
+      };
+
+      // one run per payout across this browser's tabs (and a closed modal whose run goes on)
+      const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+      if (!locks) return run();
+      let ran = false;
+      await locks.request(`ada-drop:payout-run:${storeKey}`, { ifAvailable: true }, async (lock) => {
+        if (!lock) return;
+        ran = true;
+        await run();
+      });
+      if (!ran)
+        refuse(
+          "This payout is already running in another window or tab. Let it finish there, then reload this page.",
+        );
+    }, [
+      getPayoutWallet,
+      session,
+      stakeKey,
+      storeKey,
+      processedRecipients,
+      runLocked,
     ]);
 
     const downloadReceipt = useCallback(() => {
@@ -873,7 +941,8 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
     const ada = (lovelace: bigint | number) =>
       `${ADA["SYMBOL"]}${prettyNumber(formatTokenAmountFromChain(Number(lovelace), ADA["DECIMALS"], false))}`;
     const resumed = !ended ? session?.resumedFrom : null;
-    const pendingTxs = !started && !ended ? (session?.unresolvedTxs ?? []) : [];
+    const pendingTxs =
+      !started && !ended ? (session?.unresolvedTxs ?? []).filter((u) => !isExpiredUnresolved(u)) : [];
 
     return (
       <>
@@ -924,12 +993,22 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
                 )
               }
               loading={started}
-              disabled={!ranPreFlightChecks || planning || started || ended}
+              disabled={
+                !ranPreFlightChecks ||
+                planning ||
+                started ||
+                ended ||
+                recording ||
+                !!otherPayer ||
+                !!blockedUntil
+              }
               onClick={() => {
                 runPayout();
               }}
             >
-              {!started
+              {recording
+                ? "Saving…"
+                : !started
                 ? planTxCount > 1
                   ? `Sign all (${planTxCount} TXs)`
                   : "Sign all"
@@ -958,9 +1037,35 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
               ) : undefined
             }
           >
-            {`Saved ${new Date(resumed.savedAt).toLocaleString()}: ${resumed.paid} wallet(s) already paid${
+            {`Saved ${new Date(resumed.savedAt).toLocaleString()}${
+              resumed.listChanged ? ", for an earlier version of this list" : ""
+            }: ${resumed.paid} wallet(s) already paid${
               session?.devFeePaid ? ", service fee included" : ""
-            }. They won't be paid again.`}
+            }. They won't be paid again.${
+              resumed.listChanged ? " If this is a new airdrop, Start over." : ""
+            }`}
+          </Callout>
+        )}
+
+        {!!otherPayer && !ended && (
+          <Callout className="w-full" tone="danger" title="Started from another wallet">
+            {`This payout was sent from ${truncateStringInMiddle(otherPayer, 7)}. Switch back to that wallet to continue it, so nothing is paid twice.`}
+          </Callout>
+        )}
+
+        {!!blockedUntil && !ended && (
+          <Callout className="w-full" tone="danger" title="An earlier transaction can't be checked">
+            {`A transaction this payout was sending can't be read back, so it's unknown whom it paid. It can no longer land after about ${timeOf(
+              blockedUntil,
+            )}: continue after that, and check the wallets on an explorer before paying them again.`}
+          </Callout>
+        )}
+
+        {!!session?.saveIssue && !ended && (
+          <Callout className="w-full" tone="warn" title="Progress isn't being saved">
+            {session.saveIssue === "failed"
+              ? "This browser refused to save the payout's progress (its storage may be full). Nothing more is sent until it can be saved: free some space for this site, then Sign all again."
+              : "This browser keeps no site storage, so a reload would forget what was paid. Keep this window open until the payout finishes."}
           </Callout>
         )}
 
