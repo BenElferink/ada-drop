@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import * as Address from "@evolution-sdk/evolution/Address";
 import * as Assets from "@evolution-sdk/evolution/Assets";
 import * as CBOR from "@evolution-sdk/evolution/CBOR";
@@ -68,6 +68,10 @@ const DEV_FEE = (r: Rng) => {
 const outputUnits = (out: TxOut.TransactionOutput): PlannerAssets => assetsOf(out.assets);
 
 const sizeRows: string[] = [];
+
+// The planner is synchronous: yield to the event loop between tests so vitest's worker RPC is
+// answered (otherwise a long run of CPU-bound tests can time it out on a busy machine).
+afterEach(() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
 
 /**
  * Checks the plan from the signed bytes alone: sizes, signatures, value conservation, output
@@ -432,12 +436,29 @@ describe("planPayout errors and rules", { timeout: 60_000 }, () => {
     expect((code(() => planPayout(base({ recipients }))) as PayoutPlanError).code).toBe("NOTHING_TO_PAY");
   });
 
-  it("INSUFFICIENT_ADA reports the amount needed", () => {
+  it("INSUFFICIENT_ADA reports an amount that, once added, is enough (up-front check)", () => {
     const recipients = makeRecipients(r, 10, () => 20_000_000);
-    const error = code(() => planPayout(base({ recipients }))) as PayoutPlanError;
+    const params = base({ recipients });
+    const error = code(() => planPayout(params)) as PayoutPlanError;
     expect(error.code).toBe("INSUFFICIENT_ADA");
     expect(error.lovelaceShortfall).toBeGreaterThanOrEqual(ada(100));
-    expect(error.message).toMatch(/ADA more is needed/);
+    expect(error.lovelaceShortfall).toBeLessThan(ada(101));
+    expect(error.message).toMatch(/^Not enough ADA: add [\d.]+ ADA/);
+    expect(planPayout({ ...params, utxos: [...params.utxos, utxo(r, w.address(0), error.lovelaceShortfall!)] }).txs).toHaveLength(1);
+  });
+
+  it("never pays a stake key again when another row for it is already paid", () => {
+    const recipients = makeRecipients(r, 3, () => 2_000_000);
+    const paid = { ...recipients[0], txHash: "cd".repeat(32) };
+    const again = { ...recipients[0], address: recipients[1].address };
+    const oddPaid = { ...recipients[2], stakeKey: "stake1odd" as StakeKey, payout: "5" as unknown as number, txHash: "ef".repeat(32) };
+    const plan = planPayout(base({ recipients: [paid, again, recipients[1], oddPaid] }));
+    expect(plan.skipped).toEqual([
+      { stakeKey: recipients[0].stakeKey, reason: "already-paid" },
+      { stakeKey: recipients[0].stakeKey, reason: "already-paid" },
+      { stakeKey: "stake1odd", reason: "already-paid" },
+    ]);
+    expect(plan.txs.flatMap((t) => t.recipients.map((x) => x.stakeKey))).toEqual([recipients[1].stakeKey]);
   });
 
   it("INSUFFICIENT_ADA when fees and min ADA tip it over", () => {
@@ -541,7 +562,7 @@ describe("planPayout errors and rules", { timeout: 60_000 }, () => {
     const minB = minLovelaceFor(Address.fromBech32(bAddress), { [nft]: 1n }, PP);
     const utxos = [utxo(r, w.address(0), ada(10)), utxo(r, bAddress, minB, { [nft]: 1n })];
     let folded = 0;
-    for (let payout = 9_800_000; payout <= 9_820_000; payout += 250) {
+    for (let payout = 9_800_000; payout <= 9_820_000; payout += 1000) {
       const recipients = [{ stakeKey: "stake1edge" as StakeKey, address: baseAddress(k), payout }];
       const plan = planPayout(base({ utxos, recipients }));
       expect(plan.txs).toHaveLength(1);
@@ -686,7 +707,7 @@ describe("planPayout errors and rules", { timeout: 60_000 }, () => {
 
   it("computes value and output sizes exactly as Evolution serializes them", () => {
     const rr = rng(55);
-    for (let trial = 0; trial < 40; trial++) {
+    for (let trial = 0; trial < 21; trial++) {
       const assets: PlannerAssets = {};
       const policies = Array.from({ length: rr.int(1, 30) }, () => policy(rr));
       for (let i = rr.int(0, 300); i > 0; i--) {

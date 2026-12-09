@@ -56,10 +56,12 @@ const LOVELACE = "lovelace";
 const MAX_U64 = 2n ** 64n - 1n;
 const HEX = /^[0-9a-f]*$/;
 /**
- * Bytes one more input adds (transaction id, index, array growth). A reported ADA shortfall
- * includes the fee for these, since the missing ADA arrives as a new UTxO the TX must spend.
+ * Bytes one more input adds: transaction id, index and array growth (40), plus a vkey witness
+ * (101), since HD wallets often receive the top-up at an address with a new payment key. A
+ * reported ADA shortfall includes the fee for these, since the missing ADA arrives as a new
+ * UTxO the TX must spend.
  */
-const TOP_UP_INPUT_BYTES = 40;
+const TOP_UP_INPUT_BYTES = 40 + 101;
 
 /** One payment output: a recipient or the dev fee. */
 export type PreparedPayment = {
@@ -195,7 +197,10 @@ const evaluate = (
     let feeField = fee;
     let foldedDust = false;
     if (rest > 0n) {
-      if (rest >= adaOnlyMin) {
+      // A separate ADA-only output costs ~65 bytes; fold the rest into the last group instead
+      // when that output alone would push the TX over the limit.
+      const separateFits = !change.length || sizeOf(feeField, change) + ctx.changeFixedBytes + cborHeadLen(rest) + 1 <= ctx.sizeLimit;
+      if (rest >= adaOnlyMin && separateFits) {
         change.push({ lovelace: rest, assets: {}, fixed: ctx.changeFixedBytes });
       } else if (change.length) {
         change[change.length - 1].lovelace += rest;
@@ -477,13 +482,18 @@ export const preparePlan = (input: PlanPayoutParams): PreparedPlan => {
   const queue: PreparedPayment[] = [];
   const seen = new Set<string>();
   for (const r of input.recipients) {
-    if (!isRecord(r) || typeof r.stakeKey !== "string" || typeof r.address !== "string" || typeof r.payout !== "number") {
-      throw invalid("Recipient is malformed (needs stakeKey, address and payout).");
-    }
+    if (!isRecord(r) || typeof r.stakeKey !== "string") throw invalid("Recipient is malformed (needs stakeKey, address and payout).");
+  }
+  // A stake key with any paid row counts as paid: another row for it is not paid again.
+  const paidKeys = new Set(input.recipients.filter((r) => r.txHash && !r.isDev).map((r) => r.stakeKey));
+  for (const r of input.recipients) {
     if (r.isDev) throw invalid("Pass the dev fee as `devFee`, not as a recipient.", r.stakeKey);
-    if (r.txHash) {
+    if (r.txHash || paidKeys.has(r.stakeKey)) {
       skipped.push({ stakeKey: r.stakeKey, reason: "already-paid" });
       continue;
+    }
+    if (typeof r.address !== "string" || typeof r.payout !== "number") {
+      throw invalid("Recipient is malformed (needs stakeKey, address and payout).", r.stakeKey);
     }
     if (tokenUnit === LOVELACE && r.payout < MIN_LOVELACES_PER_WALLET) {
       skipped.push({ stakeKey: r.stakeKey, reason: "below-min-lovelace" });
@@ -518,11 +528,24 @@ export const preparePlan = (input: PlanPayoutParams): PreparedPlan => {
   }
   const minFee = minFeeForSize(0, params);
   if (poolLovelace < outLovelace + minFee) {
-    const shortfall = outLovelace + minFee - poolLovelace;
-    throw new PayoutPlanError("INSUFFICIENT_ADA", `Not enough ADA: at least ${formatAda(shortfall)} ADA more is needed.`, { lovelaceShortfall: shortfall });
+    // Same meaning as the builder's figure: enough to cover payouts and estimated fees.
+    const payments = devPayment ? [devPayment, ...queue] : queue;
+    const shortfall = outLovelace + estimateFees(payments, ctx) + BigInt(params.minFeeA) * BigInt(TOP_UP_INPUT_BYTES) - poolLovelace;
+    throw new PayoutPlanError("INSUFFICIENT_ADA", adaMessage(shortfall), { lovelaceShortfall: shortfall });
   }
   return { ctx, queue, devPayment, pool, skipped };
 };
+
+/** Fees for paying `payments` in full TXs, estimated from their output bytes plus per-TX overhead. */
+const estimateFees = (payments: readonly PreparedPayment[], ctx: BuildContext): bigint => {
+  const { minFeeA, minFeeB } = ctx.params;
+  const bytes = payments.reduce((s, p) => s + p.outputBytes, 0);
+  const txCount = Math.max(1, Math.ceil(bytes / (ctx.sizeLimit - 400)));
+  return BigInt(minFeeA) * BigInt(bytes + ctx.sizeMargin * txCount) + (BigInt(minFeeB) + BigInt(minFeeA) * 400n) * BigInt(txCount);
+};
+
+const adaMessage = (shortfall: bigint) =>
+  `Not enough ADA: add ${formatAda(shortfall)} ADA to cover payouts, min ADA and network fees.`;
 
 /**
  * The error for a TX that can't pay even its first recipient for lack of ADA or tokens. With
@@ -543,17 +566,10 @@ const insufficient = (
   if (all?.reason === "ada") {
     shortfall = all.shortfall;
   } else {
-    const { minFeeA, minFeeB } = ctx.params;
-    const bytes = rest.reduce((s, p) => s + p.outputBytes, 0);
-    const txCount = Math.ceil(bytes / (ctx.sizeLimit - 400));
-    const fees = BigInt(minFeeA) * BigInt(bytes) + (BigInt(minFeeB) + BigInt(minFeeA) * 400n) * BigInt(txCount);
+    const fees = rest.length ? estimateFees(rest, ctx) : 0n;
     shortfall = (one as { shortfall: bigint }).shortfall + rest.reduce((s, p) => s + p.lovelace, 0n) + fees;
   }
-  return new PayoutPlanError(
-    "INSUFFICIENT_ADA",
-    `Not enough ADA: add ${formatAda(shortfall)} ADA to cover payouts, min ADA and network fees.`,
-    { lovelaceShortfall: shortfall },
-  );
+  return new PayoutPlanError("INSUFFICIENT_ADA", adaMessage(shortfall), { lovelaceShortfall: shortfall });
 };
 
 /**
@@ -604,10 +620,17 @@ export const planPayout = (input: PlanPayoutParams): PayoutPlan => {
       ? txs[txs.length - 1].recipients.length
       : Math.floor((ctx.sizeLimit - 400) / (sampleBytes / sample.length));
     const guess = Math.max(1, Math.min(estimate, hiFail - 1));
+    const restBytes = remaining.reduce((s, p) => s + p.outputBytes, 0);
+    const allFitByBytes = restBytes <= ctx.sizeLimit;
     if (tryN(guess)) {
       for (let step = 1; hiFail - lo > 1; step *= 2) {
         if (!tryN(Math.min(lo + step, hiFail - 1))) break;
       }
+    } else if (failures.get(guess)!.reason !== "size" && (guess === N || (allFitByBytes && !tryN(N) && failures.get(N)!.reason !== "size"))) {
+      // Short of ADA or tokens even when paying everyone left in one TX, with every input
+      // selected. Splitting them over more TXs only adds fees, so stop instead of searching.
+      const all = failures.get(N)!;
+      throw insufficient(all, all, [], ctx);
     } else {
       for (let step = 1; hiFail - lo > 1; step *= 2) {
         if (tryN(Math.max(hiFail - step, lo + 1))) break;
@@ -618,8 +641,7 @@ export const planPayout = (input: PlanPayoutParams): PayoutPlan => {
     // leaves token change that needs its own min ADA, which paying everyone left does not. So
     // when the first misfit was short of ADA (not of space), also try paying everyone left.
     const firstMisfit = failures.get(hiFail);
-    const restBytes = remaining.reduce((s, p) => s + p.outputBytes, 0);
-    if (lo < N && firstMisfit && firstMisfit.reason !== "size" && !failures.has(N) && restBytes <= ctx.sizeLimit) tryN(N);
+    if (lo < N && firstMisfit && firstMisfit.reason !== "size" && !failures.has(N) && allFitByBytes) tryN(N);
     if (!best || lo === 0) {
       const one = failures.get(1)!;
       const all = failures.get(N);
