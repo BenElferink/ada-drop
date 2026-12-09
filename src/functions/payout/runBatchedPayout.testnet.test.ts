@@ -30,8 +30,8 @@ if (skip) console.warn("Skipping live preprod payout test: it needs PREPROD_TEST
 const ADDRESSES = 60;
 /** Recipient key indexes start here: clear of the payer (0), other tests (1..5) and the fixture (50). */
 const FIRST_RECIPIENT_KEY = 101;
-/** Rows per address: 180 recipients, so each payout needs a chain of several full TXs. */
-const ROWS_PER_ADDRESS = 3;
+/** Rows per address: 360 recipients, so each payout needs a chain of full TXs (180 ADA outputs fit in one). */
+const ROWS_PER_ADDRESS = 6;
 const PAYOUT_LOVELACE = 1_500_000;
 const PAYOUT_TOKENS = 1_000;
 /** ADA the fixture should hold so both payouts fit next to the ADA locked with its NFTs. */
@@ -69,7 +69,7 @@ const sweepBack = async (wallets: PreprodWallet[], to: string) => {
 };
 
 describe.skipIf(skip)("runBatchedPayout with bulk signing on Cardano preprod", () => {
-  it("pays 180 recipients in ADA and in a token from the fragmented NFT wallet, each chain signed in one signTxs call", async () => {
+  it("pays 360 recipients in ADA and in a token from the fragmented NFT wallet, each chain signed in one signTxs call", async () => {
     if (fundingSource.kind !== "mnemonic") throw new Error("Needs PREPROD_TEST_WALLET_MNEMONIC");
     console.log(`Using chain provider: ${providerName}`);
     const payer = await getPreprodPayer({ provider, source: fundingSource, minLovelace: 20_000_000 });

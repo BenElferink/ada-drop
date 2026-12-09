@@ -9,7 +9,7 @@ Live regression coverage for ADA Drop payouts: the size-measured planner (`planP
 | Workflow | Trigger | What it proves |
 |---|---|---|
 | `.github/workflows/ci.yml` | PR / push to `main` | Planner packing; on a mock CIP-30 ledger: one `signTxs` per chain, no CIP-103, chained-input refusal, submit failure mid-chain, a "failed" submit that landed, decline, resume after reload; each recipient paid exactly once — no chain |
-| `.github/workflows/payout-testnet.yml` | Monthly (1st) + manual | On **preprod**: the fragmented NFT fixture pays 180 recipients in ADA and in a token, each chain signed in one `signTxs` call |
+| `.github/workflows/payout-testnet.yml` | Monthly (1st) + manual | On **preprod**: the fragmented NFT fixture pays 360 recipients in ADA and in a token, each chain signed in one `signTxs` call |
 
 ## Funding: the reusable preprod test wallet
 
@@ -21,7 +21,7 @@ live test pays from a **pre-funded, reusable preprod wallet** whose mnemonic liv
 2. Brings the fragmented NFT fixture (key 50, below) into shape, mints its fungible test token once,
    and tops its ADA up from key 0 when short
 3. Through a test CIP-30 wallet with CIP-103 on the fixture key (`preprodCip30Wallet.testnet.ts`), pays
-   180 recipients (3 rows each for 60 addresses of the **same mnemonic**, key indexes 101–160) 1.5 tADA, then
+   360 recipients (6 rows each for 60 addresses of the **same mnemonic**, key indexes 101–160) 1.5 tADA, then
    1,000 test tokens: each payout is a chain of several full TXs, signed in **one** `signTxs` call
 4. Asserts the chain was one wallet approval, each TX's size ≤ `maxTxSize`, and every address holds
    exactly its rows' payouts, in the TXs recorded for them
