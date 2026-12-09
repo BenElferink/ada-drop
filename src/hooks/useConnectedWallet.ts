@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect } from 'react'
 import api from '@/utils/api'
 import { useWalletStore } from '@/store'
 import type { PopulatedToken } from '@/@types'
@@ -6,7 +6,7 @@ import type { AssetExtended } from '@meshsdk/core'
 import { deepClone } from '@/functions/deepClone'
 import { ADA, CHAIN_API_CONCURRENCY, POPULATED_LOVELACE } from '@/constants'
 import { useWallet } from '@ada-anvil/weld/react'
-import { getMeshWallet, useConnectedWalletKey, useStakeKey } from '@/containers/connect-wallet/weld'
+import { dropMeshWallet, getMeshWallet, useOwnerKey, useStakeKey } from '@/containers/connect-wallet/weld'
 import { chunk, eachLimit, formatTokenAmountFromChain } from '@/functions'
 
 interface UseConnectedWallet {
@@ -52,19 +52,17 @@ const fetchTokens = async (assets?: AssetExtended[]): Promise<PopulatedToken[]> 
 export const useConnectedWallet = (): UseConnectedWallet => {
   const lovelaces = useWallet((s) => (s.isConnected ? s.balanceLovelace : 0)) || 0
   const stakeKey = useStakeKey()
-  const walletKey = useConnectedWalletKey()
-  const connected = !!walletKey
   // switching accounts inside one wallet keeps the wallet key, so the stake address is part of the identity
-  const ownerKey = connected ? `${walletKey}:${stakeKey}` : ''
-  const { tokens, addTokens, setAssets, resetForWallet } = useWalletStore()
-  const [isFetching, setIsFetching] = useState(false)
+  const ownerKey = useOwnerKey()
+  const connected = !!ownerKey
+  const { tokens, addTokens, setAssets, resetForWallet, claimFetch, isFetching, setIsFetching } = useWalletStore()
 
   const refetch = useCallback(
     async () => {
-      if (!walletKey) return
+      if (!ownerKey) return
       setIsFetching(true)
       try {
-        const assets = await (await getMeshWallet(walletKey)).getAssets()
+        const assets = await (await getMeshWallet(ownerKey)).getAssets()
         if (useWalletStore.getState().ownerKey !== ownerKey) return
         setAssets(assets)
         const fetched = await fetchTokens(assets)
@@ -72,21 +70,23 @@ export const useConnectedWallet = (): UseConnectedWallet => {
       } catch (error) {
         console.error(error)
       } finally {
-        setIsFetching(false)
+        if (useWalletStore.getState().ownerKey === ownerKey) setIsFetching(false)
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [walletKey, ownerKey]
+    [ownerKey]
   )
 
   // another wallet or account (or none) is connected: the previous wallet's tokens and assets no longer apply
   useEffect(() => {
     resetForWallet(ownerKey)
+    if (!ownerKey) dropMeshWallet()
   }, [ownerKey, resetForWallet])
 
+  // once per account, also when it holds no tokens
   useEffect(() => {
-    if (connected && !tokens.length) refetch()
-  }, [connected, tokens, refetch])
+    if (claimFetch(ownerKey)) refetch()
+  }, [ownerKey, claimFetch, refetch])
 
   useEffect(() => {
     if (connected && !!lovelaces)

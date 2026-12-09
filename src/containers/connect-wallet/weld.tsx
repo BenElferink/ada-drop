@@ -71,8 +71,29 @@ export const useChangeAddress = (): string => useWallet((s) => (s.isConnected ? 
 /** The connected wallet's raw CIP-30 API (for signing), or undefined while disconnected. */
 export const useCip30Api = (): EnabledWalletApi | undefined => useWallet((s) => (s.isConnected ? s.handler.enabledApi : undefined))
 
+/** The connected wallet account (`<wallet key>:<stake address>`), or '' while disconnected. */
+export const useOwnerKey = (): string => useWallet((s) => (s.isConnected ? `${s.key}:${s.stakeAddressBech32}` : '')) || ''
+
+let meshWallet: { ownerKey: string; wallet: Promise<BrowserWallet> } | undefined
+
 /**
- * A Mesh `BrowserWallet` on the wallet Weld connected. The wallet is already enabled for this site,
- * so extensions answer without a second prompt. Only the Mesh payout builder needs this (until #146).
+ * A Mesh `BrowserWallet` on the wallet Weld connected, enabled once per connected account and reused.
+ * The wallet is already authorised for this site, so extensions answer without a prompt.
+ * Only the Mesh payout builder and the asset lookup need this (until #146, #147).
  */
-export const getMeshWallet = (walletKey: string): Promise<BrowserWallet> => BrowserWallet.enable(walletKey)
+export const getMeshWallet = (ownerKey: string): Promise<BrowserWallet> => {
+  if (meshWallet?.ownerKey === ownerKey) return meshWallet.wallet
+  const wallet = BrowserWallet.enable(ownerKey.split(':')[0])
+  const entry = { ownerKey, wallet }
+  meshWallet = entry
+  // a failed enable is not kept: the next call tries again
+  wallet.catch(() => {
+    if (meshWallet === entry) meshWallet = undefined
+  })
+  return wallet
+}
+
+/** Forget the enabled wallet (on disconnect or when another wallet connects). */
+export const dropMeshWallet = (): void => {
+  meshWallet = undefined
+}

@@ -9,7 +9,7 @@ import {
 } from "react";
 import {
   getMeshWallet,
-  useConnectedWalletKey,
+  useOwnerKey,
 } from "@/containers/connect-wallet/weld";
 import { utils, writeFileXLSX } from "xlsx";
 import { useConnectedWallet } from "@/hooks";
@@ -94,7 +94,7 @@ interface RunPayoutProps {
 
 export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
   ({ defaultData, payoutRecipients }, ref) => {
-    const walletKey = useConnectedWalletKey();
+    const ownerKey = useOwnerKey();
     const { stakeKey, lovelaces, tokens } = useConnectedWallet();
 
     const [status, setStatus] = useState({
@@ -374,7 +374,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       }
 
       const result = await runBatchedPayout({
-        wallet: (await getMeshWallet(walletKey)) as any,
+        wallet: (await getMeshWallet(ownerKey)) as any,
         recipients: processedRecipients,
         tokenId: defaultData.tokenId,
         batchSize: 0,
@@ -481,7 +481,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       defaultData,
       processedRecipients,
       devFee,
-      walletKey,
+      ownerKey,
       queueRecordBatch,
       finishRecording,
       seedPaidStateFromRecipients,
