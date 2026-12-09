@@ -2,6 +2,9 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  // `next dev` (16.5+) otherwise writes AGENTS.md (agent rules, upgrade reminders); the repo keeps none.
+  agentRules: false,
+  experimental: { agentUpgrade: false },
   // Bundled (not left to Node at runtime) so the server-only alias below applies.
   transpilePackages: ["server-only"],
   images: {
