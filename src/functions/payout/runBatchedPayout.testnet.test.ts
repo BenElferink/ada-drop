@@ -4,7 +4,6 @@ import type { PayoutRecipient, StakeKey } from "@/@types";
 import { runBatchedPayout } from "./runBatchedPayout";
 import { confirmTxOnChain } from "./confirmTxOnChain";
 import {
-  createOwnRecipientWallets,
   createPreprodWallet,
   getPreprodPayer,
   resolveFundingSource,
@@ -18,7 +17,7 @@ import { fromEvolutionProtocolParams } from "./protocolParams";
 import type { RunBatchedPayoutResult } from "./types";
 
 // Live #146 payout on Cardano preprod: the fragmented, NFT-heavy fixture wallet (key 50) pays
-// 60 of the test mnemonic's own addresses (keys 1..60) through a CIP-30 + CIP-103 wallet, once in
+// 60 of the test mnemonic's own addresses (keys 101..160) through a CIP-30 + CIP-103 wallet, once in
 // ADA and once in a native token. Each payout is planned by size, signed in ONE signTxs call,
 // submitted in order and confirmed. Everything is swept back to the fixture afterwards, so a run
 // spends only fees. Needs PREPROD_TEST_WALLET_MNEMONIC (the fixture is derived from it).
@@ -29,6 +28,8 @@ const skip = fundingSource.kind !== "mnemonic" && process.env.REQUIRE_TESTNET_SE
 if (skip) console.warn("Skipping live preprod payout test: it needs PREPROD_TEST_WALLET_MNEMONIC");
 
 const ADDRESSES = 60;
+/** Recipient key indexes start here: clear of the payer (0), other tests (1..5) and the fixture (50). */
+const FIRST_RECIPIENT_KEY = 101;
 /** Rows per address: 180 recipients, so each payout needs a chain of several full TXs. */
 const ROWS_PER_ADDRESS = 3;
 const PAYOUT_LOVELACE = 1_500_000;
@@ -79,7 +80,13 @@ describe.skipIf(skip)("runBatchedPayout with bulk signing on Cardano preprod", (
     const token = await ensureFixtureToken({ provider, mnemonic, log: console.log });
     const fixture = await createPreprodWallet(mnemonic, { provider, keyIndex: FIXTURE_KEY_INDEX });
 
-    const recipientWallets = await createOwnRecipientWallets(mnemonic, ADDRESSES, provider);
+    const recipientWallets: PreprodWallet[] = [];
+    for (let k = FIRST_RECIPIENT_KEY; k < FIRST_RECIPIENT_KEY + ADDRESSES; k += 1) {
+      recipientWallets.push(await createPreprodWallet(mnemonic, { provider, keyIndex: k }));
+    }
+    // Sweeping a recipient empties it: never let that be the fixture or the payer.
+    expect(recipientWallets.map((w) => w.address)).not.toContain(fixture.address);
+    expect(recipientWallets.map((w) => w.address)).not.toContain(payer.address);
     // Leftovers of an earlier failed run go back first, so the checks below count this run only.
     await sweepBack(recipientWallets, fixture.address);
 

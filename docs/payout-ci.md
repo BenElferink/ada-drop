@@ -21,7 +21,7 @@ live test pays from a **pre-funded, reusable preprod wallet** whose mnemonic liv
 2. Brings the fragmented NFT fixture (key 50, below) into shape, mints its fungible test token once,
    and tops its ADA up from key 0 when short
 3. Through a test CIP-30 wallet with CIP-103 on the fixture key (`preprodCip30Wallet.testnet.ts`), pays
-   180 recipients (3 rows each for 60 addresses of the **same mnemonic**, key indexes 1–60) 1.5 tADA, then
+   180 recipients (3 rows each for 60 addresses of the **same mnemonic**, key indexes 101–160) 1.5 tADA, then
    1,000 test tokens: each payout is a chain of several full TXs, signed in **one** `signTxs` call
 4. Asserts the chain was one wallet approval, each TX's size ≤ `maxTxSize`, and every address holds
    exactly its rows' payouts, in the TXs recorded for them
