@@ -54,6 +54,8 @@ export const useConnectedWallet = (): UseConnectedWallet => {
   const stakeKey = useStakeKey()
   const walletKey = useConnectedWalletKey()
   const connected = !!walletKey
+  // switching accounts inside one wallet keeps the wallet key, so the stake address is part of the identity
+  const ownerKey = connected ? `${walletKey}:${stakeKey}` : ''
   const { tokens, addTokens, setAssets, resetForWallet } = useWalletStore()
   const [isFetching, setIsFetching] = useState(false)
 
@@ -63,23 +65,24 @@ export const useConnectedWallet = (): UseConnectedWallet => {
       setIsFetching(true)
       try {
         const assets = await (await getMeshWallet(walletKey)).getAssets()
-        if (useWalletStore.getState().walletKey !== walletKey) return
+        if (useWalletStore.getState().ownerKey !== ownerKey) return
         setAssets(assets)
         const fetched = await fetchTokens(assets)
-        if (useWalletStore.getState().walletKey === walletKey) addTokens(fetched)
+        if (useWalletStore.getState().ownerKey === ownerKey) addTokens(fetched)
       } catch (error) {
         console.error(error)
+      } finally {
+        setIsFetching(false)
       }
-      setIsFetching(false)
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [walletKey]
+    [walletKey, ownerKey]
   )
 
-  // another wallet (or none) is connected: the previous wallet's tokens and assets no longer apply
+  // another wallet or account (or none) is connected: the previous wallet's tokens and assets no longer apply
   useEffect(() => {
-    resetForWallet(walletKey)
-  }, [walletKey, resetForWallet])
+    resetForWallet(ownerKey)
+  }, [ownerKey, resetForWallet])
 
   useEffect(() => {
     if (connected && !tokens.length) refetch()
