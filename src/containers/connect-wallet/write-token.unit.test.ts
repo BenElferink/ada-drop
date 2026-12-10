@@ -111,12 +111,19 @@ describe('the wallet proof, signed at connect (#135)', () => {
     expect(walletProofState(WALLET.stakeKey)).toBe('missing')
   })
 
-  it('tells a decline from other errors', () => {
+  it('tells a decline by its CIP-30 code only, never by its text', () => {
     expect(isDecline({ code: 3 })).toBe(true)
-    expect(isDecline({ code: -3, info: 'refused' })).toBe(true)
-    expect(isDecline(new Error('User rejected the request'))).toBe(true)
-    expect(isDecline(new Error('INS_NOT_SUPPORTED'))).toBe(false)
-    expect(isDecline({ code: 1, info: 'proof generation failed' })).toBe(false)
+    expect(isDecline(Object.assign(new Error('x'), { code: 3 }))).toBe(true)
+    for (const other of [{ code: -3, info: 'refused' }, new Error('User declined to sign'), { info: 'user declined' }, { code: 1, info: 'proof generation failed' }, null]) {
+      expect(isDecline(other)).toBe(false)
+    }
+  })
+
+  it('an error that only says "declined" in its text, without the code, connects without a token', async () => {
+    const api: DataSigningApi = { getRewardAddresses: async () => [rewardHex(WALLET)], signData: async () => Promise.reject(new Error('User declined to sign')) }
+    expect(await confirmConnectedWallet(api, WALLET.stakeKey, TEST_SITE)).toBe(true)
+    expect(walletProofState(WALLET.stakeKey)).toBe('unsupported')
+    expect(walletWriteToken(WALLET.stakeKey)).toBeNull()
   })
 })
 

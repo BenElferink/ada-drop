@@ -116,15 +116,14 @@ const withTimeout = <T>(promise: Promise<T>, ms: number): Promise<T> =>
     )
   })
 
+/** CIP-30 DataSignError code for a user who declined to sign. */
+const USER_DECLINED = 3
+
 /**
- * A decline by the user: CIP-30 DataSignError `UserDeclined` (3) or APIError `Refused` (-3), or a
- * wallet's own words for it.
+ * A decline by the user: CIP-30 DataSignError `UserDeclined` (code 3) only. Error text is never
+ * read: any other error counts as a wallet that can't sign data.
  */
-export const isDecline = (error: unknown): boolean => {
-  const { code, info, message } = (error ?? {}) as { code?: unknown; info?: unknown; message?: unknown }
-  if (code === 3 || code === -3) return true
-  return /declin|reject|denied|cancel|refused/i.test(`${typeof info === 'string' ? info : ''} ${typeof message === 'string' ? message : ''}`)
-}
+export const isDecline = (error: unknown): boolean => (error as { code?: unknown } | null)?.code === USER_DECLINED
 
 /**
  * Asks the wallet to sign the proof for `stakeKey` on `site`. Never throws: `declined` (the user
