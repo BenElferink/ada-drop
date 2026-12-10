@@ -2,12 +2,13 @@
  * Paid TXs the airdrop history (#54) couldn't record yet, kept apart from a payout's saved state so
  * finishing or starting over doesn't lose them (M4, #155). Each keeps its own airdrop id, payer and
  * the payer's write token (#135): a retry records it there, never under another wallet's record.
- * Retried on every load. A batch without a usable token (none, expired, or refused) waits until
- * its payer proves the airdrop again; it is never dropped for that.
+ * Retried on every load. A batch without a usable token (none, declined, expired, or refused)
+ * waits until its payer proves the airdrop again (`proveWaitingHistory`, offered when that wallet
+ * opens a new airdrop); it is never dropped for that.
  */
 import { AirdropRecordError, completeAirdropRecord, recordAirdropTx } from '@/functions/recordAirdropTx'
 import type { PaidBatch } from './payout-store'
-import { writeTokenClaim, writeTokenLive, type AirdropAuth } from './payout-proof'
+import { proveCreator, writeTokenClaim, writeTokenLive, type DataSigningApi, type ProofResult } from './payout-proof'
 
 export type PendingHistoryBatch = PaidBatch & {
   tokenId: string
@@ -66,21 +67,57 @@ export const keepPendingHistory = (tokenId: string, batches: readonly PaidBatch[
   savePendingHistory(list)
 }
 
+/** The batch's write token if it may still work for its airdrop, else null. */
+const usableToken = (b: PendingHistoryBatch, now: number): string | null => {
+  const claim = writeTokenClaim(b.writeToken)
+  if (!b.airdropId || !claim || claim.airdropId !== b.airdropId || (b.creator && claim.creatorStakeKey !== b.creator)) return null
+  return writeTokenLive(b.writeToken, 0, now) && !b.needsProof ? b.writeToken! : null
+}
+
+/** Kept batches paid by `creator` that can't be recorded until it proves their airdrop again. */
+export const waitingForProof = (creator: string, now = Date.now()): PendingHistoryBatch[] =>
+  loadPendingHistory().filter((b) => b.creator === creator && !usableToken(b, now) && b.recipients.some((r) => r.stakeKey !== b.creator))
+
 /**
- * A new proof for an airdrop (its payer resumed that payout): kept batches of that airdrop whose
- * token is missing or expired take the new one, and are retried on the next load.
+ * Asks `creator`'s wallet to prove each airdrop its waiting batches belong in (one prompt per
+ * airdrop; a batch with no airdrop yet gets one per payout), then records them. Stops at the
+ * first prompt the wallet declines. Returns how many batches got a new token.
  */
-export const adoptWriteToken = (auth: AirdropAuth) => {
-  const claim = writeTokenClaim(auth.writeToken)
-  if (!claim || claim.airdropId !== auth.airdropId) return
-  const list = loadPendingHistory()
-  let changed = false
-  const next = list.map((b) => {
-    if (b.airdropId !== auth.airdropId || (b.creator && b.creator !== claim.creatorStakeKey) || (writeTokenLive(b.writeToken) && !b.needsProof)) return b
-    changed = true
-    return { ...b, writeToken: auth.writeToken, needsProof: false }
-  })
-  if (changed) savePendingHistory(next)
+export const proveWaitingHistory = async (
+  api: DataSigningApi,
+  creator: string,
+  site: string,
+  { prove = proveCreator, retry = retryPendingHistory }: { prove?: typeof proveCreator; retry?: () => Promise<void> } = {},
+): Promise<{ proven: number; failed: ProofResult | null }> => {
+  const groups = new Map<string, PendingHistoryBatch[]>()
+  for (const b of waitingForProof(creator)) {
+    const key = JSON.stringify([b.airdropId ?? `payout:${b.payout ?? b.txHash}`, b.tokenId, b.method ?? null])
+    groups.set(key, [...(groups.get(key) ?? []), b])
+  }
+  let proven = 0
+  let failed: ProofResult | null = null
+  for (const batches of groups.values()) {
+    const [first] = batches
+    const result = await prove(
+      api,
+      { creatorStakeKey: creator, tokenId: first.tokenId, method: first.method ?? null, site },
+      { airdropId: first.airdropId ?? null, writeToken: first.writeToken ?? null },
+      { reuse: false },
+    )
+    if (!result.ok) {
+      failed = result
+      break
+    }
+    const hashes = new Set(batches.map((b) => b.txHash))
+    savePendingHistory(
+      loadPendingHistory().map((b) =>
+        hashes.has(b.txHash) ? { ...b, airdropId: result.auth.airdropId, writeToken: result.auth.writeToken, needsProof: false } : b,
+      ),
+    )
+    proven += batches.length
+  }
+  if (proven) await retry()
+  return { proven, failed }
 }
 
 type Deps = {
@@ -88,13 +125,6 @@ type Deps = {
   completeRecord?: typeof completeAirdropRecord
   timeoutMs?: number
   now?: () => number
-}
-
-/** The batch's write token if it may still work for its airdrop, else null. */
-const usableToken = (b: PendingHistoryBatch, now: number): string | null => {
-  const claim = writeTokenClaim(b.writeToken)
-  if (!b.airdropId || !claim || claim.airdropId !== b.airdropId || (b.creator && claim.creatorStakeKey !== b.creator)) return null
-  return writeTokenLive(b.writeToken, 0, now) ? b.writeToken! : null
 }
 
 /**

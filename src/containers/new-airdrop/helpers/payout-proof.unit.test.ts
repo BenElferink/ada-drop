@@ -4,7 +4,18 @@ import { decodeAirdropWriteToken, encodeAirdropWriteToken, WRITE_TOKEN_TTL_MS } 
 import { AirdropRecordError } from '@/functions/recordAirdropTx'
 import { verifyWriteToken } from '@/db/writeAuth'
 import { TEST_SITE, testSigner, type TestSigner } from '@/db/testing/writeTokenWallet'
-import { MIN_TOKEN_LIFE_MS, PROOF_DECLINED_MESSAGE, PROOF_REFUSED_MESSAGE, proveCreator, tokenFits, type DataSigningApi, type ProofScope } from './payout-proof'
+import {
+  batchWriteAuth,
+  canComplete,
+  MIN_TOKEN_LIFE_MS,
+  PROOF_DECLINED_MESSAGE,
+  PROOF_REFUSED_MESSAGE,
+  PROOF_UNSUPPORTED_MESSAGE,
+  proveCreator,
+  tokenFits,
+  type DataSigningApi,
+  type ProofScope,
+} from './payout-proof'
 import { emptyPayoutState, mergePayoutState } from './payout-store'
 
 const CREATOR = testSigner(1)
@@ -74,9 +85,23 @@ describe('proveCreator (#135)', () => {
     expect(check).not.toHaveBeenCalled()
   })
 
-  it("a wallet that can't sign data, or signs for another account, counts as declined", async () => {
-    expect(await proveCreator({ getRewardAddresses: async () => [] }, scope, NONE, { check: ok })).toMatchObject({ ok: false, reason: 'declined' })
+  it("a wallet that can't sign data says so; one signing for another account counts as declined", async () => {
+    expect(await proveCreator({ getRewardAddresses: async () => [] }, scope, NONE, { check: ok })).toEqual({ ok: false, reason: 'unsupported', message: PROOF_UNSUPPORTED_MESSAGE })
     expect(await proveCreator(walletOf(OTHER).api, scope, NONE, { check: ok })).toMatchObject({ ok: false, reason: 'declined' })
+  })
+
+  it('a wallet that never answers counts as declined after the timeout, so the payout goes on', async () => {
+    const api: DataSigningApi = { getRewardAddresses: async () => [rewardHex(CREATOR)], signData: () => new Promise(() => undefined) }
+    expect(await proveCreator(api, scope, NONE, { check: ok, signTimeoutMs: 20 })).toMatchObject({ ok: false, reason: 'declined' })
+  })
+
+  it('with reuse off, it asks the wallet again for the same airdrop even if the saved token looks good', async () => {
+    const { api, signData } = walletOf(CREATOR)
+    const first = await proveCreator(api, scope, NONE, { check: ok })
+    if (!first.ok) throw new Error('unreachable')
+    const again = await proveCreator(api, scope, first.auth, { check: ok, reuse: false })
+    expect(again).toMatchObject({ ok: true, reused: false, auth: { airdropId: first.auth.airdropId } })
+    expect(signData).toHaveBeenCalledTimes(2)
   })
 
   it('a token the server refuses (401) means no recording', async () => {
@@ -98,7 +123,7 @@ describe('proveCreator (#135)', () => {
   })
 
   it('keeps the token when the history is down or the check times out: the batches are recorded later', async () => {
-    for (const failure of [new AirdropRecordError(503, 'db_unavailable'), new Error('Could not record airdrop: timed out')]) {
+    for (const failure of [...[408, 425, 429, 503].map((status): Error => new AirdropRecordError(status, 'later')), new Error('Could not record airdrop: timed out')]) {
       const result = await proveCreator(walletOf(CREATOR).api, scope, NONE, { check: async () => Promise.reject(failure) })
       expect(result).toMatchObject({ ok: true, reused: false })
     }
@@ -134,5 +159,49 @@ describe('saved payout state keeps the airdrop id with its write token (#135)', 
     expect(mergePayoutState({ ...base, writeToken: 't4' }, stored, base)).toMatchObject({ airdropId: 'a1', writeToken: 't4' })
     expect(mergePayoutState(base, stored, base)).toMatchObject({ airdropId: 'a3', writeToken: 't3' })
     expect(mergePayoutState(base, { ...stored, airdropId: null, writeToken: null }, base)).toMatchObject({ airdropId: 'a1', writeToken: 't1' })
+  })
+})
+
+describe('which airdrop and token a paid batch is recorded with (#135)', () => {
+  const tokenOf = (airdropId: string, creator: string, issuedAt = Date.now()) =>
+    encodeAirdropWriteToken({
+      claim: { site: TEST_SITE, airdropId, creatorStakeKey: creator, tokenId: 'lovelace', method: null, nonce: '0'.repeat(32), issuedAt: new Date(issuedAt).toISOString() },
+      signature: 'aa',
+      key: 'bb',
+    })
+  const ME = 'stake1me'
+  const auth = { airdropId: 'a1', writeToken: tokenOf('a1', ME) }
+  const expired = Date.now() - WRITE_TOKEN_TTL_MS - 1
+
+  it("uses this run's proof for the payer's own new batches", () => {
+    expect(batchWriteAuth({}, ME, auth)).toEqual({ creator: ME, airdropId: 'a1', writeToken: auth.writeToken })
+    expect(batchWriteAuth({ creator: ME, airdropId: null }, ME, auth)).toEqual({ creator: ME, airdropId: 'a1', writeToken: auth.writeToken })
+  })
+
+  it("never gives another wallet's batch this run's id or token", () => {
+    expect(batchWriteAuth({ creator: 'stake1other', airdropId: null }, ME, auth)).toEqual({ creator: 'stake1other', airdropId: null, writeToken: null })
+    const theirs = tokenOf('b1', 'stake1other')
+    expect(batchWriteAuth({ creator: 'stake1other', airdropId: 'b1', writeToken: theirs }, ME, auth)).toEqual({ creator: 'stake1other', airdropId: 'b1', writeToken: theirs })
+  })
+
+  it("never uses a proof whose token is another wallet's (a stale state after a takeover)", () => {
+    expect(batchWriteAuth({}, ME, { airdropId: 'a1', writeToken: tokenOf('a1', 'stake1other') })).toEqual({ creator: ME, airdropId: null, writeToken: null })
+  })
+
+  it("keeps a batch's own live token, and replaces an expired one only with a proof for the same airdrop", () => {
+    const own = tokenOf('a1', ME)
+    expect(batchWriteAuth({ creator: ME, airdropId: 'a1', writeToken: own }, ME, null).writeToken).toBe(own)
+    expect(batchWriteAuth({ creator: ME, airdropId: 'a1', writeToken: tokenOf('a1', ME, expired) }, ME, auth).writeToken).toBe(auth.writeToken)
+    const other = tokenOf('a0', ME, expired)
+    expect(batchWriteAuth({ creator: ME, airdropId: 'a0', writeToken: other }, ME, auth)).toEqual({ creator: ME, airdropId: 'a0', writeToken: other })
+  })
+
+  it("completes only when none of this airdrop's batches, nor the payer's unassigned ones, wait", () => {
+    expect(canComplete([], auth, ME)).toBe(true)
+    expect(canComplete([], null, ME)).toBe(false)
+    expect(canComplete([{ airdropId: 'a1' }], auth, ME)).toBe(false)
+    expect(canComplete([{ airdropId: null, creator: ME }], auth, ME)).toBe(false)
+    // another payer's leftovers (before a takeover) don't hold this airdrop back
+    expect(canComplete([{ airdropId: null, creator: 'stake1other' }, { airdropId: 'b1', creator: 'stake1other' }], auth, ME)).toBe(true)
   })
 })

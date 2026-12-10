@@ -147,9 +147,10 @@ Previews share the production database, so nothing is stored without proof (see 
 
 In the app, Sign all asks the wallet for this message once, before the payout's first signature, and keeps the
 token with the payout's saved progress, so a reload can still record; a resumed payout reuses it while it has an
-hour left. If the wallet declines, the payout still runs, with a note that it isn't saved to the history. Batches
-that couldn't be recorded are kept in the browser with their token and retried on every load; one whose token is
-missing or expired waits for the payer to prove that airdrop again and is never dropped for that
+hour left. If the wallet declines (or can't sign, or doesn't answer within 3 minutes), the payout still runs, with a
+note that it isn't saved to the history. Batches that couldn't be recorded are kept in the browser with their token
+and retried on every load. One without a usable token (declined, expired, or refused with `401`/`403`) is never
+dropped: when its wallet next opens New airdrop, a note offers to confirm and save it (one prompt per airdrop)
 ([`payout-proof.ts`](./src/containers/new-airdrop/helpers/payout-proof.ts),
 [`payout-history.ts`](./src/containers/new-airdrop/helpers/payout-history.ts)).
 

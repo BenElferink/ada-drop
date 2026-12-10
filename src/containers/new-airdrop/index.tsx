@@ -18,6 +18,7 @@ import { UNPICKED_STEPS, flowOf, isBackLocked } from './flows'
 import { createStepGuard } from './helpers/step-guard'
 import { usePayoutRunning } from './helpers/payout-running'
 import { retryPendingHistory } from './helpers/payout-history'
+import { PendingHistoryNotice } from './pending-history-notice'
 
 interface NewAirdropProps {
   /** The button that opens the flow; `start` opens it. The caller checks the wallet. */
@@ -205,7 +206,10 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
                 <SummaryLayout>
                   <div className='mx-auto flex w-full max-w-[680px] flex-col items-center gap-4'>
                     {step === 1 ? (
-                      <AirdropMethod ref={formRef} defaultData={settings} onPick={onPick} />
+                      <>
+                        <PendingHistoryNotice />
+                        <AirdropMethod ref={formRef} defaultData={settings} onPick={onPick} />
+                      </>
                     ) : settings.airdropMethod === AirdropMethodType.Holders ? (
                       <HoldersJourney
                         ref={formRef}
