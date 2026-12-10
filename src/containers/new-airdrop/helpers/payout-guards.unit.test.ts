@@ -10,7 +10,7 @@ import { previewPayout, runBatchedPayout, type RunBatchedPayoutParams } from '@/
 import { AirdropRecordError } from '@/functions/recordAirdropTx'
 import { createPayoutSession, type PayoutSession } from './payout-session'
 import { observePayoutWallet } from './payout-wallet'
-import { RECENTLY_PAID_MS, inFlightToUnresolved, payoutStoreKey } from './payout-store'
+import { RECENTLY_PAID_MS, inFlightToUnresolved, inFlightUntil, payoutStoreKey, readInFlight } from './payout-store'
 import { isPayoutRunLocked, withPayoutRunLock } from './payout-lock'
 import { keepPendingHistory, loadPendingHistory, retryPendingHistory } from './payout-history'
 import { isPayoutRunning, markPayoutRunning } from './payout-running'
@@ -91,17 +91,43 @@ describe('in-flight TXs are matched by stake credential (C2)', { timeout: 30_000
     expect(u.recipients.map((p) => p.stakeKey).sort()).toEqual(tx.recipients.map((p) => p.stakeKey).sort())
   })
 
-  it('an output to none of them makes the TX unreadable; asked leniently, it is left out', async () => {
+  it('outputs to none of them are counted, not guessed; change may come at another address of the wallet', async () => {
     const ctx = setup()
     const tx = await firstTx(ctx)
     const leaving = ctx.recipients.find((x) => x.stakeKey === tx.recipients[0].stakeKey)!
     const list = ctx.recipients.filter((x) => x !== leaving)
     const inFlight = { txHash: '', cbor: tx.cbor, at: Date.now(), change: ctx.w.address }
-    expect(() => inFlightToUnresolved(inFlight, list, ctx.devFee.address, 'lovelace')).toThrow(/isn't on this list/)
-    const lenient = inFlightToUnresolved(inFlight, list, ctx.devFee.address, 'lovelace', { strict: false })!
-    expect(lenient.recipients).toHaveLength(tx.recipients.length - 1)
-    // without the change address (a record saved before #155) the change is unknown: unreadable
-    expect(() => inFlightToUnresolved({ ...inFlight, change: undefined }, ctx.recipients, ctx.devFee.address, 'lovelace')).toThrow()
+    const read = readInFlight(inFlight, list, ctx.devFee.address, 'lovelace')
+    expect(read.unknownOutputs).toBe(1)
+    expect(read.unresolved?.recipients).toHaveLength(tx.recipients.length - 1)
+    // the wallet handed out another change address of the same account: still change
+    const parsed = Address.fromBech32(ctx.w.address)
+    const rotated = Address.toBech32(new Address.Address({ networkId: 0, paymentCredential: makeKey(rng(3)).credential, stakingCredential: parsed.stakingCredential }))
+    expect(readInFlight({ ...inFlight, change: rotated }, ctx.recipients, ctx.devFee.address, 'lovelace').unknownOutputs).toBe(0)
+    // a record saved before #155 has no change address: the change is an unknown output, the wallets still match
+    const legacy = readInFlight({ ...inFlight, change: undefined }, ctx.recipients, ctx.devFee.address, 'lovelace')
+    expect(legacy.unknownOutputs).toBeGreaterThan(0)
+    expect(legacy.unresolved?.recipients).toHaveLength(tx.recipients.length)
+    expect(() => readInFlight({ ...inFlight, cbor: 'not cbor' }, ctx.recipients, ctx.devFee.address, 'lovelace')).toThrow()
+  })
+
+  it('one that pays only wallets not on the list stays saved and holds every reload until it can no longer land', async () => {
+    const ctx = setup()
+    const tx = await firstTx(ctx)
+    const paidByIt = new Set(tx.recipients.map((r) => r.stakeKey))
+    const list = ctx.recipients.filter((r) => !paidByIt.has(r.stakeKey))
+    const key = payoutStoreKey('lovelace', list)
+    const at = Date.now()
+    const inFlight = { txHash: 'ee'.repeat(32), cbor: tx.cbor, at, change: ctx.w.address }
+    store.set(key, JSON.stringify({ v: 2, savedAt: at, payer: null, paid: [], devFeePaid: false, unresolvedTxs: [], inFlight: [inFlight], airdropId: null, unrecorded: [] }))
+    // no service fee on this page's side: the TX pays nobody it knows
+    const page = () => createPayoutSession({ key, tokenId: 'lovelace', recipients: list, devFeeAddress: null })
+    expect(page().isBlocked()).toBe(true)
+    expect(page().isBlocked()).toBe(true) // a second reload, or another tab
+    expect(JSON.parse(store.get(key)!).inFlight).toHaveLength(1)
+    const later = createPayoutSession({ key, tokenId: 'lovelace', recipients: list, devFeeAddress: null, now: () => inFlightUntil(inFlight) + 1 })
+    expect(later.isBlocked()).toBe(false)
+    expect(later.canDiscard()).toBe(true)
   })
 })
 
@@ -206,6 +232,17 @@ describe('"Start over" (#155)', { timeout: 30_000 }, () => {
     expect(page.canDiscard()).toBe(false)
   })
 
+  it('refuses when another tab saved progress the user has not seen', async () => {
+    const ctx = setup({ cip103: false, unknownInputs: 'throw', decline: (call) => call === 3 })
+    const page = open(ctx) // nothing paid yet when it opened
+    const stopped = await run(ctx, open(ctx, ctx.recipients.slice(1))) // another list of the token pays some, then stops
+    expect(stopped.paidRecipients.length).toBeGreaterThan(0)
+    expect(page.discard()).toBe('changed')
+    expect(page.paid.length).toBeGreaterThan(0)
+    // asked again, with that progress shown
+    expect(page.discard()).toBe('discarded')
+  })
+
   it('refuses once another run finished it', async () => {
     const ctx = setup({ cip103: false, unknownInputs: 'throw', decline: (call) => call === 3 })
     await run(ctx, open(ctx))
@@ -306,7 +343,17 @@ describe('airdrop history not recorded at finish (M4)', () => {
       ['refused', 'a3'],
     ])
     expect(create).toHaveBeenCalledWith({ creatorStakeKey: 'stake_test1old', tokenId: 'lovelace', method: 'holders' }, expect.anything())
-    expect(completeRecord.mock.calls.map((c) => c[0]).sort()).toEqual(['created', 'old-payer-airdrop'])
+    expect(completeRecord.mock.calls.map((c) => c[0]).sort()).toEqual(['created', 'old-payer-airdrop', 'refused'])
+    expect(loadPendingHistory()).toEqual([])
+  })
+
+  it('a server that is down keeps the batch, and the record created for it', async () => {
+    keepPendingHistory('lovelace', [{ txHash: 'd1', recipients: [{ stakeKey: 'stake_test1x' as never, quantity: 1 }], airdropId: null, creator: 'stake_test1me' }])
+    const create = vi.fn(async () => 'made-once')
+    await retryPendingHistory({ create, record: async () => Promise.reject(new AirdropRecordError(503, 'db_unavailable')) })
+    expect(loadPendingHistory()).toMatchObject([{ txHash: 'd1', airdropId: 'made-once' }])
+    await retryPendingHistory({ create, record: async () => undefined, completeRecord: async () => undefined })
+    expect(create).toHaveBeenCalledTimes(1)
     expect(loadPendingHistory()).toEqual([])
   })
 

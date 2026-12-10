@@ -154,7 +154,7 @@ export const closeSavedPayout = (
 }
 
 /** A payout that finished this recently and paid wallets on a list makes its page ask before paying them again. */
-export const RECENTLY_PAID_MS = 7 * 24 * 60 * 60 * 1000
+export const RECENTLY_PAID_MS = 10 * 24 * 60 * 60 * 1000
 
 export type RecentlyPaid = {
   /** When the latest of those payouts finished. */
@@ -294,18 +294,10 @@ const stakeCredentialOfStakeKey = (stakeKey: string): string | null => {
   }
 }
 
-/** An in-flight TX pays an address that is none of the list's wallets, the service fee or the change. */
-export class UnreadableInFlightTxError extends Error {
-  constructor(address: string) {
-    super(`An earlier transaction pays ${address}, which isn't on this list`)
-    this.name = 'UnreadableInFlightTxError'
-  }
-}
-
 /**
- * The list's wallets as `inFlightToUnresolved` finds them in a TX's outputs: by staking credential
- * (the stake key's, and that of its listed address), else by full address. A rebuilt list can give
- * a wallet with several addresses another one (C2, #155): its stake key is the same.
+ * The list's wallets as `readInFlight` finds them in a TX's outputs: by staking credential (the
+ * stake key's, and that of its listed address), else by full address. A rebuilt list can give a
+ * wallet with several addresses another one (C2, #155): its stake key is the same.
  */
 export const recipientMatcher = (recipients: readonly PayoutRecipient[]) => {
   const byCredential = new Map<string, PayoutRecipient>()
@@ -323,84 +315,111 @@ export const recipientMatcher = (recipients: readonly PayoutRecipient[]) => {
 }
 
 /**
- * An in-flight TX as an unresolved one: its inputs, TTL and the recipients it pays (matched by
- * stake credential, or address), so `runBatchedPayout` records it if it landed and never replans
- * its recipients before it expires. Null if it pays none of `recipients` and no service fee.
- * - Outputs to the wallet's change address (kept with the TX) are change. A creator who is on their
- *   own list at that very address isn't counted as paid by it: at worst they pay themselves twice.
- * - `strict` (restoring it): an output that is none of these makes it unreadable (throws), so it
- *   blocks the payout until it could no longer land, instead of being dropped. Not strict (asking
- *   only which of these wallets it pays): such outputs are left out.
+ * What an in-flight TX pays, read against a list (throws only if it can't be decoded at all):
+ * - `unresolved`: the TX as an unresolved one, with the list's wallets it pays (matched by stake
+ *   credential, or address) and whether it carries the service fee; null if neither;
+ * - `unknownOutputs`: outputs that are none of these and not change: wallets not on this list.
+ * Change is an output to the wallet's change address, or to any address of the same stake
+ * credential (the wallet may hand out another change address). A creator on their own list isn't
+ * counted as paid by it: at worst they pay themselves twice.
  */
-export const inFlightToUnresolved = (
+export const readInFlight = (
   tx: InFlightTx,
   recipients: readonly PayoutRecipient[],
   devFeeAddress: string | null,
   tokenId: string,
-  { strict = true, match = recipientMatcher(recipients) }: { strict?: boolean; match?: ReturnType<typeof recipientMatcher> } = {},
-): UnresolvedPayoutTx | null => {
+  match = recipientMatcher(recipients),
+): { unresolved: UnresolvedPayoutTx | null; unknownOutputs: number } => {
   const decoded = Transaction.fromCBORHex(tx.cbor)
+  const changeCredential = tx.change ? stakeCredentialOfAddress(tx.change) : null
   const paid: UnresolvedPayoutTx['recipients'] = []
   let devFee = false
+  let unknownOutputs = 0
   for (const output of decoded.body.outputs) {
     let address: string
     try {
       address = Address.toBech32(output.address)
     } catch {
-      if (strict) throw new UnreadableInFlightTxError('an address that cannot be read')
+      unknownOutputs += 1
       continue
     }
-    if (tx.change && address === tx.change) continue
-    if (devFeeAddress && address === devFeeAddress) {
-      devFee = true
-      continue
-    }
+    if (tx.change && (address === tx.change || (changeCredential && stakeCredentialOfAddress(address) === changeCredential))) continue
     const r = match(address)
-    if (!r) {
-      if (strict) throw new UnreadableInFlightTxError(address)
+    if (devFeeAddress && address === devFeeAddress) devFee = true
+    else if (!r) {
+      unknownOutputs += 1
       continue
     }
-    if (!paid.some((p) => p.stakeKey === r.stakeKey)) {
+    // the service wallet on the list at the fee address counts as paid too
+    if (r && !paid.some((p) => p.stakeKey === r.stakeKey)) {
       // ADA: what the output actually carries (the list may be rounded up later); tokens aren't rounded
       const quantity = tokenId === 'lovelace' ? Number(Assets.lovelaceOf(output.assets)) : r.payout
       paid.push({ stakeKey: r.stakeKey, quantity })
     }
   }
-  if (!paid.length && !devFee) return null
+  if (!paid.length && !devFee) return { unresolved: null, unknownOutputs }
   const ttl = decoded.body.ttl
   return {
-    txHash: txHashOfCbor(tx.cbor),
-    recipients: paid,
-    inputs: decoded.body.inputs.map((i) => `${TransactionHash.toHex(i.transactionId)}#${Number(i.index)}`),
-    devFee,
-    ...(ttl !== undefined ? { ttlSlot: Number(ttl) } : {}),
-    expiresAt: tx.at + DEFAULT_TTL_SECONDS * 1000,
+    unresolved: {
+      txHash: txHashOfCbor(tx.cbor),
+      recipients: paid,
+      inputs: decoded.body.inputs.map((i) => `${TransactionHash.toHex(i.transactionId)}#${Number(i.index)}`),
+      devFee,
+      ...(ttl !== undefined ? { ttlSlot: Number(ttl) } : {}),
+      expiresAt: tx.at + DEFAULT_TTL_SECONDS * 1000,
+    },
+    unknownOutputs,
   }
 }
 
-/** When an in-flight TX that can't be read stops being able to land (local clock, with the grace). */
-const unreadableUntil = (tx: InFlightTx) => tx.at + DEFAULT_TTL_SECONDS * 1000 + DEFAULT_EXPIRY_GRACE_MS
+/** `readInFlight`'s unresolved TX: the list's wallets an in-flight TX pays (throws if it can't be decoded). */
+export const inFlightToUnresolved = (
+  tx: InFlightTx,
+  recipients: readonly PayoutRecipient[],
+  devFeeAddress: string | null,
+  tokenId: string,
+  match?: ReturnType<typeof recipientMatcher>,
+): UnresolvedPayoutTx | null => readInFlight(tx, recipients, devFeeAddress, tokenId, match).unresolved
+
+/** When an in-flight TX stops being able to land (local clock, with the grace). */
+export const inFlightUntil = (tx: InFlightTx) => tx.at + DEFAULT_TTL_SECONDS * 1000 + DEFAULT_EXPIRY_GRACE_MS
 
 /**
  * The state to resume from: what was paid, and every TX that may still land (unresolved, plus
- * in-flight ones not known to be paid). An in-flight TX that can't be read can't be checked:
- * `blockedUntil` holds the payout until it could no longer land.
+ * in-flight ones not known to be paid).
+ * - An in-flight TX that pays wallets on this list becomes unresolved: `runBatchedPayout` checks
+ *   it on chain before paying them (wallets it pays that aren't on the list aren't paid by it).
+ * - One that pays none of them but carries the service fee becomes unresolved too (#156 checks it)
+ *   and holds this page (`blockedUntil`) until it can't land.
+ * - One that can't be decoded, or pays only wallets not on this list, stays in flight (saved, so
+ *   every reload or tab sees it) and holds the payout until it could no longer land (C2, #155).
  */
-export const restorePayoutState = (saved: PayoutState, recipients: readonly PayoutRecipient[], devFeeAddress: string | null, tokenId: string) => {
+export const restorePayoutState = (saved: PayoutState, recipients: readonly PayoutRecipient[], devFeeAddress: string | null, tokenId: string, now = Date.now()) => {
   const paidHashes = new Set(saved.paid.map((p) => p.txHash))
   const unresolvedTxs = [...saved.unresolvedTxs]
+  const kept: InFlightTx[] = []
   let blockedUntil = 0
+  const match = recipientMatcher(recipients)
   for (const tx of saved.inFlight) {
     if (paidHashes.has(tx.txHash) || unresolvedTxs.some((u) => u.txHash === tx.txHash)) continue
+    let read: ReturnType<typeof readInFlight> | null = null
     try {
-      const u = inFlightToUnresolved(tx, recipients, devFeeAddress, tokenId)
-      if (u) unresolvedTxs.push(u)
+      read = readInFlight(tx, recipients, devFeeAddress, tokenId, match)
     } catch {
-      blockedUntil = Math.max(blockedUntil, unreadableUntil(tx))
+      // can't be decoded: unknown whom it pays
     }
+    if (read?.unresolved?.recipients.length) {
+      unresolvedTxs.push(read.unresolved)
+      continue
+    }
+    if (read?.unresolved) unresolvedTxs.push(read.unresolved)
+    if (read && !read.unresolved && !read.unknownOutputs) continue // change only
+    if (now > inFlightUntil(tx)) continue // can no longer land
+    blockedUntil = Math.max(blockedUntil, inFlightUntil(tx))
+    if (!read?.unresolved) kept.push(tx)
   }
   return {
-    state: { ...saved, unresolvedTxs, inFlight: [] as InFlightTx[] },
+    state: { ...saved, unresolvedTxs, inFlight: kept },
     blockedUntil,
   }
 }
@@ -411,7 +430,10 @@ const touchedStakeKeys = (saved: PayoutState, recipients: readonly PayoutRecipie
   let unreadable = false
   for (const tx of saved.inFlight) {
     try {
-      inFlightToUnresolved(tx, recipients, devFeeAddress, tokenId)?.recipients.forEach((r) => keys.add(r.stakeKey))
+      const read = readInFlight(tx, recipients, devFeeAddress, tokenId)
+      read.unresolved?.recipients.forEach((r) => keys.add(r.stakeKey))
+      // one this list can't settle (fee only, or wallets not on it): taken in, so it holds this list too
+      if (!read.unresolved?.recipients.length && (read.unresolved || read.unknownOutputs)) unreadable = true
     } catch {
       unreadable = true
     }
@@ -474,7 +496,7 @@ export const savedTouchedStakeKeys = (
       for (const tx of saved.inFlight) {
         if (exceptTxHashes.has(tx.txHash)) continue
         try {
-          inFlightToUnresolved(tx, recipients, devFeeAddress, tokenId, { strict: false, match })?.recipients.forEach((r) => keys.add(r.stakeKey))
+          inFlightToUnresolved(tx, recipients, devFeeAddress, tokenId, match)?.recipients.forEach((r) => keys.add(r.stakeKey))
         } catch {
           unreadable = true
         }

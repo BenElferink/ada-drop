@@ -16,6 +16,7 @@ import {
   findRelatedPayouts,
   hasProgress,
   inFlightToUnresolved,
+  inFlightUntil,
   isPayoutStorageAvailable,
   loadSavedPayout,
   mergePayoutState,
@@ -124,7 +125,7 @@ export const createPayoutSession = ({
   let loaded: PayoutState = own && hasProgress(own) ? own : emptyPayoutState()
   for (const r of related) loaded = unionPayoutState(loaded, r.saved)
 
-  const restored = restorePayoutState(loaded, recipients, devFeeAddress, tokenId)
+  const restored = restorePayoutState(loaded, recipients, devFeeAddress, tokenId, now())
   let state: PayoutState = restored.state
   let blockedUntil = restored.blockedUntil
   /** Unresolved TXs handed to the run (`runParams`): `runBatchedPayout` settles those itself. */
@@ -170,13 +171,18 @@ export const createPayoutSession = ({
   // in-flight TXs now count as unresolved, and related records are taken in: save that form
   if (resumedFrom) persist()
 
-  /** The stake keys a TX about to be sent pays; throws if it can't be read against the list. */
+  /** The list's wallets a TX about to be sent pays; throws if it can't be decoded. */
   const stakeKeysOf = (cbor: string, change: string | undefined) => {
     try {
       return new Set(inFlightToUnresolved({ txHash: '', cbor, at: now(), change }, recipients, devFeeAddress, tokenId)?.recipients.map((r) => r.stakeKey) ?? [])
     } catch {
       throw new PayoutTxUnreadableError()
     }
+  }
+
+  /** In-flight TXs kept from a restore (see `restorePayoutState`) that can no longer land. */
+  const pruneInFlight = () => {
+    state.inFlight = state.inFlight.filter((t) => now() <= inFlightUntil(t))
   }
 
   /**
@@ -192,7 +198,7 @@ export const createPayoutSession = ({
     for (const t of state.inFlight) {
       if (t.txHash === txHash) continue
       try {
-        inFlightToUnresolved(t, recipients, devFeeAddress, tokenId, { strict: false })?.recipients.forEach((r) => touched.add(r.stakeKey))
+        inFlightToUnresolved(t, recipients, devFeeAddress, tokenId)?.recipients.forEach((r) => touched.add(r.stakeKey))
       } catch {
         throw new PayoutConflictError()
       }
@@ -217,7 +223,7 @@ export const createPayoutSession = ({
   }
 
   const canDiscard = () =>
-    !state.inFlight.length &&
+    (pruneInFlight(), !state.inFlight.length) &&
     now() > blockedUntil &&
     state.unresolvedTxs.every((u) => now() > u.expiresAt + DEFAULT_EXPIRY_GRACE_MS)
 
@@ -292,8 +298,9 @@ export const createPayoutSession = ({
      */
     sync: () => {
       if (checkClosedElsewhere()) return
+      pruneInFlight()
       for (const r of findRelatedPayouts(tokenId, key, recipients, devFeeAddress, now())) {
-        const found = restorePayoutState(r.saved, recipients, devFeeAddress, tokenId)
+        const found = restorePayoutState(r.saved, recipients, devFeeAddress, tokenId, now())
         state = unionPayoutState(state, found.state)
         blockedUntil = Math.max(blockedUntil, found.blockedUntil)
         if (!pendingRetire.includes(r.key)) pendingRetire.push(r.key)
@@ -334,6 +341,7 @@ export const createPayoutSession = ({
      */
     onSubmit: (txHash: string, cbor: string, change?: string) => {
       if (checkClosedElsewhere()) throw new PayoutClosedElsewhereError()
+      pruneInFlight()
       checkNotPaidElsewhere(txHash, stakeKeysOf(cbor, change))
       if (!state.inFlight.some((t) => t.txHash === txHash)) state.inFlight.push({ txHash, cbor, at: now(), ...(change ? { change } : {}) })
       if (persist() === 'failed') {
@@ -396,19 +404,23 @@ export const createPayoutSession = ({
     canDiscard: () => canDiscard(),
     /**
      * "Start over" (call it holding the token's run lock): takes in what other writers saved first,
-     * then re-checks `canDiscard`. `closed-elsewhere`: another run finished it meanwhile; `busy`:
-     * something it sent may still land. Neither discards anything.
+     * then re-checks `canDiscard`. None of these discard anything: `closed-elsewhere`, another run
+     * finished it meanwhile; `busy`, something it sent may still land; `changed`, other writers
+     * saved progress the user hasn't seen (it is shown now, and Start over can be asked again).
      */
-    discard: (): 'discarded' | 'closed-elsewhere' | 'busy' => {
+    discard: (): 'discarded' | 'closed-elsewhere' | 'busy' | 'changed' => {
       if (checkClosedElsewhere()) return 'closed-elsewhere'
+      pruneInFlight()
+      const seen = JSON.stringify([state.paid, state.devFeePaid, state.unresolvedTxs, state.inFlight].map((x) => (Array.isArray(x) ? x.length : x)))
       for (const r of findRelatedPayouts(tokenId, key, recipients, devFeeAddress, now())) {
-        const found = restorePayoutState(r.saved, recipients, devFeeAddress, tokenId)
+        const found = restorePayoutState(r.saved, recipients, devFeeAddress, tokenId, now())
         state = unionPayoutState(state, found.state)
         blockedUntil = Math.max(blockedUntil, found.blockedUntil)
         if (!pendingRetire.includes(r.key)) pendingRetire.push(r.key)
       }
       persist()
       if (!canDiscard()) return 'busy'
+      if (JSON.stringify([state.paid, state.devFeePaid, state.unresolvedTxs, state.inFlight].map((x) => (Array.isArray(x) ? x.length : x))) !== seen) return 'changed'
       keepPendingHistory(tokenId, state.unrecorded, false)
       state = emptyPayoutState()
       base = emptyPayoutState()

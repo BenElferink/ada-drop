@@ -651,6 +651,8 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
     ]);
 
     const startPayout = useCallback(async (): Promise<void> => {
+      // a second click before the first rendered: that run is this page's
+      if (startedRef.current) return;
       setAllowPreFlightChecks(false);
       setStarted(true);
       startedRef.current = true;
@@ -732,9 +734,17 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
         return setStatus({ type: StatusType.Error, title: "", message: "This payout is running in another window or tab. Let it finish there, then reload this page." });
       if (outcome.value === "closed-elsewhere")
         return setStatus({ type: StatusType.Error, title: "", message: CLOSED_ELSEWHERE_MESSAGE });
-      if (outcome.value === "busy") {
+      if (outcome.value === "busy" || outcome.value === "changed") {
         setProcessedRecipients((prev) => withPaid(prev, session.paid));
-        return setStatus({ type: StatusType.Error, title: "", message: "Something this payout sent may still land, so it can't start over yet." });
+        setSessionTick((n) => n + 1);
+        return setStatus({
+          type: StatusType.Error,
+          title: "",
+          message:
+            outcome.value === "busy"
+              ? "Something this payout sent may still land, so it can't start over yet."
+              : "Another window saved progress for wallets on this list, shown now. Check it, then Start over again if you still mean to.",
+        });
       }
       setProcessedRecipients(deepClone(payoutRecipients));
       await openSession(storeKey);

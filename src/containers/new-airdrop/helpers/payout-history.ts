@@ -62,36 +62,43 @@ type Deps = {
 
 /**
  * Records the kept batches, each under its own airdrop id (or a record created for its payer),
- * then completes the records of finished payouts that have them all. A batch the server refuses
- * for good (4xx) is dropped; one that failed otherwise stays for the next load. One tab at a time.
+ * then completes the records of finished payouts that have none left. A batch the server refuses
+ * for good (4xx) is dropped; one that failed otherwise (offline, 5xx) stays for the next load, with
+ * the record created for it. One tab at a time.
  */
 export const retryPendingHistory = async ({ create = createAirdropRecord, record = recordAirdropTx, completeRecord = completeAirdropRecord, timeoutMs = 60_000 }: Deps = {}) => {
   const run = async () => {
     const pending = loadPendingHistory()
     if (!pending.length) return
     const created = new Map<string, string>()
+    const groupOf = (b: PendingHistoryBatch) => `${b.creator}:${b.tokenId}`
     const done = new Set<string>()
     const toComplete = new Set<string>()
     for (const batch of pending) {
       const claimed = batch.recipients.filter((r) => r.stakeKey !== batch.creator)
+      let id = batch.airdropId ?? (batch.creator ? created.get(groupOf(batch)) : undefined) ?? null
       try {
-        let id = batch.airdropId ?? null
         if (!id && claimed.length) {
           if (!batch.creator) throw new AirdropRecordError(400, 'no payer to create a record for')
-          const group = `${batch.creator}:${batch.tokenId}`
-          id = created.get(group) ?? (await create({ creatorStakeKey: batch.creator, tokenId: batch.tokenId, method: batch.method ?? null }, { timeoutMs }))
-          created.set(group, id)
+          id = await create({ creatorStakeKey: batch.creator, tokenId: batch.tokenId, method: batch.method ?? null }, { timeoutMs })
+          created.set(groupOf(batch), id)
         }
         if (id && claimed.length) await record(id, batch.txHash, claimed, { timeoutMs })
         done.add(batch.txHash)
         if (id && batch.complete) toComplete.add(id)
       } catch (error) {
         console.error('Error recording airdrop tx (retry):', batch.txHash, error)
-        if (error instanceof AirdropRecordError) done.add(batch.txHash)
+        // refused for good (4xx, e.g. already recorded elsewhere): dropped, and its record may still complete
+        if (error instanceof AirdropRecordError && error.status >= 400 && error.status < 500) {
+          done.add(batch.txHash)
+          if (id && batch.complete) toComplete.add(id)
+        }
       }
     }
-    // a batch kept meanwhile by another payout stays
-    const left = loadPendingHistory().filter((b) => !done.has(b.txHash))
+    // a batch kept meanwhile by another payout stays; a record created here is kept with its batches
+    const left = loadPendingHistory()
+      .filter((b) => !done.has(b.txHash))
+      .map((b) => (!b.airdropId && b.creator && created.has(groupOf(b)) ? { ...b, airdropId: created.get(groupOf(b))! } : b))
     savePendingHistory(left)
     for (const id of toComplete) {
       if (left.some((b) => b.airdropId === id)) continue

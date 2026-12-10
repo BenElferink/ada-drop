@@ -235,7 +235,7 @@ describe('a reload mid-submit never pays a wallet twice (#155, C2)', { timeout: 
     expect(ctx.ledger.paidTo(ctx.devFee.address)).toHaveLength(1)
   })
 
-  it('an in-flight TX that pays a wallet not on the rebuilt list blocks until it can no longer land', async () => {
+  it('a wallet the in-flight TX paid left the rebuilt list: the rest are checked on chain, also after another reload', async () => {
     const ctx = setup()
     const hanging: PayoutWallet = {
       ...ctx.ledger.wallet,
@@ -251,8 +251,13 @@ describe('a reload mid-submit never pays a wallet twice (#155, C2)', { timeout: 
     // the same list, but the first wallet (paid by that TX) has left it
     const changed = ctx.recipients.slice(1)
     const reloaded = await openPage(ctx, changed)
-    expect(reloaded.session.isBlocked()).toBe(true)
+    expect(reloaded.session.unresolvedTxs).toHaveLength(1)
+    // a second reload (or another tab) before anything runs still knows the TX
+    const again = await openPage(ctx, changed)
+    expect(again.session.unresolvedTxs).toHaveLength(1)
+    expect(await signAll(ctx, again)).toMatchObject({ ended: true })
     expectNobodyPaidTwice(ctx, [ctx.recipients])
+    expect(ctx.ledger.paidTo(ctx.devFee.address)).toHaveLength(1)
   })
 })
 
