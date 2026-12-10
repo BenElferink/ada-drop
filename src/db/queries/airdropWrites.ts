@@ -160,6 +160,8 @@ export const recordVerifiedTx = async (
             totalQty: sql`${airdrops.totalQty} + ${totalQty}::numeric`,
             recipientCount: sql`${airdrops.recipientCount} + ${claim.recipients.length}`,
             txCount: sql`${airdrops.txCount} + 1`,
+            // A 'pending' row made by the code before #135 becomes active with its first tx.
+            status: sql`CASE WHEN ${airdrops.status} = 'pending' THEN 'active' ELSE ${airdrops.status} END`,
           })
           .where(eq(airdrops.id, owner.id))
       }

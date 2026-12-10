@@ -19,6 +19,7 @@ import detailRoute from '@/pages/api/airdrops/[airdrop_id]'
 import recipientsRoute from '@/pages/api/airdrops/[airdrop_id]/recipients'
 import monthsRoute from '@/pages/api/airdrops/months'
 import { READ_CACHE_CONTROL } from './api'
+import { dbRateLimitWait, recordVerifiedTx } from './queries/airdropWrites'
 import * as schema from './schema'
 import { ALICE, BOB, CAROL, HOSKY, SEED, seed } from './seed-data'
 import type { Db } from './types'
@@ -90,8 +91,8 @@ describe('migrations', () => {
     await fresh.close()
   })
 
-  it('0002 keeps older code working; 0003 drops pending rows and keeps every listed one (#135)', async () => {
-    // Apply 0000-0001 (as production is today), then 0002, add rows, then the rest.
+  it('0002 adds only the counter table: the code before #135 and the write routes both work on it (#135)', async () => {
+    // Apply 0000-0001 (as production is today), add a pending row the old way, then apply 0002.
     const dir = await mkdtemp(path.join(os.tmpdir(), 'ada-drop-migrations-'))
     const source = path.resolve(__dirname, 'migrations')
     await cp(source, dir, { recursive: true })
@@ -102,22 +103,27 @@ describe('migrations', () => {
     const fresh = new PGlite()
     const freshDb = drizzle({ client: fresh, schema })
     await migrate(freshDb, { migrationsFolder: dir })
-    // 0002 alone: the code before #135 still creates pending rows (no status given).
-    await writeFile(journalPath, JSON.stringify({ ...journal, entries: journal.entries.slice(0, 3) }))
-    await migrate(freshDb, { migrationsFolder: dir })
     await fresh.exec(`
       INSERT INTO tokens (token_id, name) VALUES ('lovelace', 'ADA');
       INSERT INTO airdrops (id, creator_stake_key, token_id) VALUES ('p-0', 'stake1x', 'lovelace');
-      INSERT INTO airdrops (id, creator_stake_key, token_id, status) VALUES ('p-1', 'stake1x', 'lovelace', 'pending');
-      INSERT INTO airdrops (id, creator_stake_key, token_id, status, tx_count, recipient_count, total_qty) VALUES ('a-1', 'stake1x', 'lovelace', 'active', 1, 1, 5);
-      INSERT INTO airdrop_txs (tx_hash, airdrop_id, recipient_count, total_qty) VALUES ('t1', 'a-1', 1, 5);
-      INSERT INTO airdrops (id, creator_stake_key, token_id, status, total_qty, legacy) VALUES ('l-1', 'stake1x', 'lovelace', 'completed', 7, true);
     `)
     await migrate(freshDb, { migrationsFolder: source })
+    expect(journal.entries).toHaveLength(3) // 0000-0002: nothing destructive ships here
 
-    const { rows } = await fresh.query<{ id: string; status: string }>('SELECT id, status FROM airdrops ORDER BY id')
-    expect(rows).toEqual([{ id: 'a-1', status: 'active' }, { id: 'l-1', status: 'completed' }])
-    await expect(fresh.exec(`INSERT INTO airdrops (id, creator_stake_key, token_id, status) VALUES ('p-2', 'stake1x', 'lovelace', 'pending')`)).rejects.toThrow()
+    // The code before #135 still creates pending rows (no status given).
+    await fresh.exec(`INSERT INTO airdrops (id, creator_stake_key, token_id) VALUES ('p-1', 'stake1x', 'lovelace')`)
+    // The write routes create a row with its first tx in one transaction, under the same constraints.
+    const owner = { id: 'n-1', creatorStakeKey: ALICE, tokenId: 'lovelace', method: 'custom' as const }
+    const claim = { txHash: 'a'.repeat(64), recipients: [{ stakeKey: BOB, qty: '5' }] }
+    expect(await recordVerifiedTx(freshDb, owner, claim, '5', null)).toBe('recorded')
+    expect(await dbRateLimitWait(freshDb, 'b', 1)).toBe(0)
+
+    const { rows } = await fresh.query<{ id: string; status: string; tx_count: number }>('SELECT id, status, tx_count FROM airdrops ORDER BY id')
+    expect(rows).toEqual([
+      { id: 'n-1', status: 'active', tx_count: 1 },
+      { id: 'p-0', status: 'pending', tx_count: 0 },
+      { id: 'p-1', status: 'pending', tx_count: 0 },
+    ])
     await fresh.close()
     await rm(dir, { recursive: true, force: true })
   })
@@ -135,17 +141,16 @@ describe('migrations', () => {
     }
   })
 
-  it('never holds an airdrop without a verified tx, and has no pending status (#135)', async () => {
+  it("keeps status 'pending' exactly while an airdrop has no verified tx", async () => {
     const row = { createdAt: new Date(), creatorStakeKey: ALICE, tokenId: 'lovelace' }
-    await expect(db.insert(schema.airdrops).values({ ...row, id: 'x-1', status: 'pending' as never, txCount: 1 })).rejects.toThrow()
+    await expect(db.insert(schema.airdrops).values({ ...row, id: 'x-1', status: 'pending', txCount: 1 })).rejects.toThrow()
     await expect(db.insert(schema.airdrops).values({ ...row, id: 'x-2', status: 'completed', txCount: 0 })).rejects.toThrow()
     await expect(db.insert(schema.airdrops).values({ ...row, id: 'x-2b', status: 'active', txCount: 0 })).rejects.toThrow()
-    await expect(db.insert(schema.airdrops).values({ ...row, id: 'x-2c' } as never)).rejects.toThrow() // no default status
   })
 
   it('keeps legacy airdrops completed, with no txs or recipients counted', async () => {
     const row = { createdAt: new Date(), creatorStakeKey: ALICE, tokenId: 'lovelace', legacy: true }
-    await expect(db.insert(schema.airdrops).values({ ...row, id: 'x-3', status: 'active' })).rejects.toThrow()
+    await expect(db.insert(schema.airdrops).values({ ...row, id: 'x-3', status: 'pending' })).rejects.toThrow()
     await expect(db.insert(schema.airdrops).values({ ...row, id: 'x-4', status: 'completed', txCount: 1 })).rejects.toThrow()
     await expect(db.insert(schema.airdrops).values({ ...row, id: 'x-5', status: 'completed', recipientCount: 2 })).rejects.toThrow()
   })

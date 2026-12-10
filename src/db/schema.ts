@@ -16,9 +16,11 @@ const wholeNonNegative = (column: string) =>
 export const AIRDROP_METHODS = ['holders', 'delegators', 'custom'] as const
 export type AirdropMethod = (typeof AIRDROP_METHODS)[number]
 
-// active: paying out · completed: done. There is no 'pending': a row is only created together with
-// its first tx verified on mainnet (#135), so stub or test data can't reach the shared database.
-export const AIRDROP_STATUSES = ['active', 'completed'] as const
+// pending: no verified tx yet (never listed) · active: paying out · completed: done.
+// Since #135 the app never creates 'pending' rows: a row is created together with its first tx verified on
+// mainnet, so stub or test data can't reach the shared database. The status and its CHECK stay until the
+// older code is gone (a later migration removes them).
+export const AIRDROP_STATUSES = ['pending', 'active', 'completed'] as const
 export type AirdropStatus = (typeof AIRDROP_STATUSES)[number]
 
 const inList = (column: string, values: readonly string[]) =>
@@ -50,7 +52,7 @@ export const airdrops = pgTable(
     totalQty: qty('total_qty').notNull().default('0'),
     recipientCount: integer('recipient_count').notNull().default(0),
     txCount: integer('tx_count').notNull().default(0),
-    status: text('status').$type<AirdropStatus>().notNull(),
+    status: text('status').$type<AirdropStatus>().notNull().default('pending'),
     // A summary-only airdrop copied from Firestore, which recorded no txs or recipients for it
     // (2022-12 → 2025-02). Its total is the recorded one; wallet and tx counts were not recorded.
     legacy: boolean('legacy').notNull().default(false),
@@ -63,8 +65,8 @@ export const airdrops = pgTable(
     check('airdrops_status_check', inList('status', AIRDROP_STATUSES)),
     check('airdrops_total_qty_check', wholeNonNegative('total_qty')),
     check('airdrops_counts_check', sql`${t.recipientCount} >= 0 AND ${t.txCount} >= 0`),
-    // Every row has a verified tx, unless it is a legacy summary (#135).
-    check('airdrops_status_tx_count_check', sql`${t.legacy} OR ${t.txCount} > 0`),
+    // Listing goes by tx_count > 0 (or legacy): an airdrop is 'pending' exactly while it has no verified tx.
+    check('airdrops_status_tx_count_check', sql`(${t.status} = 'pending') = (${t.txCount} = 0 AND NOT ${t.legacy})`),
     // A legacy airdrop is done and has no tx or recipient rows: the app can't record txs under it.
     check('airdrops_legacy_check', sql`NOT ${t.legacy} OR (${t.txCount} = 0 AND ${t.recipientCount} = 0 AND ${t.status} = 'completed')`),
   ],

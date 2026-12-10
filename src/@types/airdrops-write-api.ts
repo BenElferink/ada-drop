@@ -5,7 +5,8 @@ import type { AirdropMethodCode } from './airdrops-api'
 
 /**
  * `code` on a write route's error body, for errors a retry can't fix.
- * `db_unavailable`: 503 because the server has no database configured.
+ * `db_unavailable`: 503 because the server has no database configured, or its database lacks a
+ * migration the write routes need.
  */
 export type AirdropWriteErrorCode = 'db_unavailable'
 

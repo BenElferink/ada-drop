@@ -10,6 +10,7 @@ export class HttpError extends Error {
     readonly status: number,
     message: string,
     readonly retryAfterSeconds?: number,
+    readonly code?: AirdropWriteErrorCode,
   ) {
     super(message)
   }
@@ -80,7 +81,7 @@ export const writeRoute =
       await handle(db, req, res)
     } catch (error) {
       if (error instanceof BadRequestError) return sendError(res, 400, error.message)
-      if (error instanceof HttpError) return sendError(res, error.status, error.message, error.retryAfterSeconds)
+      if (error instanceof HttpError) return sendError(res, error.status, error.message, error.retryAfterSeconds, error.code)
       console.error(error)
       return sendError(res, 500, 'Internal error')
     }

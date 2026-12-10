@@ -61,7 +61,29 @@ const lookUpTx = async (txHash: string): Promise<ChainTx | null> => {
  */
 export const CHAIN_WRITES_PER_MINUTE = { ip: 20, creator: 30, total: 300 }
 
+// Postgres "undefined_table": the database lacks migration 0002 (write_rate_limits).
+const isMissingTable = (error: unknown): boolean => {
+  const codes = [error, (error as { cause?: unknown })?.cause].map((e) => (e as { code?: unknown } | null)?.code)
+  return codes.includes('42P01')
+}
+
+/**
+ * Seconds to wait before this request may spend chain lookups, or 0. Fails closed: without the
+ * counter table it answers 503 (a retry can't help) rather than skipping the limit.
+ */
 const chainBudgetWait = async (db: Db, req: NextApiRequest, creatorStakeKey: string): Promise<number> => {
+  try {
+    return await chainBudgetWaitUnchecked(db, req, creatorStakeKey)
+  } catch (error) {
+    if (isMissingTable(error)) {
+      console.error('write_rate_limits is missing: run migration 0002 (#135)')
+      throw new HttpError(503, 'Airdrop history is not available on this deployment yet', undefined, 'db_unavailable')
+    }
+    throw error
+  }
+}
+
+const chainBudgetWaitUnchecked = async (db: Db, req: NextApiRequest, creatorStakeKey: string): Promise<number> => {
   for (const [bucket, limit] of [
     [`chain-writes:ip:${clientIp(req)}`, CHAIN_WRITES_PER_MINUTE.ip],
     [`chain-writes:creator:${creatorStakeKey}`, CHAIN_WRITES_PER_MINUTE.creator],

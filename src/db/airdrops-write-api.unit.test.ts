@@ -351,6 +351,16 @@ describe('POST /api/airdrops/:id/txs', () => {
     expect(chain.getTxOutputs).not.toHaveBeenCalled()
   })
 
+  it('records into a pending airdrop made by the code before #135, for its creator', async () => {
+    await db.insert(tokens).values({ tokenId: TOKEN, name: 'HOSKY', decimals: 0 })
+    const oldId = newAirdropId()
+    await db.insert(airdrops).values({ id: oldId, creatorStakeKey: CREATOR.stakeKey, tokenId: TOKEN, method: 'holders' }) // status defaults to pending
+    const { token: writeToken } = await writeTokenFor(CREATOR, { airdropId: oldId, tokenId: TOKEN })
+    chain.txs.set(hash(1), payoutTx(hash(1), FROM, TOKEN, [{ stake: A, qty: '100' }]))
+    expect((await postTx({ id: oldId, writeToken }, hash(1), claim([A, '100']))).status).toBe(201)
+    expect(await rowOf(oldId)).toMatchObject({ status: 'active', txCount: 1, totalQty: '100' })
+  })
+
   it('answers 409 for a legacy airdrop without looking up the chain, storing nothing', async () => {
     await db.insert(tokens).values({ tokenId: 'lovelace', name: 'ADA', decimals: 6 })
     const legacyId = newAirdropId()
@@ -460,6 +470,23 @@ describe('write auth on /txs and /complete (#135)', () => {
     expect(r.status).toBe(429)
     expect(Number(r.headers['retry-after'])).toBeGreaterThan(0)
     expect(chain.getTxOutputs).not.toHaveBeenCalled()
+  })
+
+  it('fails closed with 503 when the counter table is missing (migration 0002 not run), storing nothing', async () => {
+    const other = await createTestDb()
+    currentDb = other.db
+    try {
+      await other.db.execute(sql`DROP TABLE write_rate_limits`)
+      const a = await newAirdrop()
+      chain.txs.set(hash(1), payoutTx(hash(1), FROM, TOKEN, [{ stake: A, qty: '100' }]))
+      expect(await postTx(a, hash(1), claim([A, '100']))).toMatchObject({ status: 503, body: { code: 'db_unavailable' } })
+      expect(chain.getTxOutputs).not.toHaveBeenCalled()
+      expect(await other.db.select().from(airdrops)).toEqual([])
+      expect(await other.db.select().from(airdropTxs)).toEqual([])
+    } finally {
+      currentDb = db
+      await other.close()
+    }
   })
 
   it('keeps one caller from spending the total budget: per IP, then per creator key', async () => {
