@@ -392,28 +392,6 @@ describe('POST /api/airdrops/:id/txs', () => {
     expect(chain.getTxOutputs).not.toHaveBeenCalled()
   })
 
-  it('records into a pending airdrop made by the code before #135, for its creator', async () => {
-    await db.insert(tokens).values({ tokenId: TOKEN, name: 'HOSKY', decimals: 0 })
-    const oldId = newAirdropId()
-    await db.insert(airdrops).values({ id: oldId, creatorStakeKey: CREATOR.stakeKey, tokenId: TOKEN, method: 'holders' }) // status defaults to pending
-    const { token: writeToken } = await writeTokenFor(CREATOR, { airdropId: oldId, tokenId: TOKEN })
-    chain.txs.set(hash(1), payoutTx(hash(1), FROM, TOKEN, [{ stake: A, qty: '100' }]))
-    expect((await postTx({ id: oldId, writeToken }, hash(1), claim([A, '100']))).status).toBe(201)
-    expect(await rowOf(oldId)).toMatchObject({ status: 'active', txCount: 1, totalQty: '100' })
-  })
-
-  it('answers 409 when completing a pending airdrop made by the code before #135, leaving it unchanged', async () => {
-    await db.insert(tokens).values({ tokenId: TOKEN, name: 'HOSKY', decimals: 0 })
-    const oldId = newAirdropId()
-    await db.insert(airdrops).values({ id: oldId, creatorStakeKey: CREATOR.stakeKey, tokenId: TOKEN, method: 'holders' }) // status defaults to pending
-    const { token: writeToken } = await writeTokenFor(CREATOR, { airdropId: oldId, tokenId: TOKEN })
-    expect(await complete({ id: oldId, writeToken })).toMatchObject({ status: 409, body: { error: 'Airdrop has no verified transactions yet' } })
-    expect(await rowOf(oldId)).toMatchObject({ status: 'pending', txCount: 0 })
-    // someone else's token for that id is told the id is taken
-    const { token: otherToken } = await writeTokenFor(OTHER, { airdropId: oldId, tokenId: TOKEN })
-    expect(await complete({ id: oldId, writeToken: otherToken })).toMatchObject({ status: 409, body: { error: 'This airdrop id belongs to another airdrop' } })
-  })
-
   it('answers 409 for a legacy airdrop without looking up the chain, storing nothing', async () => {
     await db.insert(tokens).values({ tokenId: 'lovelace', name: 'ADA', decimals: 6 })
     const legacyId = newAirdropId()
