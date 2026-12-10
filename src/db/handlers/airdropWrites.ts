@@ -7,6 +7,7 @@ import { airdropTokenRow } from '@/functions/backend/airdropTokenRow'
 import { verifyAirdropTx } from '@/functions/backend/verifyAirdropTx'
 import { sleep } from '@/functions/sleep'
 import { WALLETS } from '@/constants'
+import { BLOCKFROST_RATE_LIMIT_RPS } from '@/constants/keys'
 import { clientIp, HttpError, jsonBody, writeRoute } from '../writeApi'
 import type { Db } from '../types'
 import { requireWriteToken, type VerifiedWriteClaim } from '../writeAuth'
@@ -45,21 +46,37 @@ const chainCall = async <T>(call: () => Promise<T>): Promise<T> => {
   }
 }
 
-const lookUpTx = async (txHash: string): Promise<ChainTx | null> => {
-  for (const delay of TX_LOOKUP_DELAYS_MS) {
+// Chain calls one lookup or token-row read spends (getTxOutputs reads the tx and its UTxOs; a
+// token's row reads the asset and may fall back to the registry and the asset again).
+const CALLS_PER_TX_LOOKUP = 2
+const CALLS_PER_TOKEN_ROW = 3
+
+/**
+ * Chain calls (not requests) the write routes may spend per minute, counted in the database across
+ * all instances (#135): per client IP (an IPv6 client by its /64), per creator stake key, and in
+ * total. The total stays at half the provider's per-minute rate, so the rest of the app keeps its
+ * chain reads; a write token is free to make, so no IP or key can spend more than a part of it.
+ */
+export const CHAIN_WRITES_PER_MINUTE = {
+  ip: 40,
+  creator: 60,
+  total: Math.max(60, Math.floor((BLOCKFROST_RATE_LIMIT_RPS * 60) / 2)),
+}
+
+/** Polls the chain briefly; null when the tx isn't indexed yet or the budget ran out mid-poll. */
+const lookUpTx = async (txHash: string, spend: (units: number) => Promise<number>): Promise<ChainTx | null> => {
+  for (const [i, delay] of TX_LOOKUP_DELAYS_MS.entries()) {
     if (delay) await sleep(delay)
+    const wait = await spend(CALLS_PER_TX_LOOKUP)
+    if (wait) {
+      if (i === 0) throw new HttpError(429, 'Too many requests, retry shortly', wait)
+      return null
+    }
     const tx = await chainCall(() => blockfrostChainTxSource.getTxOutputs(txHash))
     if (tx) return tx
   }
   return null
 }
-
-/**
- * Chain-backed write calls (tx lookups, token metadata) allowed per minute, counted in the database
- * across all instances (#135): per client IP, per creator stake key, and in total. A write token is
- * free to make, so the per-IP and per-key budgets keep one caller from spending the total.
- */
-export const CHAIN_WRITES_PER_MINUTE = { ip: 20, creator: 30, total: 300 }
 
 // Postgres "undefined_table": the database lacks migration 0002 (write_rate_limits).
 const isMissingTable = (error: unknown): boolean => {
@@ -71,9 +88,9 @@ const isMissingTable = (error: unknown): boolean => {
  * Seconds to wait before this request may spend chain lookups, or 0. Fails closed: without the
  * counter table it answers 503 (a retry can't help) rather than skipping the limit.
  */
-const chainBudgetWait = async (db: Db, req: NextApiRequest, creatorStakeKey: string): Promise<number> => {
+const chainBudgetWait = async (db: Db, req: NextApiRequest, creatorStakeKey: string, units: number): Promise<number> => {
   try {
-    return await chainBudgetWaitUnchecked(db, req, creatorStakeKey)
+    return await chainBudgetWaitUnchecked(db, req, creatorStakeKey, units)
   } catch (error) {
     if (isMissingTable(error)) {
       console.error('write_rate_limits is missing: run migration 0002 (#135)')
@@ -83,16 +100,29 @@ const chainBudgetWait = async (db: Db, req: NextApiRequest, creatorStakeKey: str
   }
 }
 
-const chainBudgetWaitUnchecked = async (db: Db, req: NextApiRequest, creatorStakeKey: string): Promise<number> => {
-  for (const [bucket, limit] of [
-    [`chain-writes:ip:${clientIp(req)}`, CHAIN_WRITES_PER_MINUTE.ip],
-    [`chain-writes:creator:${creatorStakeKey}`, CHAIN_WRITES_PER_MINUTE.creator],
-    ['chain-writes', CHAIN_WRITES_PER_MINUTE.total],
+const chainBudgetWaitUnchecked = async (db: Db, req: NextApiRequest, creatorStakeKey: string, units: number): Promise<number> => {
+  for (const [bucket, limit, sweepIdle] of [
+    [`chain-writes:ip:${ipBucket(clientIp(req))}`, CHAIN_WRITES_PER_MINUTE.ip, false],
+    [`chain-writes:creator:${creatorStakeKey}`, CHAIN_WRITES_PER_MINUTE.creator, false],
+    ['chain-writes', CHAIN_WRITES_PER_MINUTE.total, true],
   ] as const) {
-    const wait = await dbRateLimitWait(db, bucket, limit)
+    const wait = await dbRateLimitWait(db, bucket, limit, { units, sweepIdle })
     if (wait) return wait
   }
   return 0
+}
+
+/** An IPv4 address as is; an IPv6 address by its /64, which one client usually holds whole. */
+export const ipBucket = (ip: string): string => {
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip)
+  if (mapped) return mapped[1]
+  if (!ip.includes(':')) return ip
+  const addr = ip.toLowerCase().split('%')[0]
+  const [head, tail] = addr.split('::')
+  const left = head ? head.split(':') : []
+  const right = tail ? tail.split(':') : []
+  const groups = addr.includes('::') ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right] : left
+  return `${groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, '')).join(':')}::/64`
 }
 
 const ownerOf = (claim: VerifiedWriteClaim): AirdropOwner => ({
@@ -144,10 +174,8 @@ export const recordAirdropTxRoute = writeRoute<AirdropTxRecordResponse>('record-
 
   if (await alreadyRecorded()) return answerRecorded()
 
-  const wait = await chainBudgetWait(db, req, owner.creatorStakeKey)
-  if (wait) throw new HttpError(429, 'Too many requests, retry shortly', wait)
-
-  const tx = await lookUpTx(claim.txHash)
+  const spend = (units: number) => chainBudgetWait(db, req, owner.creatorStakeKey, units)
+  const tx = await lookUpTx(claim.txHash, spend)
   if (!tx) {
     res.setHeader('Retry-After', String(TX_NOT_INDEXED_RETRY_AFTER_SECONDS))
     return res.status(202).json({ status: 'pending', txHash: claim.txHash, retryAfter: TX_NOT_INDEXED_RETRY_AFTER_SECONDS })
@@ -166,6 +194,8 @@ export const recordAirdropTxRoute = writeRoute<AirdropTxRecordResponse>('record-
   // The token's name, ticker, decimals and thumb come from the chain, once the tx is verified.
   let token = null
   if (!(await tokenExists(db, owner.tokenId))) {
+    const wait = await spend(CALLS_PER_TOKEN_ROW)
+    if (wait) throw new HttpError(429, 'Too many requests, retry shortly', wait)
     try {
       token = await chainCall(() => airdropTokenRow(owner.tokenId))
     } catch (error) {
@@ -199,6 +229,6 @@ export const completeAirdropRoute = writeRoute<AirdropCompleteResponse>('complet
   if (await completeAirdrop(db, ownerOf(writer))) return res.status(200).json({ id, status: 'completed' })
   const airdrop = await getAirdropRow(db, id)
   if (airdrop?.legacy) throw new HttpError(409, 'Legacy airdrops are already completed')
-  if (airdrop) throw new HttpError(409, ID_TAKEN)
+  if (airdrop && !ownedBy(airdrop, ownerOf(writer))) throw new HttpError(409, ID_TAKEN)
   throw new HttpError(409, 'Airdrop has no verified transactions yet')
 })

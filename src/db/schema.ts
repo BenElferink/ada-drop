@@ -114,14 +114,6 @@ export const airdropRecipients = pgTable(
   ],
 )
 
-export type Token = typeof tokens.$inferSelect
-export type NewToken = typeof tokens.$inferInsert
-export type AirdropRow = typeof airdrops.$inferSelect
-export type NewAirdropRow = typeof airdrops.$inferInsert
-export type AirdropTxRow = typeof airdropTxs.$inferSelect
-export type NewAirdropTxRow = typeof airdropTxs.$inferInsert
-export type AirdropRecipientRow = typeof airdropRecipients.$inferSelect
-
 // A global (all server instances) fixed one-minute window per bucket, for write calls that spend
 // chain API quota (#135). Counters only: no airdrop data.
 export const writeRateLimits = pgTable('write_rate_limits', {
@@ -129,4 +121,12 @@ export const writeRateLimits = pgTable('write_rate_limits', {
   windowStart: ts('window_start').notNull(),
   count: integer('count').notNull(),
 })
+
+export type Token = typeof tokens.$inferSelect
+export type NewToken = typeof tokens.$inferInsert
+export type AirdropRow = typeof airdrops.$inferSelect
+export type NewAirdropRow = typeof airdrops.$inferInsert
+export type AirdropTxRow = typeof airdropTxs.$inferSelect
+export type NewAirdropTxRow = typeof airdropTxs.$inferInsert
+export type AirdropRecipientRow = typeof airdropRecipients.$inferSelect
 export type NewAirdropRecipientRow = typeof airdropRecipients.$inferInsert

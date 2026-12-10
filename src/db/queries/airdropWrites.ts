@@ -174,32 +174,41 @@ export const recordVerifiedTx = async (
   }
 }
 
-/** Marks the creator's airdrop completed. False when there is no such row (it gets one with its first tx). */
+/**
+ * Marks the creator's airdrop completed. False when there is no such row (it gets one with its first
+ * tx), or only a 'pending' one made by the code before #135, which has no tx to complete.
+ */
 export const completeAirdrop = async (db: Db, owner: AirdropOwner): Promise<boolean> => {
   const updated = await db
     .update(airdrops)
     .set({ status: 'completed' })
     .where(
-      sql`${airdrops.id} = ${owner.id} AND ${airdrops.creatorStakeKey} = ${owner.creatorStakeKey} AND ${airdrops.tokenId} = ${owner.tokenId} AND ${airdrops.method} IS NOT DISTINCT FROM ${owner.method} AND NOT ${airdrops.legacy}`,
+      sql`${airdrops.id} = ${owner.id} AND ${airdrops.creatorStakeKey} = ${owner.creatorStakeKey} AND ${airdrops.tokenId} = ${owner.tokenId} AND ${airdrops.method} IS NOT DISTINCT FROM ${owner.method} AND NOT ${airdrops.legacy} AND ${airdrops.txCount} > 0`,
     )
     .returning({ id: airdrops.id })
   return updated.length > 0
 }
 
 /**
- * Counts one call in a one-minute window kept in the database, so it holds across every server
+ * Counts `units` calls in a one-minute window kept in the database, so it holds across every server
  * instance (#135), and returns the seconds to wait when `bucket` is over `limitPerMinute`, else 0.
+ * With `sweepIdle`, a new window also drops buckets idle for an hour, so per-IP and per-key buckets
+ * don't pile up (at most once a minute when only the shared bucket sweeps).
  */
-export const dbRateLimitWait = async (db: Db, bucket: string, limitPerMinute: number): Promise<number> => {
+export const dbRateLimitWait = async (
+  db: Db,
+  bucket: string,
+  limitPerMinute: number,
+  { units = 1, sweepIdle = false }: { units?: number; sweepIdle?: boolean } = {},
+): Promise<number> => {
   const result = await db.execute<{ count: number; wait: number | string }>(sql`
-    INSERT INTO ${writeRateLimits} (bucket, window_start, count) VALUES (${bucket}, now(), 1)
+    INSERT INTO ${writeRateLimits} (bucket, window_start, count) VALUES (${bucket}, now(), ${units})
     ON CONFLICT (bucket) DO UPDATE SET
-      count = CASE WHEN ${writeRateLimits}.window_start <= now() - interval '1 minute' THEN 1 ELSE ${writeRateLimits}.count + 1 END,
+      count = CASE WHEN ${writeRateLimits}.window_start <= now() - interval '1 minute' THEN ${units} ELSE ${writeRateLimits}.count + ${units} END,
       window_start = CASE WHEN ${writeRateLimits}.window_start <= now() - interval '1 minute' THEN now() ELSE ${writeRateLimits}.window_start END
     RETURNING count, ceil(extract(epoch FROM (window_start + interval '1 minute' - now())))::int AS wait`)
   const rows = (Array.isArray(result) ? result : (result as { rows: { count: number; wait: number | string }[] }).rows) ?? []
   const row = rows[0]
-  // A new window: drop buckets idle for an hour, so per-IP and per-key buckets don't pile up.
-  if (row && Number(row.count) === 1) await db.delete(writeRateLimits).where(sql`${writeRateLimits.windowStart} < now() - interval '1 hour'`)
+  if (sweepIdle && row && Number(row.count) === units) await db.delete(writeRateLimits).where(sql`${writeRateLimits.windowStart} < now() - interval '1 hour'`)
   return row && Number(row.count) > limitPerMinute ? Math.max(1, Number(row.wait)) : 0
 }

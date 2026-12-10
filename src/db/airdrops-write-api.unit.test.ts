@@ -8,7 +8,7 @@ import { callRoute, createTestDb } from './testing/routeHarness'
 import { baseAddressOfSigner, testSigner, writeTokenFor } from './testing/writeTokenWallet'
 import { airdropRecipients, airdrops, airdropTxs, tokens, writeRateLimits } from './schema'
 import { dbRateLimitWait } from './queries/airdropWrites'
-import { CHAIN_WRITES_PER_MINUTE } from './handlers/airdropWrites'
+import { CHAIN_WRITES_PER_MINUTE, ipBucket } from './handlers/airdropWrites'
 import { resetRateLimits } from './writeApi'
 import { WALLETS } from '@/constants'
 import type { Db } from './types'
@@ -361,6 +361,18 @@ describe('POST /api/airdrops/:id/txs', () => {
     expect(await rowOf(oldId)).toMatchObject({ status: 'active', txCount: 1, totalQty: '100' })
   })
 
+  it('answers 409 when completing a pending airdrop made by the code before #135, leaving it unchanged', async () => {
+    await db.insert(tokens).values({ tokenId: TOKEN, name: 'HOSKY', decimals: 0 })
+    const oldId = newAirdropId()
+    await db.insert(airdrops).values({ id: oldId, creatorStakeKey: CREATOR.stakeKey, tokenId: TOKEN, method: 'holders' }) // status defaults to pending
+    const { token: writeToken } = await writeTokenFor(CREATOR, { airdropId: oldId, tokenId: TOKEN })
+    expect(await complete({ id: oldId, writeToken })).toMatchObject({ status: 409, body: { error: 'Airdrop has no verified transactions yet' } })
+    expect(await rowOf(oldId)).toMatchObject({ status: 'pending', txCount: 0 })
+    // someone else's token for that id is told the id is taken
+    const { token: otherToken } = await writeTokenFor(OTHER, { airdropId: oldId, tokenId: TOKEN })
+    expect(await complete({ id: oldId, writeToken: otherToken })).toMatchObject({ status: 409, body: { error: 'This airdrop id belongs to another airdrop' } })
+  })
+
   it('answers 409 for a legacy airdrop without looking up the chain, storing nothing', async () => {
     await db.insert(tokens).values({ tokenId: 'lovelace', name: 'ADA', decimals: 6 })
     const legacyId = newAirdropId()
@@ -489,18 +501,70 @@ describe('write auth on /txs and /complete (#135)', () => {
     }
   })
 
-  it('keeps one caller from spending the total budget: per IP, then per creator key', async () => {
+  const setBucket = (bucket: string, count: number) => db.insert(writeRateLimits).values({ bucket, windowStart: new Date(), count })
+  const bucketCounts = async () => Object.fromEntries((await db.select().from(writeRateLimits)).map((r) => [r.bucket, r.count]))
+
+  it('charges chain calls, not requests: a tx not indexed yet spends three lookups', async () => {
     const a = await newAirdrop()
-    for (let i = 0; i < CHAIN_WRITES_PER_MINUTE.ip; i++) expect((await postTx(a, hash(100 + i), claim([A, '1']), '192.0.2.10')).status).toBe(202)
-    expect((await postTx(a, hash(200), claim([A, '1']), '192.0.2.10')).status).toBe(429)
-    // the same key from other IPs runs into its own per-key budget
-    const used = CHAIN_WRITES_PER_MINUTE.ip
-    for (let i = 0; i < CHAIN_WRITES_PER_MINUTE.creator - used; i++) expect((await postTx(a, hash(300 + i), claim([A, '1']), `192.0.2.${20 + i}`)).status).toBe(202)
-    expect((await postTx(a, hash(400), claim([A, '1']), '192.0.2.200')).status).toBe(429)
-    // another creator is unaffected
-    const other = await newAirdrop(TOKEN, OTHER)
-    expect((await postTx(other, hash(500), claim([A, '1']), '192.0.2.201')).status).toBe(202)
+    expect((await postTx(a, hash(1), claim([A, '1']), '192.0.2.10')).status).toBe(202)
+    expect(chain.getTxOutputs).toHaveBeenCalledTimes(3)
+    expect(await bucketCounts()).toEqual({ 'chain-writes:ip:192.0.2.10': 6, [`chain-writes:creator:${CREATOR.stakeKey}`]: 6, 'chain-writes': 6 })
   })
+
+  it("charges a new token's metadata read", async () => {
+    const a = await newAirdrop()
+    chain.txs.set(hash(1), payoutTx(hash(1), FROM, TOKEN, [{ stake: A, qty: '100' }]))
+    expect((await postTx(a, hash(1), claim([A, '100']), '192.0.2.10')).status).toBe(201)
+    expect((await bucketCounts())['chain-writes']).toBe(2 + 3)
+  })
+
+  it('answers 429 before any lookup once an IP has spent its budget; other IPs go on', async () => {
+    const a = await newAirdrop()
+    await setBucket('chain-writes:ip:192.0.2.10', CHAIN_WRITES_PER_MINUTE.ip)
+    expect((await postTx(a, hash(1), claim([A, '1']), '192.0.2.10')).status).toBe(429)
+    expect(chain.getTxOutputs).not.toHaveBeenCalled()
+    expect((await postTx(a, hash(1), claim([A, '1']), '192.0.2.11')).status).toBe(202)
+  })
+
+  it('counts an IPv6 client by its /64', async () => {
+    const a = await newAirdrop()
+    await setBucket('chain-writes:ip:2001:db8:1:2::/64', CHAIN_WRITES_PER_MINUTE.ip)
+    expect((await postTx(a, hash(1), claim([A, '1']), '2001:db8:1:2:aaaa::1')).status).toBe(429)
+    expect((await postTx(a, hash(1), claim([A, '1']), '2001:db8:1:3::1')).status).toBe(202)
+  })
+
+  it('answers 429 once a creator key has spent its budget, from any IP; other creators go on', async () => {
+    const a = await newAirdrop()
+    await setBucket(`chain-writes:creator:${CREATOR.stakeKey}`, CHAIN_WRITES_PER_MINUTE.creator)
+    expect((await postTx(a, hash(1), claim([A, '1']), '192.0.2.30')).status).toBe(429)
+    expect(chain.getTxOutputs).not.toHaveBeenCalled()
+    expect((await postTx(await newAirdrop(TOKEN, OTHER), hash(1), claim([A, '1']), '192.0.2.31')).status).toBe(202)
+  })
+
+  it('stops polling with 202 when the budget runs out mid-lookup', async () => {
+    const a = await newAirdrop()
+    await setBucket('chain-writes:ip:192.0.2.10', CHAIN_WRITES_PER_MINUTE.ip - 2)
+    expect((await postTx(a, hash(1), claim([A, '1']), '192.0.2.10')).status).toBe(202)
+    expect(chain.getTxOutputs).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the total under half the chain provider rate', () => {
+    expect(CHAIN_WRITES_PER_MINUTE.total).toBeLessThanOrEqual((5 * 60) / 2)
+    expect(CHAIN_WRITES_PER_MINUTE.ip).toBeLessThan(CHAIN_WRITES_PER_MINUTE.total)
+    expect(CHAIN_WRITES_PER_MINUTE.creator).toBeLessThan(CHAIN_WRITES_PER_MINUTE.total)
+  })
+})
+
+describe('ipBucket', () => {
+  it.each([
+    ['192.0.2.1', '192.0.2.1'],
+    ['::ffff:192.0.2.1', '192.0.2.1'],
+    ['2001:db8:1:2:3:4:5:6', '2001:db8:1:2::/64'],
+    ['2001:0db8:0001:0002::1', '2001:db8:1:2::/64'],
+    ['2001:db8::1', '2001:db8:0:0::/64'],
+    ['fe80::1%en0', 'fe80:0:0:0::/64'],
+    ['::1', '0:0:0:0::/64'],
+  ])('%s → %s', (ip, bucket) => expect(ipBucket(ip)).toBe(bucket))
 })
 
 describe('dbRateLimitWait', () => {
@@ -514,10 +578,18 @@ describe('dbRateLimitWait', () => {
     expect(await dbRateLimitWait(db, 'b1', 3)).toBe(0) // a new window
   })
 
-  it('drops buckets idle for an hour when a window starts', async () => {
+  it('counts several units at once', async () => {
+    expect(await dbRateLimitWait(db, 'u', 5, { units: 2 })).toBe(0)
+    expect(await dbRateLimitWait(db, 'u', 5, { units: 2 })).toBe(0)
+    expect(await dbRateLimitWait(db, 'u', 5, { units: 2 })).toBeGreaterThan(0)
+  })
+
+  it('drops buckets idle for an hour when a sweeping bucket starts a window, and only then', async () => {
     await db.insert(writeRateLimits).values({ bucket: 'old', windowStart: new Date(Date.now() - 2 * 3600_000), count: 5 })
-    expect(await dbRateLimitWait(db, 'fresh', 3)).toBe(0)
-    expect((await db.select().from(writeRateLimits)).map((r) => r.bucket)).toEqual(['fresh'])
+    expect(await dbRateLimitWait(db, 'no-sweep', 3)).toBe(0)
+    expect((await db.select().from(writeRateLimits)).map((r) => r.bucket).sort()).toEqual(['no-sweep', 'old'])
+    expect(await dbRateLimitWait(db, 'fresh', 3, { sweepIdle: true })).toBe(0)
+    expect((await db.select().from(writeRateLimits)).map((r) => r.bucket).sort()).toEqual(['fresh', 'no-sweep'])
   })
 })
 

@@ -163,6 +163,7 @@ describe('GET /api/airdrops', () => {
     expect(r.headers['cache-control']).toBe(READ_CACHE_CONTROL)
     expect(r.body.nextCursor).toBeNull()
     expect(r.body.items.map((i) => i.id)).toEqual(expectedOrder)
+    expect(r.body.items.map((i) => i.id)).not.toContain('a-pending')
     expect(r.body.items.find((i) => i.id === 'a-oct-05')).toEqual({
       id: 'a-oct-05',
       createdAt: '2026-10-05T12:00:00.000Z',
@@ -265,10 +266,11 @@ describe('GET /api/airdrops/:id', () => {
     expect(r.body.txs.map((t) => t.txHash)).toEqual(['e', 'd', 'a', 'c', 'b'].map(hash))
   })
 
-  it('is 404 for unknown airdrops', async () => {
-    const unknown = await call(detailRoute, { airdrop_id: 'nope' })
-    expect(unknown.status).toBe(404)
-    expect(unknown.headers['cache-control']).toBe('no-store')
+  it('is 404 for unknown and not-yet-listed airdrops', async () => {
+    expect((await call(detailRoute, { airdrop_id: 'nope' })).status).toBe(404)
+    const pending = await call(detailRoute, { airdrop_id: 'a-pending' })
+    expect(pending.status).toBe(404)
+    expect(pending.headers['cache-control']).toBe('no-store')
   })
 })
 
@@ -371,8 +373,9 @@ describe('GET /api/airdrops/:id/recipients', () => {
     })
   })
 
-  it('is 404 for unknown airdrops, 400 for a bad limit', async () => {
+  it('is 404 for unknown and not-yet-listed airdrops, 400 for a bad limit', async () => {
     expect((await call(recipientsRoute, { airdrop_id: 'nope' })).status).toBe(404)
+    expect((await call(recipientsRoute, { airdrop_id: 'a-pending' })).status).toBe(404)
     expect((await call(recipientsRoute, { airdrop_id: 'a-nov-20', limit: '1001' })).status).toBe(400)
   })
 })

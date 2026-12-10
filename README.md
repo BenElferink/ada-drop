@@ -156,6 +156,7 @@ valid write token for the airdrop.
 | `POST /api/airdrops/:id/complete` | `{}` | `200` status `completed` · `409` no verified tx yet (no airdrop exists). Later txs are still recorded. |
 
 Writes are never cached. Bodies are capped (64 kB for txs) and each IP is limited per minute (10 token checks,
-30 tx posts, 30 completes) in each server instance's memory. Chain lookups are also limited in the database
-(`write_rate_limits`), across instances: per IP, per creator stake key and in total. `429` and `503` carry `Retry-After`, except a `503 { code: 'db_unavailable' }` (no database
+30 tx posts, 30 completes) in each server instance's memory. The chain calls those writes make are also counted in
+the database (`write_rate_limits`), across instances: per IP (an IPv6 client by its /64), per creator stake key, and in
+total, where the total stays at half the chain provider's per-minute rate so the rest of the app keeps its reads. `429` and `503` carry `Retry-After`, except a `503 { code: 'db_unavailable' }` (no database
 configured), which a retry can't fix: the client gives up at once.
