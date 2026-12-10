@@ -2,9 +2,9 @@ import { type Dispatch, type SetStateAction } from 'react'
 import api from '@/utils/api'
 import cswap from '@/utils/cswap'
 import { ADA, CHAIN_API_CONCURRENCY, POLICY_SCAN_UNAVAILABLE } from '@/constants'
-import knownWallets from '@/data/known-wallets.json'
 import { chunk, eachLimit, formatTokenAmountFromChain, isCip68ReferenceToken } from '@/functions'
 import { toBaseUnits } from './base-units'
+import { includesLpFarmers } from './known-setup'
 import type {
   AirdropSettings,
   Delegator,
@@ -33,7 +33,8 @@ export const runSnapshot = async (
 
   const { tokenAmount, policies, stakePools, blacklistWallets, blacklistTokens } = settings
   const dreps = settings.dreps || []
-  const knownWallet = knownWallets.find((w) => w.wallets.includes(stakeKey))
+  // the known wallet's LP farmers, only when its own setup was chosen on the Airdrop Method step (#187)
+  const knownWallet = includesLpFarmers(stakeKey, settings)
 
   const holders: SnapshotHolder[] = []
   const holderIndexByStakeKey = new Map<StakeKey, number>()
@@ -46,13 +47,8 @@ export const runSnapshot = async (
   const fetchedRankedTokens: Record<string, PolicyInfo['tokens']> = {}
   const includedTokenCounts: Record<string, number> = {}
 
-  if (
-    !!knownWallet &&
-    !!knownWallet.lpTokens &&
-    !!knownWallet.lpTokens.cswap &&
-    policies.find((p) => p.policyId === knownWallet.lpTokens?.forPolicyId)
-  ) {
-    const pId = knownWallet.lpTokens?.forPolicyId as PolicyId
+  if (knownWallet) {
+    const pId = knownWallet.lpTokens.forPolicyId
     if (!includedTokenCounts[pId]) includedTokenCounts[pId] = 0
 
     const farmers = await cswap.getFarmers(knownWallet.lpTokens.cswap)

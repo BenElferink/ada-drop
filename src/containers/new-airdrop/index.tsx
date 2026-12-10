@@ -20,6 +20,7 @@ import { UNPICKED_STEPS, flowOf, isBackLocked } from './flows'
 import { createStepGuard } from './helpers/step-guard'
 import { usePayoutRunning } from './helpers/payout-running'
 import { retryPendingHistory } from './helpers/payout-history'
+import { knownSetupFor, knownSetupSettings } from './helpers/known-setup'
 
 interface NewAirdropProps {
   /** The button that opens the flow; `start` opens it. The caller checks the wallet. */
@@ -156,14 +157,19 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
   }
 
   // Step 1: a method card starts its flow at once, from fresh settings (what "Next" does there)
-  const onPick = (airdropMethod: AirdropMethodType) => {
+  const startFlow = (fresh: AirdropSettings) => {
     if (!stepGuard.hold()) return
 
-    setSettings({ ...deepClone<AirdropSettings>(INIT_AIRDROP_SETTINGS), airdropMethod })
+    setSettings(fresh)
     setPayoutRecipients([])
     setSnapshotStarted(false)
     incrementStep()
   }
+  const onPick = (airdropMethod: AirdropMethodType) => startFlow({ ...deepClone<AirdropSettings>(INIT_AIRDROP_SETTINGS), airdropMethod })
+
+  // a known wallet's own setup is offered on step 1 and applies only when picked (#187)
+  const knownSetup = useMemo(() => knownSetupFor(stakeKey), [stakeKey])
+  const onPickKnown = () => knownSetup && startFlow(knownSetupSettings(knownSetup))
 
   // Enter confirms the cancel dialog (registered before "Next", same order as before)
   useKeyDown({ active: isWarningOpen, key: 'Enter' }, handleClose)
@@ -208,7 +214,12 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
                     <span className='font-mono text-accent'>{String(step).padStart(2, '0')}</span> {stepData[currentStepIndex]?.title}
                   </span>
                   <span className='flex-1' />
-                  {step > 1 && <span className='text-xs text-muted max-lg:hidden'>{settings.airdropMethod}</span>}
+                  {step > 1 && (
+                    <span className='text-xs text-muted max-lg:hidden'>
+                      {settings.airdropMethod}
+                      {settings.knownSetup && knownSetup ? ` · ${knownSetup.name} setup` : ''}
+                    </span>
+                  )}
                   <IconButton aria-label='Cancel airdrop' size='sm' variant='ghost' className='border border-line' onClick={requestClose}>
                     <CloseIcon />
                   </IconButton>
@@ -218,7 +229,7 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
                 <SummaryLayout>
                   <div className='mx-auto flex w-full max-w-[680px] flex-col items-center gap-4'>
                     {step === 1 ? (
-                      <AirdropMethod ref={formRef} defaultData={settings} onPick={onPick} />
+                      <AirdropMethod ref={formRef} defaultData={settings} onPick={onPick} knownSetup={knownSetup} onPickKnown={onPickKnown} />
                     ) : settings.airdropMethod === AirdropMethodType.Holders ? (
                       <HoldersJourney
                         ref={formRef}
