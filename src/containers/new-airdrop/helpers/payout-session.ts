@@ -165,6 +165,8 @@ export const createPayoutSession = ({
     feeTxHash = txHash
     state.feeTxHash = txHash
   }
+  /** Whom the payout paid when it finished, for the receipt (#176). */
+  let finishedPaid: PaidRecipient[] = []
   /** Unresolved TXs handed to the run (`runParams`): `runBatchedPayout` settles those itself. */
   let handedToRun = new Set<string>()
   /** TXs this page's run saved, sent or confirmed since `runParams`: its result accounts for them. */
@@ -317,7 +319,12 @@ export const createPayoutSession = ({
      * run sent anything yet (the list can still be rounded up).
      */
     get roundedUp(): readonly string[] | null {
-      return hasProgress(state) ? (state.roundedUp ?? []) : null
+      // a record saved before #176 keeps none: rounding up locks as it did then (once a wallet is paid)
+      return hasProgress(state) ? (state.roundedUp ?? null) : null
+    },
+    /** What each paid wallet's TX carried, for the receipt: also after `finish` forgot the payout. */
+    get receiptPaid(): readonly PaidRecipient[] {
+      return state.paid.length ? state.paid : finishedPaid
     },
     /** The wallet (stake key) that sent this payout's TXs; null before anything was sent. */
     get payer() {
@@ -374,18 +381,22 @@ export const createPayoutSession = ({
       persist()
     },
 
-    /** The wallet about to pay; kept with the first TX it sends. */
-    /** A run starts with these rows: the list is final, its rounded-up wallets are kept (#176). */
+    /**
+     * A run starts with these rows: the list is final, its rounded-up wallets are kept (#176), with
+     * those an earlier run (or another tab) saved: none of them is ever dropped.
+     */
     setRoundedUp: (rows: readonly PayoutRecipient[]) => {
       const listed = new Map(recipients.map((r) => [r.stakeKey, r]))
-      state.roundedUp = rows
+      const chosen = rows
         .filter((row) => {
           const r = listed.get(row.stakeKey)
           return !!r && isUnderMin(r, tokenId) && !isUnderMin(row, tokenId)
         })
         .map((row) => row.stakeKey)
+      state.roundedUp = [...new Set([...(state.roundedUp ?? []), ...chosen])]
     },
 
+    /** The wallet about to pay; kept with the first TX it sends. */
     setPayer: (stakeKey: string) => {
       if (!hasProgress(state)) state.payer = stakeKey
     },
@@ -558,6 +569,7 @@ export const createPayoutSession = ({
      */
     finish: () => {
       keepPendingHistory(tokenId, state.unrecorded)
+      finishedPaid = state.paid.map((p) => ({ ...p }))
       const paid = paidOrMayLand()
       state = emptyPayoutState()
       base = emptyPayoutState()

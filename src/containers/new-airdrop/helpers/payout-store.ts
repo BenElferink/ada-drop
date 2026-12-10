@@ -285,7 +285,8 @@ export const mergePayoutState = (mine: PayoutState, stored: PayoutState, base: P
     inFlight: addForeign(mine.inFlight, stored.inFlight, base.inFlight, txId).filter((t) => !paidHashes.has(t.txHash) && !unresolvedHashes.has(t.txHash)),
     airdropId: pick(mine.airdropId, stored.airdropId, base.airdropId),
     feeTxHash: pick(mine.feeTxHash ?? null, stored.feeTxHash ?? null, base.feeTxHash ?? null),
-    roundedUp: pick(mine.roundedUp ?? null, stored.roundedUp ?? null, base.roundedUp ?? null),
+    // every wallet either writer rounded up (each is capped at the minimum, see `withRoundUp`)
+    roundedUp: mine.roundedUp || stored.roundedUp ? [...new Set([...(mine.roundedUp ?? []), ...(stored.roundedUp ?? [])])] : null,
     unrecorded: addForeign(mine.unrecorded, stored.unrecorded, base.unrecorded, txId),
   }
 }

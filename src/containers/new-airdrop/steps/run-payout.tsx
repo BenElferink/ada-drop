@@ -756,11 +756,12 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           return;
         }
         session.setPayer(stakeKey);
-        // the list is final from here on (a refusal above leaves it editable); its round-ups are
-        // saved with what the run sends, for a reload (#176)
-        session.setRoundedUp(processedRecipients);
+        // the list is final from here on (a refusal above leaves it editable); its round-ups, and
+        // those a run of another tab saved, are saved with what the run sends, for a reload (#176)
+        const rows = withRoundUp(processedRecipients, session.roundedUp, defaultData.tokenId);
+        session.setRoundedUp(rows);
         setRanOnce(true);
-        await runLocked(walletPromise, session, withPaid(processedRecipients, session.paid));
+        await runLocked(walletPromise, session, withPaid(rows, session.paid));
       };
 
       // one run per payout across this browser's tabs (and a closed modal whose run goes on);
@@ -800,7 +801,9 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       if (outcome.value === "closed-elsewhere")
         return setStatus({ type: StatusType.Error, title: "", message: CLOSED_ELSEWHERE_MESSAGE });
       if (outcome.value === "busy" || outcome.value === "changed") {
-        setProcessedRecipients((prev) => withPaid(prev, session.paid));
+        setProcessedRecipients((prev) =>
+          withPaid(withRoundUp(prev, session.roundedUp, defaultData.tokenId), session.paid),
+        );
         setSessionTick((n) => n + 1);
         return setStatus({
           type: StatusType.Error,
@@ -832,7 +835,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
               stakeKey: WALLETS["STAKE_KEYS"]["DEV"],
               txHash: session?.feeTxHash,
             },
-            session?.paid ?? [],
+            session?.receiptPaid ?? [],
           ),
           { header: ["amount", "tokenName", "address", "stakeKey", "txHash", "note"] },
         );
