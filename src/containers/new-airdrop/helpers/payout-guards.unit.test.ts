@@ -435,16 +435,46 @@ describe('airdrop history not recorded at finish (M4)', () => {
       batch('u2', 'stake_test1y', { airdropId: 'a2', creator: 'stake_test1me' }),
     ])
     const completeRecord = vi.fn(async () => undefined)
+    const refuseToken = vi.fn()
     await retryPendingHistory({
       record: async ({ id }) => Promise.reject(new AirdropRecordError(id === 'a1' ? 401 : 403, 'no token')),
       completeRecord,
       tokenFor,
+      refuseToken,
     })
     expect(loadPendingHistory()).toMatchObject([
       { txHash: 'u1', airdropId: 'a1' },
       { txHash: 'u2', airdropId: 'a2' },
     ])
     expect(completeRecord).not.toHaveBeenCalled()
+    // the refused token is forgotten, so the wallet signs again on its next connect (#177)
+    expect(refuseToken).toHaveBeenCalledWith('stake_test1me', TOKENS['stake_test1me'], 'no token')
+  })
+
+  it("a refused token is forgotten: its payer's other batches wait without asking again (#177)", async () => {
+    const live: Record<string, string> = { stake_test1me: 'tok-refused' }
+    keepPendingHistory('lovelace', [
+      batch('r1', 'stake_test1x', { airdropId: 'a1', creator: 'stake_test1me' }),
+      batch('r2', 'stake_test1y', { airdropId: 'a1', creator: 'stake_test1me' }),
+    ])
+    const record = vi.fn(async () => Promise.reject(new AirdropRecordError(401, 'The write token has expired')))
+    const refuseToken = vi.fn((stakeKey: string) => void delete live[stakeKey])
+    await retryPendingHistory({ record, completeRecord: vi.fn(), tokenFor: (k) => live[k] ?? null, refuseToken })
+    expect(record).toHaveBeenCalledTimes(1)
+    expect(refuseToken).toHaveBeenCalledTimes(1)
+    expect(loadPendingHistory()).toMatchObject([{ txHash: 'r1' }, { txHash: 'r2' }])
+  })
+
+  it('a refused completion forgets the token too (#177)', async () => {
+    keepPendingHistory('lovelace', [batch('c1', 'stake_test1x', { airdropId: 'a1', creator: 'stake_test1me' })])
+    const refuseToken = vi.fn()
+    await retryPendingHistory({
+      record: async () => undefined,
+      completeRecord: async () => Promise.reject(new AirdropRecordError(401, 'expired')),
+      tokenFor,
+      refuseToken,
+    })
+    expect(refuseToken).toHaveBeenCalledWith('stake_test1me', TOKENS['stake_test1me'], 'expired')
   })
 
   it('a batch whose payer has no token here waits without asking the server, and is recorded once it connects (#135)', async () => {

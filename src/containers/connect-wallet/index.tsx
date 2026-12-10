@@ -8,7 +8,7 @@ import { Badge, Button, Callout, Dot, Drawer, Skeleton, Spinner, buttonClass, to
 import { Account } from './account'
 import { useChangeAddress, useConnectedWalletKey, useWalletRows } from './weld'
 import { useWalletDrawer } from './store'
-import { confirmConnectedWallet, forgetWalletProof, SIGN_DECLINED_MESSAGE, walletProofState, type DataSigningApi } from './write-token'
+import { confirmConnectedWallet, forgetWalletProof, SIGN_DECLINED_MESSAGE, walletProofRefusal, walletProofState, type DataSigningApi } from './write-token'
 
 export { useWalletDrawer } from './store'
 
@@ -70,6 +70,16 @@ export const ConnectWallet = () => {
         setNotice(SIGN_DECLINED_MESSAGE)
         return
       }
+      // the server refused the signature (#177): connected, but the history waits for a new one
+      const refusal = walletProofRefusal(wallet.stakeAddressBech32)
+      if (refusal)
+        toast({
+          unique: true,
+          tone: 'warn',
+          duration: 0,
+          title: "The airdrop history didn't accept this wallet's signature",
+          description: `${refusal}. Payouts still work, but aren't saved to the history until it signs one that is accepted: disconnect, then connect again to sign a new one.`,
+        })
       // this wallet's airdrop history that waited for it
       void import('@/containers/new-airdrop/helpers/payout-history').then((m) => m.retryPendingHistory())
     } catch (e) {

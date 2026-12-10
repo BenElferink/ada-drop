@@ -8,7 +8,7 @@
  */
 import { newAirdropId } from '@/functions/airdropWriteProof'
 import { AirdropRecordError, completeAirdropRecord, recordAirdropTx } from '@/functions/recordAirdropTx'
-import { walletWriteToken } from '@/containers/connect-wallet/write-token'
+import { isTokenRefusal, refuseWalletProof, walletWriteToken } from '@/containers/connect-wallet/write-token'
 import type { PaidBatch } from './payout-store'
 
 export type PendingHistoryBatch = PaidBatch & {
@@ -72,6 +72,8 @@ type Deps = {
   timeoutMs?: number
   /** A payer's live write token in this browser, or null. */
   tokenFor?: (stakeKey: string) => string | null
+  /** The server refused a payer's token (401/403): forget it, so that wallet signs again (#177). */
+  refuseToken?: (stakeKey: string, token: string, reason: string) => void
 }
 
 /**
@@ -86,6 +88,7 @@ export const retryPendingHistory = async ({
   completeRecord = completeAirdropRecord,
   timeoutMs = 60_000,
   tokenFor = (stakeKey) => walletWriteToken(stakeKey),
+  refuseToken = refuseWalletProof,
 }: Deps = {}) => {
   const run = async () => {
     const pending = loadPendingHistory()
@@ -93,28 +96,30 @@ export const retryPendingHistory = async ({
     const done = new Set<string>()
     // batches kept before #135 may have no airdrop yet: one new id per payout and payer, kept with them
     const newIds = new Map<string, string>()
-    const toComplete = new Map<string, string>()
+    const toComplete = new Map<string, { writeToken: string; creator: string }>()
     for (const batch of pending) {
       const claimed = batch.recipients.filter((r) => r.stakeKey !== batch.creator)
       if (!claimed.length) {
         done.add(batch.txHash)
         continue
       }
+      // a payer whose token was refused above has none left: its other batches wait too
       const writeToken = batch.creator ? tokenFor(batch.creator) : null
-      if (!writeToken) continue
+      if (!writeToken || !batch.creator) continue
       const group = JSON.stringify([batch.payout ?? batch.txHash, batch.creator])
       const id = batch.airdropId ?? newIds.get(group) ?? newAirdropId()
       if (!batch.airdropId) newIds.set(group, id)
       try {
         await record({ id, tokenId: batch.tokenId, method: batch.method ?? null }, batch.txHash, claimed, { timeoutMs, writeToken })
         done.add(batch.txHash)
-        if (batch.complete) toComplete.set(id, writeToken)
+        if (batch.complete) toComplete.set(id, { writeToken, creator: batch.creator })
       } catch (error) {
         console.error('Error recording airdrop tx (retry):', batch.txHash, error)
+        if (isTokenRefusal(error)) refuseToken(batch.creator, writeToken, error.message)
         // refused for good (4xx, e.g. already recorded elsewhere): dropped, and its record may still complete
         if (error instanceof AirdropRecordError && error.status >= 400 && error.status < 500 && !RETRYABLE.has(error.status) && !NEEDS_PROOF.has(error.status)) {
           done.add(batch.txHash)
-          if (batch.complete) toComplete.set(id, writeToken)
+          if (batch.complete) toComplete.set(id, { writeToken, creator: batch.creator })
         }
       }
     }
@@ -126,9 +131,12 @@ export const retryPendingHistory = async ({
         return !b.airdropId && id ? { ...b, airdropId: id } : b
       })
     savePendingHistory(left)
-    for (const [id, writeToken] of toComplete) {
+    for (const [id, { writeToken, creator }] of toComplete) {
       if (left.some((b) => b.airdropId === id)) continue
-      await completeRecord(id, { timeoutMs, writeToken }).catch((error) => console.error('Error completing airdrop record:', error))
+      await completeRecord(id, { timeoutMs, writeToken }).catch((error) => {
+        console.error('Error completing airdrop record:', error)
+        if (isTokenRefusal(error)) refuseToken(creator, writeToken, error.message)
+      })
     }
   }
   const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined

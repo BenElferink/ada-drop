@@ -27,7 +27,17 @@ import {
   recordAirdropTx,
 } from "@/functions/recordAirdropTx";
 import { newAirdropId } from "@/functions/airdropWriteProof";
-import { NO_SIGN_DATA_NOTE, NO_TOKEN_NOTE, walletHasNoSignData, walletProofState, walletWriteToken } from "@/containers/connect-wallet/write-token";
+import {
+  isTokenRefusal,
+  NO_SIGN_DATA_NOTE,
+  NO_TOKEN_NOTE,
+  PROOF_REFUSED_NOTE,
+  refuseWalletProof,
+  walletHasNoSignData,
+  walletProofRefusal,
+  walletProofState,
+  walletWriteToken,
+} from "@/containers/connect-wallet/write-token";
 import { deepClone } from "@/functions/deepClone";
 import { describePayoutError } from "../helpers/payout-errors";
 import { CLOSED_ELSEWHERE_MESSAGE, createPayoutSession, type PayoutSession } from "../helpers/payout-session";
@@ -507,6 +517,8 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           console.log("Airdrop tx recorded", airdropId, txHash);
         } catch (error) {
           console.error("Error recording airdrop tx:", txHash, error);
+          // a refused token is forgotten: kept until that wallet connects and signs again (#177)
+          if (creator && writeToken && isTokenRefusal(error)) refuseWalletProof(creator, writeToken, error.message);
           unrecordedRef.current.push({ txHash, recipients, airdropId, creator, method });
           session?.setUnrecorded(unrecordedRef.current);
         }
@@ -549,9 +561,10 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           writeToken &&
           !unrecordedRef.current.length
         ) {
-          await completeAirdropRecord(airdropIdRef.current, { writeToken }).catch((error) =>
-            console.error("Error completing airdrop record:", error),
-          );
+          await completeAirdropRecord(airdropIdRef.current, { writeToken }).catch((error) => {
+            console.error("Error completing airdrop record:", error);
+            if (stakeKey && isTokenRefusal(error)) refuseWalletProof(stakeKey, writeToken, error.message);
+          });
         }
 
         return unrecordedRef.current.length;
@@ -1220,7 +1233,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
 
         {!!stakeKey && walletProofState(stakeKey) === "unsupported" && (
           <Callout className="w-full" tone="warn" title="Airdrop history">
-            {walletHasNoSignData(stakeKey) ? NO_SIGN_DATA_NOTE : NO_TOKEN_NOTE}
+            {walletHasNoSignData(stakeKey) ? NO_SIGN_DATA_NOTE : walletProofRefusal(stakeKey) ? PROOF_REFUSED_NOTE : NO_TOKEN_NOTE}
           </Callout>
         )}
 
