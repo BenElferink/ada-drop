@@ -459,7 +459,7 @@ export const createPayoutSession = ({
       touchedByRun.add(info.txHash)
       const inFlight = state.inFlight.find((t) => t.txHash === info.txHash)
       const tx = unresolvedFor(info.txHash)
-      const cbor = inFlight?.cbor ?? tx?.cbor
+      const cbor = inFlight?.entry?.cbor ?? tx?.cbor
       const entry: UnresolvedPayoutTx = tx
         ? { ...tx, recipients: tx.recipients.map((r) => ({ ...r })), ...(cbor ? { cbor } : {}) }
         : {
