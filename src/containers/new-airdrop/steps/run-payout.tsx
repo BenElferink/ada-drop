@@ -222,7 +222,8 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           method: METHOD_CODES[defaultData.airdropMethod] ?? null,
           batches: next.unrecorded,
           save: (batches) => next.setUnrecorded(batches),
-          payer: () => stakeKeyRef.current,
+          // the payout's payer (kept with its first TX), not whichever account is connected now
+          payer: () => next.payer ?? stakeKeyRef.current,
           airdropId: () => airdropIdRef.current,
           setAirdropId: (id) => {
             airdropIdRef.current = id;

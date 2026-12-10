@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { AirdropRecordError, checkAirdropWriteToken, completeAirdropRecord, recordAirdropTx } from './recordAirdropTx'
+import { AirdropRecordError, AirdropTxNotOnChainError, checkAirdropWriteToken, completeAirdropRecord, recordAirdropTx } from './recordAirdropTx'
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers })
@@ -61,6 +61,16 @@ describe('recordAirdropTx', () => {
     const s = scripted(...Array.from({ length: 5 }, () => json(202, { status: 'pending', retryAfter: 10 })))
     const p = recordAirdropTx(TARGET, 'f'.repeat(64), [{ stakeKey: 'stake1x', quantity: 5 }], { ...s.options, timeoutMs: 25_000 })
     await expect(p).rejects.toThrow('Could not record airdrop: transaction not on-chain yet')
+  })
+
+  it('tells "still not on chain" at the timeout apart from an outage, by type (#178)', async () => {
+    const pending = scripted(...Array.from({ length: 5 }, () => json(202, { status: 'pending', retryAfter: 10 })))
+    await expect(recordAirdropTx(TARGET, 'f'.repeat(64), [{ stakeKey: 'stake1x', quantity: 5 }], { ...pending.options, timeoutMs: 25_000 })).rejects.toBeInstanceOf(AirdropTxNotOnChainError)
+    // a 202 followed by network errors: an outage, not a verdict
+    const offline = scripted(json(202, { status: 'pending', retryAfter: 10 }), ...Array.from({ length: 5 }, () => new Error('Failed to fetch')))
+    const error = await recordAirdropTx(TARGET, 'f'.repeat(64), [{ stakeKey: 'stake1x', quantity: 5 }], { ...offline.options, timeoutMs: 25_000 }).catch((e) => e)
+    expect(error).toBeInstanceOf(Error)
+    expect(error).not.toBeInstanceOf(AirdropTxNotOnChainError)
   })
 })
 

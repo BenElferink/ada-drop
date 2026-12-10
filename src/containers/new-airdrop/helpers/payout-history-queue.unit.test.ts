@@ -8,7 +8,7 @@ import { MAINNET_PROTOCOL_PARAMS as PP } from '@/functions/payout/fixtures/mainn
 import { createMockLedger, testWallet } from '@/functions/payout/fixtures/mockCip30Ledger'
 import { ada, makeRecipients, rng } from '@/functions/payout/fixtures/plannerWallets'
 import { runBatchedPayout, type RunBatchedPayoutParams } from '@/functions/payout'
-import { AirdropRecordError } from '@/functions/recordAirdropTx'
+import { AirdropRecordError, AirdropTxNotOnChainError } from '@/functions/recordAirdropTx'
 import { createPayoutSession } from './payout-session'
 import { observePayoutWallet } from './payout-wallet'
 import { payoutStoreKey, type PaidBatch } from './payout-store'
@@ -19,6 +19,7 @@ import {
   loadPendingCompletions,
   loadPendingHistory,
   retryPendingHistory,
+  UNCONFIRMED_DROP_AFTER_MS,
 } from './payout-history'
 
 const TIP = 150_000_000
@@ -319,9 +320,71 @@ describe('history queue, without a chain (#178)', () => {
     ])
   })
 
-  it('a finished or discarded payout keeps only batches whose TX reached a block', () => {
-    keepPendingHistory('lovelace', [batch('c1', { creator: PAYER }), batch('u1', { creator: PAYER, unconfirmed: true })])
+  it('a started-over payout keeps a TX it never saw confirmed: recorded if it landed, dropped once clearly off chain', async () => {
+    const t0 = Date.now()
+    keepPendingHistory('lovelace', [batch('landed', { creator: PAYER, unconfirmed: true }), batch('lost', { creator: PAYER, unconfirmed: true })], false, t0)
+    expect(loadPendingHistory().map((b) => [b.txHash, b.keptAt])).toEqual([
+      ['landed', t0],
+      ['lost', t0],
+    ])
+    const recorded: string[] = []
+    const record = async (_t: unknown, txHash: string) => {
+      if (txHash === 'lost') throw new AirdropTxNotOnChainError()
+      recorded.push(txHash)
+    }
+    // soon after: the one on chain is recorded; the other may only be lagging, so it stays
+    await retryPendingHistory({ record, tokenFor: () => TOKEN, now: () => t0 + 60_000 })
+    expect(recorded).toEqual(['landed'])
+    expect(loadPendingHistory().map((b) => b.txHash)).toEqual(['lost'])
+    // well after: still not on chain, so it never landed: dropped
+    await retryPendingHistory({ record, tokenFor: () => TOKEN, now: () => t0 + UNCONFIRMED_DROP_AFTER_MS + 1 })
+    expect(loadPendingHistory()).toEqual([])
+  })
+
+  it('a confirmed batch is never dropped for "not on chain yet" (an indexer lag), however old', async () => {
+    keepPendingHistory('lovelace', [batch('c1', { creator: PAYER })], true, 0)
+    await retryPendingHistory({ record: async () => Promise.reject(new AirdropTxNotOnChainError()), tokenFor: () => TOKEN })
     expect(loadPendingHistory().map((b) => b.txHash)).toEqual(['c1'])
+  })
+
+  it("the run's record is completed later when another payer's batches are still waiting", async () => {
+    const completeRecord = vi.fn(async () => undefined)
+    // another payer's confirmed batch (before a takeover) waits: that wallet has no token here
+    const other = batch('o1', { creator: 'stake_test1other', airdropId: 'air-other' })
+    const { q } = queue([other], { record: vi.fn(async () => undefined), completeRecord, tokenFor: (k) => (k === PAYER ? TOKEN : null) })
+    q.submitted('t1', [{ stakeKey: 'stake_test1a' as never, quantity: 5 }])
+    q.confirmed('t1')
+    expect(await q.finish(true)).toBe(1)
+    // its own record has nothing left: completed now
+    expect(completeRecord).toHaveBeenCalledWith('air-1', expect.objectContaining({ writeToken: TOKEN }))
+    expect(loadPendingCompletions()).toEqual([])
+  })
+
+  it('a record whose own batches are left is kept to complete after them on a later load', async () => {
+    const completeRecord = vi.fn(async () => undefined)
+    const { q } = queue([], { record: async () => Promise.reject(new Error('offline')), completeRecord })
+    q.submitted('t1', [{ stakeKey: 'stake_test1a' as never, quantity: 5 }])
+    q.confirmed('t1')
+    expect(await q.finish(true)).toBe(1)
+    expect(completeRecord).not.toHaveBeenCalled()
+    expect(loadPendingCompletions()).toEqual([{ airdropId: 'air-1', creator: PAYER }])
+  })
+
+  it('an unexpected error in one recording does not stop the queue or hang finish', async () => {
+    const record = vi.fn(async () => undefined)
+    let calls = 0
+    const tokenFor = () => {
+      calls += 1
+      if (calls === 1) throw new Error('storage blocked')
+      return TOKEN
+    }
+    const { q } = queue([], { record, completeRecord: vi.fn(async () => undefined), tokenFor })
+    q.submitted('t1', [{ stakeKey: 'stake_test1a' as never, quantity: 5 }])
+    q.submitted('t2', [{ stakeKey: 'stake_test1b' as never, quantity: 5 }])
+    q.confirmed('t1')
+    q.confirmed('t2')
+    expect(await q.finish(false)).toBe(0)
+    expect(record.mock.calls.map((c) => (c as unknown[])[1])).toEqual(['t2', 't1'])
   })
 
   it('a batch the server refuses for good is dropped, and counted as not saved', async () => {

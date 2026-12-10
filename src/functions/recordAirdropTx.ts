@@ -28,6 +28,13 @@ export class AirdropRecordError extends Error {
   }
 }
 
+/** The server still answered 202 (the TX isn't on chain, or not indexed yet) when the timeout ran out. */
+export class AirdropTxNotOnChainError extends Error {
+  constructor() {
+    super('Could not record airdrop: transaction not on-chain yet')
+  }
+}
+
 const RETRY_FALLBACK_SECONDS = 5
 
 const retryAfterSeconds = (res: Response, body: unknown): number => {
@@ -46,6 +53,7 @@ const postUntilDone = async <T>(url: string, payload: unknown, options: RecordOp
   const started = Date.now()
   let waited = 0 // counted too, so an injected sleep that doesn't pass real time still ends
   let lastError = 'timed out'
+  let notOnChain = false
 
   for (;;) {
     let waitSeconds = RETRY_FALLBACK_SECONDS
@@ -64,15 +72,17 @@ const postUntilDone = async <T>(url: string, payload: unknown, options: RecordOp
       if (res.status >= 400 && res.status < 500 && res.status !== 429) throw new AirdropRecordError(res.status, message)
       if (error?.code === 'db_unavailable') throw new AirdropRecordError(res.status, message)
 
-      lastError = res.status === 202 ? 'transaction not on-chain yet' : message
+      notOnChain = res.status === 202
+      lastError = notOnChain ? 'transaction not on-chain yet' : message
       waitSeconds = retryAfterSeconds(res, body)
     } catch (error) {
       if (error instanceof AirdropRecordError) throw error
+      notOnChain = false
       lastError = error instanceof Error ? error.message : String(error)
     }
 
     const elapsed = Math.max(Date.now() - started, waited)
-    if (elapsed + waitSeconds * 1000 > timeoutMs) throw new Error(`Could not record airdrop: ${lastError}`)
+    if (elapsed + waitSeconds * 1000 > timeoutMs) throw notOnChain ? new AirdropTxNotOnChainError() : new Error(`Could not record airdrop: ${lastError}`)
     await sleep(waitSeconds * 1000)
     waited += waitSeconds * 1000
   }

@@ -8,7 +8,7 @@
  */
 import type { AirdropMethodCode } from '@/@types'
 import { newAirdropId } from '@/functions/airdropWriteProof'
-import { AirdropRecordError, completeAirdropRecord, recordAirdropTx } from '@/functions/recordAirdropTx'
+import { AirdropRecordError, AirdropTxNotOnChainError, completeAirdropRecord, recordAirdropTx } from '@/functions/recordAirdropTx'
 import { isTokenRefusal, refuseWalletProof, walletWriteToken } from '@/containers/connect-wallet/write-token'
 import type { PaidBatch } from './payout-store'
 
@@ -18,7 +18,15 @@ export type PendingHistoryBatch = PaidBatch & {
   complete?: boolean
   /** One payout's batches, kept together. */
   payout?: string
+  /** When it was kept (ms): an `unconfirmed` batch is checked on chain from then on (#178). */
+  keptAt?: number
 }
+
+/**
+ * An `unconfirmed` batch is kept by a payout started over only once nothing it sent can land (TTL
+ * plus grace): if its TX still isn't on chain this long after that, it never landed and is dropped.
+ */
+export const UNCONFIRMED_DROP_AFTER_MS = 30 * 60_000
 
 /** Status codes worth trying again later: the request may succeed then. */
 const RETRYABLE = new Set([408, 425, 429])
@@ -60,18 +68,18 @@ const savePendingHistory = (list: readonly PendingHistoryBatch[]) => {
 }
 
 /**
- * Keeps a finished (or discarded) payout's unrecorded batches; one entry per TX. A batch whose TX
- * never reached a block isn't kept: once a payout ends (or is started over) it can't land (#178).
+ * Keeps a finished (or discarded) payout's unrecorded batches; one entry per TX. One whose TX this
+ * page never saw confirmed stays `unconfirmed`: the retry records it if the chain has it, and drops
+ * it once it is clearly off chain (#178).
  */
-export const keepPendingHistory = (tokenId: string, batches: readonly PaidBatch[], complete = true) => {
-  const confirmed = batches.filter((b) => !b.unconfirmed)
-  if (!confirmed.length) return
+export const keepPendingHistory = (tokenId: string, batches: readonly PaidBatch[], complete = true, now = Date.now()) => {
+  if (!batches.length) return
   const list = loadPendingHistory()
   const have = new Set(list.map((b) => b.txHash))
-  const payout = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
-  for (const b of confirmed) {
+  const payout = `${now.toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  for (const b of batches) {
     if (have.has(b.txHash)) continue
-    list.push({ ...b, recipients: [...b.recipients], tokenId, complete, payout })
+    list.push({ ...b, recipients: [...b.recipients], tokenId, complete, payout, keptAt: now })
     have.add(b.txHash)
   }
   savePendingHistory(list)
@@ -112,6 +120,7 @@ type Deps = {
   tokenFor?: (stakeKey: string) => string | null
   /** The server refused a payer's token (401/403): forget it, so that wallet signs again (#177). */
   refuseToken?: (stakeKey: string, token: string, reason: string) => void
+  now?: () => number
 }
 
 /**
@@ -149,6 +158,7 @@ export const retryPendingHistory = async ({
   timeoutMs = 60_000,
   tokenFor = (stakeKey) => walletWriteToken(stakeKey),
   refuseToken = refuseWalletProof,
+  now = Date.now,
 }: Deps = {}) => {
   const run = async () => {
     const pending = loadPendingHistory()
@@ -159,8 +169,7 @@ export const retryPendingHistory = async ({
     const toComplete = new Map<string, PendingCompletion>()
     for (const batch of pending) {
       const claimed = batch.recipients.filter((r) => r.stakeKey !== batch.creator)
-      // nothing to claim, or a TX that never reached a block (kept before #178): nothing to record
-      if (!claimed.length || batch.unconfirmed) {
+      if (!claimed.length) {
         done.add(batch.txHash)
         continue
       }
@@ -177,8 +186,10 @@ export const retryPendingHistory = async ({
       } catch (error) {
         console.error('Error recording airdrop tx (retry):', batch.txHash, error)
         if (isTokenRefusal(error)) refuseToken(batch.creator, writeToken, error.message)
+        // a TX this page never saw confirmed, still not on chain well after it could land: it never did
+        const offChain = error instanceof AirdropTxNotOnChainError && batch.unconfirmed && now() - (batch.keptAt ?? 0) > UNCONFIRMED_DROP_AFTER_MS
         // refused for good (4xx, e.g. already recorded elsewhere): dropped, and its record may still complete
-        if (refusedForGood(error)) {
+        if (refusedForGood(error) || offChain) {
           done.add(batch.txHash)
           if (batch.complete) toComplete.set(id, { airdropId: id, creator: batch.creator })
         }
@@ -257,7 +268,7 @@ export const createHistoryQueue = (
     tokenFor = (stakeKey) => walletWriteToken(stakeKey),
     refuseToken = refuseWalletProof,
     newId = newAirdropId,
-  }: Omit<Deps, 'timeoutMs'> & { newId?: () => string } = {},
+  }: Omit<Deps, 'timeoutMs' | 'now'> & { newId?: () => string } = {},
 ) => {
   let list: PaidBatch[] = o.batches.map((b) => ({ ...b, recipients: [...b.recipients] }))
   /** Airdrop ids of other payers' batches (before a takeover), one per payer, so a payout isn't split. */
@@ -320,7 +331,7 @@ export const createHistoryQueue = (
       delete batch.unconfirmed
       save()
     }
-    queue = queue.then(() => recordOne(txHash))
+    queue = queue.then(() => recordOne(txHash)).catch((error) => console.error('Error recording airdrop tx:', txHash, error))
   }
 
   return {
@@ -373,9 +384,11 @@ export const createHistoryQueue = (
       for (const b of list.filter((x) => !x.unconfirmed)) await recordOne(b.txHash, 2 * 60_000)
       const airdropId = o.airdropId()
       const creator = o.payer()
-      if (complete && airdropId && creator && !list.length) {
+      if (complete && airdropId && creator) {
         const c = { airdropId, creator }
-        if ((await completeWith(c, { completeRecord, timeoutMs: 2 * 60_000, tokenFor, refuseToken })) === 'kept') keepPendingCompletion(c)
+        // a record with batches left (its own, kept for the next load) completes after them there
+        const waits = list.some((b) => b.airdropId === airdropId || !b.airdropId)
+        if (waits || (await completeWith(c, { completeRecord, timeoutMs: 2 * 60_000, tokenFor, refuseToken })) === 'kept') keepPendingCompletion(c)
       }
       const left = list.filter((b) => !b.unconfirmed).length + refused
       refused = 0
