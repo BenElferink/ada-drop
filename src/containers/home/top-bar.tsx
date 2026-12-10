@@ -14,7 +14,8 @@ interface Props {
   searchRef: Ref<HTMLInputElement>
   /** `N` clicks this button. */
   newRef: Ref<HTMLButtonElement>
-  onAirdropFinished: () => void
+  /** An airdrop finished here, or kept history was recorded meanwhile: the list refetches. */
+  onAirdropsChanged: () => void
 }
 
 const percent = (n: number) => n.toFixed(1)
@@ -67,7 +68,7 @@ const StartOnMount = ({ start, onStarted }: { start?: () => void; onStarted: () 
  * `NewAirdrop`, loaded on demand. The trigger is rendered here, once, so loading never remounts it; a click before the
  * flow has loaded loads it, then opens it (unless the wallet disconnected meanwhile).
  */
-const LazyNewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
+const LazyNewAirdrop = ({ renderTrigger, onFinished, onRecorded }: NewAirdropProps) => {
   const connected = !!useStakeKey()
   const [Flow, setFlow] = useState<NewAirdropComponent | null>(null)
   const [openRequested, setOpenRequested] = useState(false)
@@ -105,6 +106,7 @@ const LazyNewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
       {Flow && (
         <Flow
           onFinished={onFinished}
+          onRecorded={onRecorded}
           renderTrigger={(start) => openRequested && <StartOnMount start={connected ? start : undefined} onStarted={onStarted} />}
         />
       )}
@@ -112,7 +114,7 @@ const LazyNewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
   )
 }
 
-export const TopBar = ({ search, onSearch, searchRef, newRef, onAirdropFinished }: Props) => {
+export const TopBar = ({ search, onSearch, searchRef, newRef, onAirdropsChanged }: Props) => {
   const connected = !!useStakeKey()
 
   return (
@@ -137,7 +139,8 @@ export const TopBar = ({ search, onSearch, searchRef, newRef, onAirdropFinished 
       </div>
 
       <LazyNewAirdrop
-        onFinished={onAirdropFinished}
+        onFinished={onAirdropsChanged}
+        onRecorded={onAirdropsChanged}
         renderTrigger={(start) => (
           <div className='console contents'>
             <Button

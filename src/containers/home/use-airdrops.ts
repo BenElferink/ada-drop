@@ -7,13 +7,31 @@ import type { AirdropListItem, AirdropListResponse, AirdropMonthCount, AirdropMo
 const errorMessage = (error: unknown): string =>
   (axios.isAxiosError<ApiErrorResponse>(error) && error.response?.data?.error) || 'Could not reach the server'
 
+/**
+ * The list endpoints are cached by the CDN for a minute, then served stale for five more while they refresh
+ * (`READ_CACHE_CONTROL`). A page that just changed them (an airdrop finished here) must not get that copy back:
+ * from then on its requests carry `fresh`, unique per change, so the CDN has no copy of them (#201). The first load
+ * (`version` 0) has none and is served from the CDN as before.
+ */
+export const freshParam = (version: number): { fresh?: number } => (version ? { fresh: version } : {})
+
+/** The `version` after a change here: the time of it, and always above the last one, so its `fresh` is new. */
+export const nextVersion = (prev: number, now = Date.now()) => Math.max(now, prev + 1)
+
+export const listParams = ({ month, q }: Pick<ListQuery, 'month' | 'q'>, version: number, cursor?: string) => ({
+  month: month || undefined,
+  q: q || undefined,
+  cursor,
+  ...freshParam(version),
+})
+
 export const useAirdropMonths = (version: number) => {
   const [months, setMonths] = useState<AirdropMonthCount[]>([])
 
   useEffect(() => {
     let stale = false
     axios
-      .get<AirdropMonthsResponse>('/api/airdrops/months')
+      .get<AirdropMonthsResponse>('/api/airdrops/months', { params: freshParam(version) })
       // The list request reports failures; the sidebar just stays empty.
       .then(({ data }) => !stale && setMonths(data))
       .catch((error) => console.error(error))
@@ -49,8 +67,8 @@ export const useAirdropList = ({ month, q, ready }: ListQuery, version: number) 
   const busyRef = useRef(false)
 
   const fetchPage = useCallback(
-    (cursor?: string) => axios.get<AirdropListResponse>('/api/airdrops', { params: { month: month || undefined, q: q || undefined, cursor } }),
-    [month, q]
+    (cursor?: string) => axios.get<AirdropListResponse>('/api/airdrops', { params: listParams({ month, q }, version, cursor) }),
+    [month, q, version]
   )
 
   useEffect(() => {

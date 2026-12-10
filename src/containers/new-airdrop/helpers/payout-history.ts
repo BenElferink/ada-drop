@@ -150,7 +150,8 @@ const completeWith = async (
  * failed before (#178). A batch or completion whose payer has no live token here, or whose token
  * is refused (401/403), waits for that wallet to connect again. One the server refuses for good
  * (other 4xx but 408/425/429) is dropped; one that failed otherwise (offline, 5xx, rate limit)
- * stays for the next load. One tab at a time.
+ * stays for the next load. One tab at a time. Resolves with how many batches and completions the
+ * server stored, so a list can refresh once they landed (#201); 0 when another tab's retry ran it.
  */
 export const retryPendingHistory = async ({
   record = recordAirdropTx,
@@ -159,10 +160,11 @@ export const retryPendingHistory = async ({
   tokenFor = (stakeKey) => walletWriteToken(stakeKey),
   refuseToken = refuseWalletProof,
   now = Date.now,
-}: Deps = {}) => {
-  const run = async () => {
+}: Deps = {}): Promise<number> => {
+  const run = async (): Promise<number> => {
     const pending = loadPendingHistory()
-    if (!pending.length && !loadPendingCompletions().length) return
+    if (!pending.length && !loadPendingCompletions().length) return 0
+    let stored = 0
     const done = new Set<string>()
     // batches kept before #135 may have no airdrop yet: one new id per payout and payer, kept with them
     const newIds = new Map<string, string>()
@@ -181,6 +183,7 @@ export const retryPendingHistory = async ({
       if (!batch.airdropId) newIds.set(group, id)
       try {
         await record({ id, tokenId: batch.tokenId, method: batch.method ?? null }, batch.txHash, claimed, { timeoutMs, writeToken })
+        stored += 1
         done.add(batch.txHash)
         if (batch.complete) toComplete.set(id, { airdropId: id, creator: batch.creator })
       } catch (error) {
@@ -212,21 +215,20 @@ export const retryPendingHistory = async ({
     }
     // a completion kept meanwhile by another payout stays as it was
     savePendingCompletions(loadPendingCompletions().filter((c) => !finished.has(c.airdropId)))
+    return stored + finished.size
   }
   const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined
   if (!locks) return run()
-  const ran = await locks.request('ada-drop:payout-history', { ifAvailable: true }, async (lock) => {
-    if (lock) await run()
-    return !!lock
-  })
+  const ran = await locks.request('ada-drop:payout-history', { ifAvailable: true }, async (lock) => (lock ? run() : null))
   // another retry holds it (a wallet connected meanwhile, say): run once after it, not stacked
-  if (ran || queuedRetry) return
+  if (ran !== null) return ran
+  if (queuedRetry) return 0
   queuedRetry = true
   try {
-    await locks.request('ada-drop:payout-history', async () => {
+    return await locks.request('ada-drop:payout-history', async () => {
       // from here a new caller queues again: this run may start before its batches were kept
       queuedRetry = false
-      await run()
+      return run()
     })
   } catch (error) {
     queuedRetry = false
