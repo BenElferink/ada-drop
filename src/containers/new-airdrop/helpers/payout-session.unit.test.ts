@@ -47,8 +47,8 @@ const setup = (wallet: Partial<MockWalletOptions> = {}) => {
 type Ctx = ReturnType<typeof setup>
 
 /** One page load: a session restored from storage, and a run through it (as the payout step does). */
-const pageLoad = (ctx: Ctx, overrides: Partial<RunBatchedPayoutParams> = {}, recipients: PayoutRecipient[] = ctx.recipients) => {
-  const session = createPayoutSession({ key: payoutStoreKey('lovelace', recipients), tokenId: 'lovelace', recipients, devFeeAddress: ctx.devFee.address })
+const pageLoad = (ctx: Ctx, overrides: Partial<RunBatchedPayoutParams> = {}, recipients: PayoutRecipient[] = ctx.recipients, now?: () => number) => {
+  const session = createPayoutSession({ key: payoutStoreKey('lovelace', recipients), tokenId: 'lovelace', recipients, devFeeAddress: ctx.devFee.address, ...(now ? { now } : {}) })
   const run = async () => {
     session.sync()
     const result = await runBatchedPayout({
@@ -417,15 +417,20 @@ describe("payout session: the run's own form of each TX, saved before its submit
 
 describe('payout session: a reload before the sent TXs confirmed (#175)', { timeout: 60_000 }, () => {
   /** A first page load whose run stops (the page closes) the moment it waits for a confirmation. */
-  const closeWhileConfirming = async (ctx: Ctx) => {
+  const closeWhileConfirming = async (ctx: Ctx, now?: () => number) => {
     let closed!: () => void
     const waiting = new Promise<void>((resolve) => (closed = resolve))
-    const first = pageLoad(ctx, {
-      confirmTx: () => {
-        closed()
-        return new Promise<void>(() => undefined)
+    const first = pageLoad(
+      ctx,
+      {
+        confirmTx: () => {
+          closed()
+          return new Promise<void>(() => undefined)
+        },
       },
-    })
+      ctx.recipients,
+      now,
+    )
     void first.run()
     await waiting
     return first
@@ -447,6 +452,8 @@ describe('payout session: a reload before the sent TXs confirmed (#175)', { time
     const result = await second.run()
     expect(result.error).toBeUndefined()
     expect(result.ended).toBe(true)
+    // sent again as signed, not planned anew
+    for (const hash of sent) expect(ctx.ledger.blocks.filter((b) => b.hash === hash)).toHaveLength(1)
     expectEachPaidOnce(ctx, ctx.recipients)
   })
 
@@ -497,5 +504,109 @@ describe('payout session: a reload before the sent TXs confirmed (#175)', { time
     expect(result.errorCode).toBe('SUBMIT_FAILED')
     expect(result.ended).toBe(false)
     for (const r of ctx.recipients) expect(ctx.ledger.paidTo(r.address)).toHaveLength(0)
+  })
+
+  it('"Start over" hours later, after the sent TXs landed while the page was closed: the next page asks before paying their wallets and the fee again', async () => {
+    const ctx = setup()
+    let t = Date.now()
+    const now = () => t
+    await closeWhileConfirming(ctx, now)
+    const sent = new Set(ctx.ledger.mempool.map((x) => x.hash))
+    ctx.ledger.mine()
+    t += 3 * 60 * 60 * 1000
+    const second = pageLoad(ctx, {}, ctx.recipients, now)
+    expect(second.session.discard()).toBe('discarded')
+
+    const third = pageLoad(ctx, {}, ctx.recipients, now)
+    const landed = new Set(ctx.ledger.blocks.filter((b) => sent.has(b.hash)).flatMap((b) => b.outputs.map((o) => o.address)))
+    const landedWallets = ctx.recipients.filter((r) => landed.has(r.address)).map((r) => r.stakeKey)
+    expect(landedWallets.length).toBeGreaterThan(0)
+    expect(third.session.repeatChoice).toBe('ask')
+    expect(new Set(third.session.recentlyPaid?.paid.map((p) => p.stakeKey))).toEqual(new Set(landedWallets))
+    expect(third.session.recentlyPaid?.devFeePaid).toBe(true)
+  })
+
+  it('two tabs without run locks: the end of one run keeps a TX the other tab sent and is still confirming', () => {
+    const ctx = setup()
+    const open = () => createPayoutSession({ key: ctx.key, tokenId: 'lovelace', recipients: ctx.recipients, devFeeAddress: ctx.devFee.address })
+    const a = open()
+    const b = open()
+    a.runParams()
+    b.runParams()
+    const tx = (hash: string, i: number, devFee: boolean) => ({
+      txHash: hash.repeat(64),
+      recipients: [{ stakeKey: ctx.recipients[i].stakeKey, quantity: 2_000_000 }],
+      devFee,
+      expiresAt: Date.now() + 3_600_000,
+      inputs: [`${'c'.repeat(63)}${i}#0`],
+      ttlSlot: TIP + 3_600,
+    })
+    const submitted = (session: ReturnType<typeof open>, u: ReturnType<typeof tx>) => {
+      session.onBeforeSubmit(u)
+      const p = { stakeKey: u.recipients[0].stakeKey, txHash: u.txHash, quantity: 2_000_000 }
+      session.onBatchSubmitted({ txHash: u.txHash, batchRecipients: [p], allPaidRecipients: [p], batchIndex: 0, batchCount: 1 })
+      return p
+    }
+    const y = tx('b', 0, false)
+    submitted(b, y)
+    const x = tx('a', 1, true)
+    const px = submitted(a, x)
+    a.onTxConfirmed(x.txHash)
+    a.applyResult({
+      ended: false,
+      txHashes: [x.txHash],
+      recipients: ctx.recipients,
+      paidRecipients: [px],
+      paidStakeKeys: new Set([px.stakeKey]),
+      devFeePaid: true,
+      signing: { bulkCalls: 0, singleCalls: 0, sequentialFallback: false, maxTxsPerApproval: 0 },
+      unresolvedTxs: [],
+      unpayableRecipients: [],
+    })
+    // the other tab closes before its TX confirms: a fresh page still knows it may land
+    expect(open().unresolvedTxs.map((u) => u.txHash)).toEqual([y.txHash])
+  })
+
+  it('the list changed after the sent TXs dropped (100 wallets removed): only a TX that pays wallets still on the list, at their amounts, is sent again, and no removed wallet is paid', async () => {
+    const ctx = setup()
+    await closeWhileConfirming(ctx)
+    const sent = ctx.ledger.mempool.map((x) => x.hash)
+    for (const hash of sent) ctx.ledger.evict(hash)
+    const kept = ctx.recipients.slice(0, 400)
+    const removed = ctx.recipients.slice(400)
+    const result = await pageLoad(ctx, {}, kept).run()
+    // they may still land until their TTL: the run waits for that instead
+    expect(result.errorCode).toBe('SUBMIT_FAILED')
+    const removedAddresses = new Set(removed.map((r) => r.address))
+    const resent = ctx.ledger.blocks.filter((b) => sent.includes(b.hash))
+    expect(resent.length).toBeLessThan(sent.length)
+    for (const b of resent) for (const o of b.outputs) expect(removedAddresses.has(o.address)).toBe(false)
+    for (const r of removed) expect(ctx.ledger.paidTo(r.address)).toHaveLength(0)
+    for (const r of kept) expect(ctx.ledger.paidTo(r.address).length).toBeLessThanOrEqual(1)
+  })
+
+  it('a confirmation that timed out: the signed bytes are kept, and after the TXs dropped the next page sends them again', async () => {
+    const ctx = setup()
+    let timedOut = false
+    const first = pageLoad(ctx, {
+      confirmTx: async () => {
+        timedOut = true
+        throw new Error('timed out')
+      },
+    })
+    const stopped = await first.run()
+    expect(timedOut).toBe(true)
+    expect(stopped.errorCode).toBe('CHAIN_ERROR')
+    const kept = first.session.unresolvedTxs
+    expect(kept.length).toBeGreaterThan(0)
+    expect(kept.every((u) => !!u.cbor)).toBe(true)
+    const sent = ctx.ledger.mempool.map((x) => x.hash)
+    for (const hash of sent) ctx.ledger.evict(hash)
+
+    const result = await pageLoad(ctx).run()
+    expect(result.error).toBeUndefined()
+    expect(result.ended).toBe(true)
+    for (const hash of sent) expect(ctx.ledger.blocks.filter((b) => b.hash === hash)).toHaveLength(1)
+    expectEachPaidOnce(ctx, ctx.recipients)
   })
 })

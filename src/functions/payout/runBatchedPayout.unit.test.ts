@@ -507,6 +507,11 @@ describe("runBatchedPayout: failed submits, unconfirmed and chained TXs (#156)",
     devFeePaid: r.devFeePaid,
     unresolvedTxs: r.unresolvedTxs,
   });
+  /** A caller that kept no signed bytes (saved before #175): a dropped TX can only wait out its TTL. */
+  const withoutBytes = (r: Awaited<ReturnType<ReturnType<typeof setup>["run"]>>) => ({
+    ...resume(r),
+    unresolvedTxs: r.unresolvedTxs.map(({ cbor: _cbor, ...u }) => u),
+  });
   /** No address got more than one output (nobody paid twice), whatever else happened. */
   const expectNobodyPaidTwice = (ledger: ReturnType<typeof createMockLedger>, recipients: PayoutRecipient[]) => {
     for (const r of recipients) expect(ledger.paidTo(r.address).length, `${r.stakeKey} outputs`).toBeLessThanOrEqual(1);
@@ -589,7 +594,7 @@ describe("runBatchedPayout: failed submits, unconfirmed and chained TXs (#156)",
     expectPaidExactlyOnce(ledger, recipients, "lovelace");
   });
 
-  it("a sent TX the node drops (with its chained children): all stay unresolved and unpaid, then are proven off chain after their TTL and replanned, each recipient paid once", async () => {
+  it("a sent TX the node drops (with its chained children), its signed bytes not kept: all stay unresolved and unpaid, then are proven off chain after their TTL and replanned, each recipient paid once", async () => {
     const recipients = lovelaceRecipients(600);
     let clock = Date.now();
     const { ledger, run } = setup({
@@ -616,15 +621,46 @@ describe("runBatchedPayout: failed submits, unconfirmed and chained TXs (#156)",
     expect(ledger.blocks).toHaveLength(0);
 
     // Inside the TTL: nothing is planned.
-    const waiting = await run(resume(first));
+    const waiting = await run(withoutBytes(first));
     expect(waiting.errorCode).toBe("SUBMIT_FAILED");
     expect(waiting.unresolvedTxs).toHaveLength(dropped.length);
 
     clock += (DEFAULT_TTL_SECONDS + 3_600) * 1000;
-    const done = await run({ ...resume(waiting), confirmTx: ledger.confirmTx });
+    const done = await run({ ...withoutBytes(waiting), confirmTx: ledger.confirmTx });
     expect(done.error).toBeUndefined();
     expect(done.ended).toBe(true);
     expect(done.unresolvedTxs).toEqual([]);
+    expectPaidExactlyOnce(ledger, recipients, "lovelace");
+  });
+
+  it("a sent TX the node drops (with its chained children), its signed bytes kept: inside the TTL they're sent again as signed, nothing planned in their place, each recipient paid once (#175)", async () => {
+    const recipients = lovelaceRecipients(600);
+    let clock = Date.now();
+    const { ledger, run } = setup({
+      recipients,
+      shapes: [{ lovelace: ada(2_000) }],
+      params: { now: () => clock, getTipSlot: async () => Math.floor(clock / 1000) },
+    });
+    let dropped: string[] = [];
+    const first = await run({
+      confirmTx: async (hash) => {
+        if (!dropped.length) {
+          dropped = ledger.evict(hash);
+          throw new Error("Not in a block after 15 minutes");
+        }
+        return ledger.confirmTx(hash);
+      },
+    });
+    expect(first.errorCode).toBe("CHAIN_ERROR");
+    expect(dropped.length).toBeGreaterThanOrEqual(3);
+    expect(first.unresolvedTxs.every((u) => !!u.cbor)).toBe(true);
+
+    clock += 10 * 60 * 1000;
+    const done = await run(resume(first));
+    expect(done.error).toBeUndefined();
+    expect(done.ended).toBe(true);
+    expect(done.unresolvedTxs).toEqual([]);
+    for (const hash of dropped) expect(ledger.blocks.filter((b) => b.hash === hash)).toHaveLength(1);
     expectPaidExactlyOnce(ledger, recipients, "lovelace");
   });
 
@@ -754,6 +790,10 @@ describe("runBatchedPayout: review fixes (#156)", { timeout: 60_000 }, () => {
     devFeePaid: r.devFeePaid,
     unresolvedTxs: r.unresolvedTxs,
   });
+  const withoutBytes = (r: Awaited<ReturnType<ReturnType<typeof setup>["run"]>>) => ({
+    ...resume(r),
+    unresolvedTxs: r.unresolvedTxs.map(({ cbor: _cbor, ...u }) => u),
+  });
   const paidTwice = (ledger: ReturnType<typeof createMockLedger>, recipients: PayoutRecipient[]) =>
     recipients.filter((r) => ledger.paidTo(r.address).length > 1).length;
 
@@ -822,7 +862,7 @@ describe("runBatchedPayout: review fixes (#156)", { timeout: 60_000 }, () => {
     // A caller that kept what onBatchSubmitted reported, under the unresolved TXs' own hashes.
     const own = first.unresolvedTxs.flatMap((u) => u.recipients.map((r) => ({ stakeKey: r.stakeKey, txHash: u.txHash, quantity: r.quantity })));
     const callerState = {
-      ...resume(first),
+      ...withoutBytes(first),
       paidStakeKeys: new Set([...first.paidStakeKeys, ...own.map((p) => p.stakeKey)]),
       paidRecipients: [...first.paidRecipients, ...own],
     };

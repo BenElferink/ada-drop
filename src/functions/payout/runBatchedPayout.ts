@@ -1,4 +1,5 @@
 import * as Address from "@evolution-sdk/evolution/Address";
+import * as Transaction from "@evolution-sdk/evolution/Transaction";
 import { MIN_LOVELACES_PER_WALLET } from "@/constants/common";
 import type { PayoutRecipient, StakeKey } from "@/@types";
 import { cip30UtxosToPlannerUtxos } from "./cip30Utxos";
@@ -338,7 +339,8 @@ export const runBatchedPayout = async (
         await confirmAll(pending);
         return { sent, expired: true };
       }
-      const entry = toUnresolved(tx, expiresAt, ttlSlot);
+      // with the signed bytes: after a reload, a TX that may still land can be sent again as is (#175)
+      const entry = { ...toUnresolved(tx, expiresAt, ttlSlot), cbor: signed[i] };
       // Outside the submit's try: a throw here means the wallet wasn't called this time. On a
       // retry, TX i's first submit may still have reached the node, so it isn't "not sent".
       try {
@@ -431,12 +433,9 @@ export const runBatchedPayout = async (
    * changed) when it can't be sent now, and the caller waits as before.
    */
   const resendSaved = async (u: UnresolvedPayoutTx, tip: number): Promise<boolean> => {
-    if (!u.cbor || u.ttlSlot === undefined || tip >= u.ttlSlot || !u.inputs?.length || !u.recipients.length) return false;
-    try {
-      if (txHashOfCbor(u.cbor) !== u.txHash) return false;
-    } catch {
-      return false;
-    }
+    // far enough from its TTL to be confirmed after the submit (as `submitChain` keeps it)
+    if (!u.cbor || u.ttlSlot === undefined || u.ttlSlot - tip <= TTL_MARGIN_MS / 1000 || !u.inputs?.length || !u.recipients.length) return false;
+    if (!sameAsThisList(u)) return false;
     // anyone (or the fee) it pays already paid by another TX: sending it would pay them twice
     if (u.recipients.some((r) => paidStakeKeys.has(r.stakeKey) || paidElsewhere(r.stakeKey, u.txHash))) return false;
     if (u.devFee && devFeePaid) return false;
@@ -449,9 +448,16 @@ export const runBatchedPayout = async (
     const entry: UnresolvedPayoutTx = { ...u, recipients: u.recipients.map((r) => ({ ...r })) };
     try {
       await onBeforeSubmit?.(entry);
+    } catch (error) {
+      throw new StopPayout("NOT_SUBMITTED", `Transaction ${u.txHash} was not sent: ${walletErrorInfo(error).message}`, error);
+    }
+    try {
       await wallet.submitTx(u.cbor);
-    } catch {
-      // refused, or not sent: it stays unresolved, and may still land until its TTL passes
+    } catch (error) {
+      if (isNotSubmittedError(error)) {
+        throw new StopPayout("NOT_SUBMITTED", `Transaction ${u.txHash} was not sent: ${walletErrorInfo(error).message}`, error);
+      }
+      // refused: it stays unresolved, and may still land until its TTL passes
       return false;
     }
     unresolved.splice(unresolved.indexOf(u), 1);
@@ -459,6 +465,31 @@ export const runBatchedPayout = async (
     await markSubmitted(entry, batchIndex + 1);
     await confirmAll([u.txHash]);
     return true;
+  };
+
+  /**
+   * A saved TX pays what this list asks for: every wallet in it is on the list with the same
+   * amount, and the service fee it carries (output 0) is this payout's, to the same address. A
+   * list changed since (wallets removed, an amount fixed, so a new fee) is planned afresh instead.
+   */
+  const sameAsThisList = (u: UnresolvedPayoutTx): boolean => {
+    let tx: Transaction.Transaction;
+    try {
+      if (txHashOfCbor(u.cbor!) !== u.txHash) return false;
+      tx = Transaction.fromCBORHex(u.cbor!);
+    } catch {
+      return false;
+    }
+    const payoutOf = new Map(recipients.map((r) => [r.stakeKey, r.payout]));
+    if (u.recipients.some((r) => payoutOf.get(r.stakeKey) !== r.quantity)) return false;
+    if (!u.devFee) return true;
+    const fee = tx.body.outputs[0];
+    if (!devFee || !fee) return false;
+    try {
+      return Address.toBech32(fee.address) === devFee.address && fee.assets.lovelace === BigInt(devFee.lovelace) && !Object.keys(fee.assets.multiAsset ?? {}).length;
+    } catch {
+      return false;
+    }
   };
 
   /**
