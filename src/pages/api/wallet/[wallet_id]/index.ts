@@ -2,10 +2,10 @@ import type { NextApiRequest, NextApiResponse } from 'next'
 import blockfrost from '@/utils/blockfrost'
 import { isChainNotFoundOrInvalid, isChainRateLimited, CHAIN_BUSY_RETRY_AFTER_SECONDS, CHAIN_BUSY_MESSAGE } from '@/functions/backend/chainError'
 import type { BaseToken, Wallet } from '@/@types'
-import { ERROR_TYPES, POLICY_IDS } from '@/constants'
+import { POLICY_IDS } from '@/constants'
 import populateToken from '@/functions/backend/populateToken'
 import { formatTokenAmountFromChain, splitTokenId } from '@/functions'
-import resolveWalletIdentifiers from '@/functions/backend/resolveWalletIdentifiers'
+import resolveWalletIdentifiers, { InvalidWalletIdentifierError } from '@/functions/backend/resolveWalletIdentifiers'
 import { decodeShelleyAddress } from '@/functions/backend/decodeShelleyAddress'
 import resolveTokenRegisteredMetadata from '@/functions/backend/resolveTokenRegisteredMetadata'
 
@@ -147,7 +147,7 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<Wallet>) => {
   } catch (error: any) {
     console.error(error)
 
-    if (error?.message === ERROR_TYPES['INVALID_WALLET_IDENTIFIER']) {
+    if (error instanceof InvalidWalletIdentifierError) {
       return res.status(400).end('Please provide a valid wallet identifer: $handle / addr1... / stake1...')
     }
 

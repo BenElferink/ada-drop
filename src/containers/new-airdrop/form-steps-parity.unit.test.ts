@@ -2,6 +2,7 @@
 // decide what reaches the snapshot or the payout moved out of the components into helpers; each helper is pinned here
 // against the old step code, copied verbatim from feat/51-59-neon-console @4130b27, over every option combination.
 import { describe, expect, it, vi } from 'vitest'
+import { ApiRequestError } from '@/functions/getWithRetry'
 import type { PayoutRecipient, PolicyRankOptions, PolicyTraitOptions, PolicyWhaleOptions, TokenAmount, Wallet } from '@/@types'
 
 const api = vi.hoisted(() => ({ stakePool: { getData: vi.fn() } }))
@@ -219,11 +220,11 @@ const getWallet = async (id: string): Promise<Wallet> => {
   if (id === 'testnet') return { stakeKey: stake(90), addresses: [{ address: 'addr_test1qq', isScript: false }] } as Wallet
   if (id === 'script') return { stakeKey: stake(91), addresses: [{ address: addr(91), isScript: true }] } as Wallet
   if (id === 'enterprise') return { stakeKey: '', addresses: [{ address: addr(92), isScript: false }] } as Wallet
-  if (id === 'bad') throw { response: { data: 'Please provide a valid wallet identifier' } }
+  if (id === 'bad') throw new ApiRequestError('Please provide a valid wallet identifer: $handle / addr1... / stake1...', 400, false)
   if (id === 'down') throw new Error('Request failed with status code 503')
   if (id === 'weird') throw 'socket hang up'
   const m = id.match(/^(?:\$?wallet|stake|addr)(\d+)$/)
-  if (!m) throw { response: { data: 'Please provide a valid wallet identifier' } }
+  if (!m) throw new ApiRequestError('Please provide a valid wallet identifer: $handle / addr1... / stake1...', 400, false)
   const n = Number(m[1])
   return { stakeKey: stake(n), addresses: [{ address: addr(n), isScript: false }] } as Wallet
 }

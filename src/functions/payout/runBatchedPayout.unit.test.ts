@@ -267,6 +267,18 @@ describe("runBatchedPayout fallbacks", { timeout: 30_000 }, () => {
     expectPaidExactlyOnce(ledger, recipients, "lovelace");
   });
 
+  // #182: callers decide on the status phase, never its title text
+  it("reports each signing round and each on-chain check with its phase", async () => {
+    const recipients = lovelaceRecipients(600);
+    const { run } = setup({ recipients, wallet: { submit: (attempt) => (attempt === 2 ? "reject" : "ok") } });
+    const phases: string[] = [];
+    const result = await run({ onStatus: ({ phase }) => phases.push(phase) });
+    expect(result.ended).toBe(true);
+    expect(phases[0]).toBe("signing");
+    expect(phases.filter((p) => p === "signing")).toHaveLength(result.signing.bulkCalls + result.signing.singleCalls);
+    expect(phases.filter((p) => p !== "signing").every((p) => p === "checking")).toBe(true);
+  });
+
   it("a failed submit that lands after the run stopped is recorded by the next run, not paid again", async () => {
     const recipients = lovelaceRecipients(600);
     const { ledger, run } = setup({ recipients, wallet: { submit: (attempt) => (attempt === 2 ? "accept-then-throw" : "ok") } });

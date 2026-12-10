@@ -45,7 +45,8 @@ class CnftTools {
 
         return resolve(data)
       } catch (error: any) {
-        if (error?.response?.data?.error === 'Policy ID not found') {
+        // cnft.tools answers 404 for a policy it doesn't know
+        if (error?.response?.status === 404) {
           return resolve(null)
         }
 
@@ -87,7 +88,8 @@ class CnftTools {
 
         return resolve(payload)
       } catch (error: any) {
-        if (error?.response?.data?.error === 'Policy ID not found') {
+        // cnft.tools answers 404 for a policy it doesn't know
+        if (error?.response?.status === 404) {
           return resolve(null)
         }
 

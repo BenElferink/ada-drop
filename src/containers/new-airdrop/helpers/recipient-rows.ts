@@ -1,5 +1,6 @@
 import { StatusType } from '@/@types/status'
 import { readAmountCell } from './amount-cell'
+import { ApiRequestError } from '@/functions/getWithRetry'
 import type { PayoutRecipient, Wallet } from '@/@types'
 
 export interface RowError {
@@ -14,7 +15,7 @@ export const WALLET_COLUMNS = ['wallet', 'address', 'stakekey', 'stake-key', 'st
 export const AMOUNT_COLUMNS = ['amount']
 
 interface ParseOptions {
-  /** `api.wallet.getData`. */
+  /** The wallet route: rejects with an `ApiRequestError` (400 for an id that isn't a wallet). */
   getWallet: (walletId: string) => Promise<Wallet>
   /** Each problem as it's found, so the step can list them while the file loads. */
   onError?: (error: RowError) => void
@@ -23,6 +24,9 @@ interface ParseOptions {
   /** After each row: rows done and rows in the sheet. */
   onRow?: (current: number, max: number) => void
 }
+
+/** A row whose wallet column isn't a $handle, an address or a stake key. */
+export const INVALID_WALLET_ID = 'Invalid wallet identifier'
 
 /** What a skipped row says in the Upload File step. */
 export const SCRIPT_WALLET_SKIPPED = 'Script wallet, not paid'
@@ -88,13 +92,10 @@ export const parseRecipientRows = async (rows: Record<string, any>[], decimals: 
               payoutWallet['stakeKey'] = stakeKey
             }
           } catch (error: any) {
+            // the wallet route answers 400 only for an id that isn't a wallet: decided by status, never the text
+            const invalidId = error instanceof ApiRequestError && error.status === 400
             const errMsg = error?.response?.data || error?.message || error?.toString() || 'UNKNOWN ERROR'
-            fail({
-              row: i + 1,
-              type: StatusType.Error,
-              message: errMsg.includes('provide a valid wallet') ? 'Invalid wallet identifier' : errMsg,
-              origin: val,
-            })
+            fail({ row: i + 1, type: StatusType.Error, message: invalidId ? INVALID_WALLET_ID : String(errMsg), origin: val })
           }
         }
       }

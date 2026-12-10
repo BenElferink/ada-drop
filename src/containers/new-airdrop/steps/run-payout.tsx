@@ -142,7 +142,13 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
     const walletKey = useConnectedWalletKey();
     const { stakeKey, lovelaces, tokens } = useConnectedWallet();
 
-    const [status, setStatus] = useState({
+    const [status, setStatus] = useState<{
+      type: StatusType;
+      title: string;
+      message: string;
+      /** Set by the preflight checks: cleared once they pass, never decided by the title text (#182). */
+      preflight?: boolean;
+    }>({
       type: StatusType.Info,
       title: "",
       message: "",
@@ -314,6 +320,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           !prev.title && !prev.message
             ? {
                 type: StatusType.Info,
+                preflight: true,
                 title: "Preflight checks",
                 message: "Verifying final output vs. your wallet balance",
               }
@@ -337,6 +344,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
             if (balanceErr) {
               setStatus({
                 type: StatusType.Error,
+                preflight: true,
                 title: "Insufficient airdrop funds",
                 message: `Please acquire another ${prettyNumber(
                   formatTokenAmountFromChain(
@@ -366,6 +374,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
               if (adaErr) {
                 setStatus({
                   type: StatusType.Error,
+                  preflight: true,
                   title: "Insufficient ADA for Cardano",
                   message: `Please acquire another ${ADA["SYMBOL"]}${prettyNumber(missingAda + devFeeAda)} and try again`,
                 });
@@ -374,6 +383,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
               else if (neededAda + devFeeAda > ownedAda) {
                 setStatus({
                   type: StatusType.Error,
+                  preflight: true,
                   title: "Insufficient ADA for fees",
                   message: `Please acquire another ${ADA["SYMBOL"]}${prettyNumber(neededAda + devFeeAda - ownedAda)} and try again`,
                 });
@@ -387,13 +397,13 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
                 if (hasRecipientsWithLessThanMinimumLovelaces) {
                   setStatus({
                     type: StatusType.Warning,
+                    preflight: true,
                     title: "Insufficient recipients",
                     message: `Some wallets have less than ${ADA["SYMBOL"]}${MIN_ADA_PER_WALLET} assigned to them, please check the list below or they will be excluded from the airdrop`,
                   });
                 } else {
                   setStatus((prev) =>
-                    prev.title?.includes("Insufficient") ||
-                    prev.title?.includes("Preflight")
+                    prev.preflight
                       ? {
                           type: StatusType.Info,
                           title: "",
@@ -610,10 +620,10 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           await txConfirmation(txHash);
           dispatchTx({ type: "confirmed", txHash });
         },
-        onStatus: ({ title, message, batchCount }) => {
+        onStatus: ({ phase, title, message, batchCount }) => {
           setStatus({ type: StatusType.Info, title, message });
           // a new signing round (the first, or a replan after a refused chain)
-          if (title === "Waiting for your wallet") dispatchTx({ type: "round", batchCount });
+          if (phase === "signing") dispatchTx({ type: "round", batchCount });
         },
         // a sent TX counts as paid in the saved payout only once it is in a block (#175)
         onTxConfirmed: session.onTxConfirmed,

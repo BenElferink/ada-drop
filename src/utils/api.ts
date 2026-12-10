@@ -1,4 +1,4 @@
-import { getQueryStringFromQueryOptions, getWithRetry } from '@/functions'
+import { getQueryStringFromQueryOptions, getWithRetry, requestWithRetry } from '@/functions'
 import type { DrepDelegators, DrepInfo, PolicyInfo, PoolInfo, PoolDelegators, PopulatedToken, TokenOwners, Transaction, Wallet, EpochInfo, PolicyHolders } from '@/@types'
 
 class Api {
@@ -29,6 +29,8 @@ class Api {
 
       return getWithRetry<Wallet>(uri)
     },
+    /** `getData` for callers that decide on the failure: rejects with an `ApiRequestError` and its status. */
+    request: (walletId: string): Promise<Wallet> => requestWithRetry<Wallet>(`${this.baseUrl}/wallet/${encodeURIComponent(walletId)}`),
   }
 
   policy = {
@@ -44,7 +46,7 @@ class Api {
 
       return getWithRetry<PolicyInfo>(uri)
     },
-    /** Every holder of a policy per stake key, from one scan; rejects with POLICY_SCAN_UNAVAILABLE without a Kupo key. */
+    /** Every holder of a policy per stake key, from one scan; rejects with an `ApiRequestError`, status 501 when the server can't scan (no Kupo key). */
     getHolders: (
       policyId: string,
       queryOptions: {
@@ -58,7 +60,7 @@ class Api {
         `${this.baseUrl}/policy/${policyId}/holders` +
         getQueryStringFromQueryOptions({ after, excludeTokens: excludeTokens?.length ? excludeTokens.join(',') : undefined })
 
-      return getWithRetry<PolicyHolders>(uri)
+      return requestWithRetry<PolicyHolders>(uri)
     },
   }
 

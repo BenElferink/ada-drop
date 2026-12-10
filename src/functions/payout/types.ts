@@ -170,6 +170,8 @@ export type RunBatchedPayoutParams = {
   /** `confirmTx` resolved for this TX: it is in a block, and its recipients are paid for good. */
   onTxConfirmed?: (txHash: string) => void | Promise<void>;
   onStatus?: (info: {
+    /** `signing`: a new signing round (the first, or a replan); `checking`: a failed send is being looked up on chain. */
+    phase: PayoutStatusPhase;
     title: string;
     message: string;
     batchSize: number;
@@ -231,3 +233,6 @@ export type RunBatchedPayoutResult = {
   /** The original error (a `PayoutPlanError` carries its shortfall fields). */
   errorCause?: unknown;
 };
+
+/** What the runner is doing when it reports a status: callers decide on this, never the title text. */
+export type PayoutStatusPhase = "signing" | "checking";
