@@ -609,4 +609,28 @@ describe('payout session: a reload before the sent TXs confirmed (#175)', { time
     for (const hash of sent) expect(ctx.ledger.blocks.filter((b) => b.hash === hash)).toHaveLength(1)
     expectEachPaidOnce(ctx, ctx.recipients)
   })
+
+  it('a chained TX refused twice (its parent just landed, the wallet lags): the run stops, and the next page sends that TX again as signed', async () => {
+    let refuse = true
+    const seen: string[] = []
+    const ctx = setup({
+      submit: (_attempt, hash) => {
+        if (!seen.includes(hash)) seen.push(hash)
+        return refuse && seen.indexOf(hash) === 1 ? 'reject' : 'ok'
+      },
+    })
+    const first = pageLoad(ctx)
+    const stopped = await first.run()
+    expect(stopped.errorCode).toBe('SUBMIT_FAILED')
+    const refused = seen[1]
+    expect(ctx.ledger.blocks.some((b) => b.hash === refused)).toBe(false)
+    expect(first.session.unresolvedTxs.find((u) => u.txHash === refused)?.cbor).toBeTruthy()
+
+    refuse = false
+    const result = await pageLoad(ctx).run()
+    expect(result.error).toBeUndefined()
+    expect(result.ended).toBe(true)
+    expect(ctx.ledger.blocks.filter((b) => b.hash === refused)).toHaveLength(1)
+    expectEachPaidOnce(ctx, ctx.recipients)
+  })
 })

@@ -211,7 +211,7 @@ describe("runBatchedPayout fallbacks", { timeout: 30_000 }, () => {
     expectRecordedBeforeConfirm(ledger.events);
   });
 
-  it("submit of TX k fails twice and it isn't seen: stops with it unresolved, waits while it can land, replans once it expired", async () => {
+  it("submit of TX k fails twice and it isn't seen, its signed bytes not kept: stops with it unresolved, waits while it can land, replans once it expired", async () => {
     const recipients = lovelaceRecipients(600);
     let firstHash = "";
     const start = Date.now();
@@ -237,12 +237,13 @@ describe("runBatchedPayout fallbacks", { timeout: 30_000 }, () => {
     expect(stuck.recipients.length).toBeGreaterThan(0);
     expect(stuck.expiresAt).toBe(start + DEFAULT_TTL_SECONDS * 1000);
 
+    // A caller that kept no signed bytes (saved before #175): the TX can only wait out its TTL.
     const resume = (r: typeof first) => ({
       recipients: r.recipients,
       paidStakeKeys: r.paidStakeKeys,
       paidRecipients: r.paidRecipients,
       devFeePaid: r.devFeePaid,
-      unresolvedTxs: r.unresolvedTxs,
+      unresolvedTxs: r.unresolvedTxs.map(({ cbor: _cbor, ...u }) => u),
     });
     // Still inside its validity window: nothing is planned, signed or sent.
     clock += 30 * 60 * 1000;
@@ -250,7 +251,7 @@ describe("runBatchedPayout fallbacks", { timeout: 30_000 }, () => {
     const waiting = await run(resume(first));
     expect(waiting.errorCode).toBe("SUBMIT_FAILED");
     expect(waiting.error).toContain("may still reach the chain");
-    expect(waiting.unresolvedTxs).toEqual(first.unresolvedTxs);
+    expect(waiting.unresolvedTxs).toEqual(resume(first).unresolvedTxs);
     expect(ledger.signCalls.length).toBe(signsBefore);
     expect(waiting.txHashes).toEqual([firstHash]);
 

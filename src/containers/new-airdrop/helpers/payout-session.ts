@@ -259,6 +259,23 @@ export const createPayoutSession = ({
     }
   }
 
+  /**
+   * Whom the tombstone keeps: the wallets paid, and those of a TX that may still land (sent while
+   * the page was closed, or by another tab), so a page opened later asks before paying them (or
+   * the fee) again (#175).
+   */
+  const paidOrMayLand = () => {
+    const have = new Set(state.paid.map((p) => p.stakeKey))
+    const mayLand: PaidRecipient[] = []
+    for (const u of state.unresolvedTxs)
+      for (const r of u.recipients)
+        if (!have.has(r.stakeKey)) {
+          have.add(r.stakeKey)
+          mayLand.push({ stakeKey: r.stakeKey, txHash: u.txHash, quantity: r.quantity })
+        }
+    return { paid: [...state.paid, ...mayLand], devFeePaid: state.devFeePaid || state.unresolvedTxs.some((u) => u.devFee) }
+  }
+
   const canDiscard = () =>
     (pruneInFlight(), !state.inFlight.length) &&
     now() > blockedUntil &&
@@ -489,7 +506,10 @@ export const createPayoutSession = ({
       // the run's TXs as it left them, with the signed bytes this page saved for them (#175); TXs
       // another writer sent meanwhile (no run locks) stay, so their wallets aren't planned again
       const fromRun = new Set([...handedToRun, ...touchedByRun, ...result.unresolvedTxs.map((u) => u.txHash), ...result.paidRecipients.map((p) => p.txHash)])
-      const savedCbor = new Map(state.unresolvedTxs.flatMap((u) => (u.cbor ? [[u.txHash, u.cbor] as const] : [])))
+      const savedCbor = new Map([
+        ...state.inFlight.flatMap((t) => (t.entry?.cbor ?? t.cbor ? [[t.txHash, (t.entry?.cbor ?? t.cbor)!] as const] : [])),
+        ...state.unresolvedTxs.flatMap((u) => (u.cbor ? [[u.txHash, u.cbor] as const] : [])),
+      ])
       state.unresolvedTxs = [
         ...result.unresolvedTxs.map((u) => {
           const cbor = u.cbor ?? savedCbor.get(u.txHash)
@@ -518,7 +538,7 @@ export const createPayoutSession = ({
      */
     finish: () => {
       keepPendingHistory(tokenId, state.unrecorded)
-      const paid = { paid: state.paid, devFeePaid: state.devFeePaid }
+      const paid = paidOrMayLand()
       state = emptyPayoutState()
       base = emptyPayoutState()
       seenClosed.set(key, closeSavedPayout(key, 'finished', now(), paid))
@@ -550,17 +570,7 @@ export const createPayoutSession = ({
       if (!canDiscard()) return 'busy'
       if (JSON.stringify([state.paid, state.devFeePaid, state.unresolvedTxs, state.inFlight].map((x) => (Array.isArray(x) ? x.length : x))) !== seen) return 'changed'
       keepPendingHistory(tokenId, state.unrecorded, false)
-      // a TX that may have landed while the page was closed counts in the tombstone too: a page
-      // opened later asks before paying its wallets (or the fee) again (#175)
-      const have = new Set(state.paid.map((p) => p.stakeKey))
-      const mayHaveLanded: PaidRecipient[] = []
-      for (const u of state.unresolvedTxs)
-        for (const r of u.recipients)
-          if (!have.has(r.stakeKey)) {
-            have.add(r.stakeKey)
-            mayHaveLanded.push({ stakeKey: r.stakeKey, txHash: u.txHash, quantity: r.quantity })
-          }
-      const paid = { paid: [...state.paid, ...mayHaveLanded], devFeePaid: state.devFeePaid || state.unresolvedTxs.some((u) => u.devFee) }
+      const paid = paidOrMayLand()
       state = emptyPayoutState()
       base = emptyPayoutState()
       // the tombstone keeps whom it paid (related records included): a page of any of those lists

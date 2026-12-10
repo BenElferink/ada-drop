@@ -726,8 +726,9 @@ export const runBatchedPayout = async (
         // A submit error doesn't prove the TX stayed off chain (a timeout after the node took it).
         // Replanning its recipients then could pay them twice, so first watch for it.
         const failed = toSign[sent.failedAt];
-        // Kept as unresolved first, so no throw below can lose it; removed only once it landed.
-        const entry = toUnresolved(failed, expiresAt, ttlSlot);
+        // Kept as unresolved first, so no throw below can lose it; removed only once it landed. With
+        // its signed bytes: a later run sends it again as is once its parent is in a block (#175).
+        const entry = { ...toUnresolved(failed, expiresAt, ttlSlot), cbor: signed[sent.failedAt] };
         // A failed replacement doesn't free the TXs it replaced: unless it lands (confirmAll then
         // drops them), result() returns them as unresolved too.
         unresolved.push(entry);
