@@ -194,18 +194,21 @@ describe('Custom List: parseRecipientRows amounts', () => {
   it('drifting amounts are exact, as text or as number cells', async () => {
     expect(await payouts(['0.29', 0.57, '1.13', 4.35], 2)).toEqual({ 1: 29, 2: 57, 3: 113, 4: 435 })
     expect(await payouts(['1.1'], 6)).toEqual({ 1: 1_100_000 })
-    expect(await payouts(['0.28999999999999999', '0.2999999999999999999'], 2)).toEqual({ 1: 28, 2: 29 })
+    // #132: digits past the token's decimals are refused, not floored
+    expect(await payouts(['0.28999999999999999', '0.2999999999999999999', '0.290'], 2)).toEqual({ 3: 29 })
   })
 
   it('keeps the old cleaning: digits and the first dot', async () => {
     expect(await payouts(['₳1,000.29', '0.2.9', '..29', '0..29', '12 345', '$0.57 ADA'], 2)).toEqual({ 1: 100_029, 2: 29, 3: 2900, 4: 29, 5: 1_234_500, 6: 57 })
-    // a number cell in exponent form loses its `e-`, as before
-    expect(await payouts([1e-7], 0)).toEqual({ 1: 17 })
+    // #132: a number cell in exponent form is read as its value; with 0 decimals 1e-7 is refused, not paid 17 tokens
+    expect(await payouts([1e-7], 8)).toEqual({ 1: 10 })
+    expect(await payouts([1e-7], 0)).toEqual({})
   })
 
   it('whole numbers and the maximum decimals', async () => {
     expect(await payouts([5, '7'], 0)).toEqual({ 1: 5, 2: 7 })
     expect(await payouts(['0.29'], 15)).toEqual({ 1: 290_000_000_000_000 })
-    expect(await payouts(['1'], 255)).toEqual({ 1: formatTokenAmountToChain(1, 255) })
+    // #132: past a safe integer of base units it's refused (the payout planner takes safe integers only)
+    expect(await payouts(['1'], 255)).toEqual({})
   })
 })

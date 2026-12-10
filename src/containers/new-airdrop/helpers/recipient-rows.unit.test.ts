@@ -104,7 +104,7 @@ describe('parseRecipientRows: script wallet rows', () => {
       ...OTHER_ROWS.slice(0, 5),
       { Wallet: 'script2', Amount: '1,000' },
       ...OTHER_ROWS.slice(5),
-      { Amount: 0.000001, Wallet: 'script3' },
+      { Amount: 3, Wallet: 'script3' },
     ]
 
     it('a sheet without script wallets skips nothing', async () => {
@@ -151,5 +151,95 @@ describe('parseRecipientRows: the same wallet twice (#147)', () => {
   it('leaves rows without a stake key alone', () => {
     const noKey = { stakeKey: '', address: '', txHash: '', payout: 1 }
     expect(mergeByStakeKey([noKey, { ...noKey }])).toHaveLength(2)
+  })
+})
+
+describe('parseRecipientRows: amounts in exponent form or past the decimals are exact or refused (#132)', () => {
+  /** The Amount column as the step gets it: a real sheet, read by xlsx the way the Upload File step reads it. */
+  const xlsxRows = async (amounts: unknown[]) => {
+    const { read, utils, write } = await import('xlsx')
+    const sheet = utils.aoa_to_sheet([['Amount', 'Wallet'], ...amounts.map((a, i) => [a, `wallet${i + 1}`])])
+    const buffer = write({ SheetNames: ['s'], Sheets: { s: sheet } }, { type: 'buffer', bookType: 'xlsx' })
+    const wb = read(buffer, { type: 'buffer' })
+    return utils.sheet_to_json<Record<string, unknown>>(wb.Sheets[wb.SheetNames[0]])
+  }
+  const csvRows = async (amounts: string[]) => {
+    const { read, utils } = await import('xlsx')
+    const wb = read(['Amount,Wallet', ...amounts.map((a, i) => `${a},wallet${i + 1}`)].join('\n'), { type: 'string' })
+    return utils.sheet_to_json<Record<string, unknown>>(wb.Sheets[wb.SheetNames[0]])
+  }
+  const parse = async (rows: Record<string, unknown>[], decimals: number) => {
+    const { recipients, errors } = await parseRecipientRows(rows, decimals, { getWallet })
+    return {
+      paid: Object.fromEntries(recipients.map((r) => [Number(r.stakeKey.slice(7)), r.payout])),
+      errors: errors.map(({ row, message, origin }) => [row, message, origin]),
+    }
+  }
+
+  it('an xlsx number cell is read from its value, exponent included', async () => {
+    const rows = await xlsxRows([1e6, 1.5e3, 1e-7, 2.5e-6])
+    expect(rows.map((r) => r.Amount)).toEqual([1e6, 1500, 1e-7, 2.5e-6])
+    expect(await parse(rows, 8)).toEqual({ paid: { 1: 1e14, 2: 1.5e11, 3: 10, 4: 250 }, errors: [] })
+  })
+
+  it('an xlsx text cell in exponent form is read as that number', async () => {
+    const rows = await xlsxRows(['1e6', '1.5E+3', '2E-1', ' 1.5e3 '])
+    expect(rows.map((r) => r.Amount)).toEqual(['1e6', '1.5E+3', '2E-1', ' 1.5e3 '])
+    expect(await parse(rows, 2)).toEqual({ paid: { 1: 100_000_000, 2: 150_000, 3: 20, 4: 150_000 }, errors: [] })
+  })
+
+  it('a CSV cell in exponent form is read as that number', async () => {
+    const rows = await csvRows(['1e6', '1.5E+3', '1e-7', '"1.5E+3"'])
+    expect(await parse(rows, 8)).toEqual({ paid: { 1: 1e14, 2: 1.5e11, 3: 10, 4: 1.5e11 }, errors: [] })
+  })
+
+  it('1e-7 with 0 decimals is refused, never paid 17 tokens', async () => {
+    for (const rows of [await xlsxRows([1e-7]), await xlsxRows(['1e-7']), await csvRows(['1e-7']), [{ Amount: 1e-7, Wallet: 'wallet1' }]])
+      expect(await parse(rows, 0)).toEqual({ paid: {}, errors: [[1, 'Amount has decimals, but this token has none', String(rows[0].Amount)]] })
+  })
+
+  it('decimals past the token decimals are refused, not floored', async () => {
+    const rows = await xlsxRows([0.123, '0.123', 2.5e-7, '1.000', 0.1])
+    expect(await parse(rows, 2)).toEqual({
+      paid: { 4: 100, 5: 10 },
+      errors: [
+        [1, 'Amount has more than 2 decimals, this token\'s maximum', '0.123'],
+        [2, 'Amount has more than 2 decimals, this token\'s maximum', '0.123'],
+        [3, 'Amount has more than 2 decimals, this token\'s maximum', '2.5e-7'],
+      ],
+    })
+    // a CSV number past what a double holds is read as the nearest double, whose digits are then too many
+    expect((await parse(await csvRows(['0.1234567890123456789']), 6)).errors).toEqual([
+      [1, 'Amount has more than 6 decimals, this token\'s maximum', '0.12345678901234568'],
+    ])
+  })
+
+  it('more base units than a number holds exactly are refused, not rounded', async () => {
+    const rows = await xlsxRows([1e21, '12345678901234567', Number.MAX_SAFE_INTEGER, '9007199254740992'])
+    expect(await parse(rows, 0)).toEqual({
+      paid: { 3: Number.MAX_SAFE_INTEGER },
+      errors: [
+        [1, 'Amount is too large to pay exactly', '1e+21'],
+        [2, 'Amount is too large to pay exactly', '12345678901234567'],
+        [4, 'Amount is too large to pay exactly', '9007199254740992'],
+      ],
+    })
+    // 0.01 of a token with 18 decimals is already past the limit
+    expect((await parse(await xlsxRows([0.01, 0.009]), 18)).errors.map(([row, message]) => [row, message])).toEqual([[1, 'Amount is too large to pay exactly']])
+  })
+
+  it('text with an exponent among other text is refused, not read without its e', async () => {
+    const rows = [{ Amount: '2e6 ADA', Wallet: 'wallet1' }, { Amount: '₳1.5E+3', Wallet: 'wallet2' }]
+    expect(await parse(rows, 0)).toEqual({ paid: {}, errors: [[1, 'Amount is invalid', '2e6 ADA'], [2, 'Amount is invalid', '₳1.5E+3']] })
+  })
+
+  it('negative, zero and non-finite number cells are invalid', async () => {
+    const rows = [-5, 0, -0, NaN, Infinity].map((Amount, i) => ({ Amount, Wallet: `wallet${i + 1}` }))
+    expect((await parse(rows, 0)).errors.map(([row, message]) => [row, message])).toEqual(rows.map((_, i) => [i + 1, 'Amount is invalid']))
+  })
+
+  it('text cells keep the old cleaning: digits and the first dot', async () => {
+    const rows = ['₳1,000.29', '0.2.9', '..29', '0..29', '12 345', '$0.57 ADA'].map((Amount, i) => ({ Amount, Wallet: `wallet${i + 1}` }))
+    expect(await parse(rows, 2)).toEqual({ paid: { 1: 100_029, 2: 29, 3: 2900, 4: 29, 5: 1_234_500, 6: 57 }, errors: [] })
   })
 })
