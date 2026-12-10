@@ -1,7 +1,6 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { utils, writeFile } from 'xlsx'
 import type { AirdropDetailResponse } from '@/@types'
 import { getExplorerUrl } from '@/functions/getExplorerUrl'
 import { Button, Skeleton } from '@/ui'
@@ -41,7 +40,8 @@ export const useExportAll = (airdrop?: AirdropDetailResponse) => {
     setExporting(bookType)
     setError('')
     try {
-      const items = await loadAllRecipients(airdrop.id, airdrop.recipientCount, abort.signal)
+      // xlsx is only needed here: its own chunk, not the first load
+      const [items, { utils, writeFile }] = await Promise.all([loadAllRecipients(airdrop.id, airdrop.recipientCount, abort.signal), import('xlsx')])
       const book = utils.book_new()
       utils.book_append_sheet(book, utils.aoa_to_sheet(exportRows(items, knownHandles(), airdrop.token.decimals)), 'Wallets')
       writeFile(book, `${exportName(tickerLabel(airdrop.token), airdrop.createdAt)}.${bookType}`, { bookType })

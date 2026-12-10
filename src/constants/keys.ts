@@ -1,3 +1,7 @@
+// Server config: chain API URLs and keys. Kept out of the `@/constants` barrel so client chunks never carry it;
+// `server-only` fails the build if a client module imports it.
+import 'server-only'
+
 /** Demeter (TxPipe) Blockfrost-compatible API, mainnet. See docs/chain-provider.md */
 export const DEMETER_BLOCKFROST_MAINNET_URL = 'https://cardano-mainnet.blockfrost-m1.dmtr.host/api/v0'
 
@@ -14,6 +18,3 @@ export const DEMETER_KUPO_MAINNET_URL = 'https://cardano-mainnet-v2.kupo-m1.dmtr
 export const KUPO_API_URL = (process.env.KUPO_API_URL || DEMETER_KUPO_MAINNET_URL).replace(/\/+$/, '')
 /** Key of the port behind KUPO_API_URL (sent as `dmtr-api-key`). Empty: holder lists use the Blockfrost API. */
 export const KUPO_API_KEY = process.env.KUPO_API_KEY || ''
-
-/** Public IPFS gateway used to render `ipfs://` references. */
-export const IPFS_GATEWAY_URL = process.env.NEXT_PUBLIC_IPFS_GATEWAY_URL || 'https://ipfs.filebase.io/ipfs/'

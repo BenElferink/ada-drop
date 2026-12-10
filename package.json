@@ -10,6 +10,9 @@
   "bugs": {
     "url": "https://github.com/BenElferink/ada-drop/issues"
   },
+  "engines": {
+    "node": "22.x"
+  },
   "scripts": {
     "predev": "rm -rf .next",
     "dev": "next dev",
@@ -19,7 +22,9 @@
     "lint-fix": "eslint . --fix",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:payout:testnet": "vitest run --config vitest.testnet.config.ts",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && npm run lint && npm run test && npm run build",
+    "test:payout:testnet": "vitest run --config vitest.testnet.config.mts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:seed": "tsx --conditions=react-server scripts/db-seed.ts",
@@ -28,6 +33,8 @@
   "dependencies": {
     "@ada-anvil/weld": "^0.7.0",
     "@blockfrost/blockfrost-js": "^6.2.0",
+    "@blockfrost/openapi": "0.1.92",
+    "@emurgo/cardano-serialization-lib-nodejs": "^15.0.3",
     "@evolution-sdk/evolution": "0.8.0",
     "@neondatabase/serverless": "^1.2.2",
     "axios": "^1.22.0",
@@ -38,7 +45,7 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "server-only": "^0.0.1",
-    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
+    "xlsx": "file:vendor/xlsx-0.20.3.tgz",
     "zustand": "^5.1.0"
   },
   "devDependencies": {

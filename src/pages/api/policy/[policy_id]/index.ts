@@ -1,7 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from 'next'
 import blockfrost from '@/utils/blockfrost'
 import { isChainNotFoundOrInvalid, isChainRateLimited, CHAIN_BUSY_RETRY_AFTER_SECONDS, CHAIN_BUSY_MESSAGE } from '@/functions/backend/chainError'
-import { BLOCKFROST_RATE_LIMIT_RPS } from '@/constants'
+import { BLOCKFROST_RATE_LIMIT_RPS } from '@/constants/keys'
 import type { BaseToken, PolicyInfo, RankedToken } from '@/@types'
 import cnftTools, { type CnftToolsPolicy } from '@/utils/cnft-tools'
 import { formatTokenAmountFromChain, splitTokenId } from '@/functions'

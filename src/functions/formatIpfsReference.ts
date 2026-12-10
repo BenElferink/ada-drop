@@ -1,4 +1,4 @@
-import { IPFS_GATEWAY_URL } from '@/constants/keys'
+import { IPFS_GATEWAY_URL } from '@/constants/public'
 
 export const formatIpfsReference = (str: string) => {
   if (!str) {

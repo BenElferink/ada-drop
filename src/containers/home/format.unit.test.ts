@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { dateLabel, formatQuantity, monthLabel, shortKey, totalCount } from './format'
+import { dateLabel, formatQuantity, historyImageUrl, monthLabel, shortKey, totalCount } from './format'
+import { IPFS_GATEWAY_URL } from '@/constants/public'
 
 describe('formatQuantity', () => {
   it('applies decimals and groups thousands', () => {
@@ -33,5 +34,36 @@ describe('labels', () => {
         { month: '2026-11', count: 4 },
       ])
     ).toBe(5)
+  })
+})
+
+describe('historyImageUrl', () => {
+  const cid = 'QmZ4tDuvesekSs4qM5ZBKpXiZGun7S2CYtEZRB3DYXkjGx'
+
+  it('serves IPFS references through the gateway', () => {
+    expect(historyImageUrl(`ipfs://${cid}`)).toBe(`${IPFS_GATEWAY_URL}${cid}`)
+    expect(historyImageUrl(cid)).toBe(`${IPFS_GATEWAY_URL}${cid}`)
+  })
+
+  it('moves https IPFS gateway links onto our gateway', () => {
+    expect(historyImageUrl(`https://ipfs.io/ipfs/${cid}/1.png`)).toBe(`${IPFS_GATEWAY_URL}${cid}/1.png`)
+  })
+
+  it('keeps inline images', () => {
+    expect(historyImageUrl('data:image/png;base64,AAAA')).toBe('data:image/png;base64,AAAA')
+  })
+
+  it('drops any other host, scheme or data type', () => {
+    expect(historyImageUrl('https://tracker.example/pixel.png')).toBe('')
+    expect(historyImageUrl('http://ipfs.io/ipfs/x')).toBe('')
+    expect(historyImageUrl('//tracker.example/pixel.png')).toBe('')
+    // paths a browser resolves to another host
+    expect(historyImageUrl('/\\tracker.example/a.png')).toBe('')
+    expect(historyImageUrl('/\t/tracker.example/a.png')).toBe('')
+    expect(historyImageUrl('/\n/tracker.example/a.png')).toBe('')
+    expect(historyImageUrl('/coins/x.png')).toBe('')
+    expect(historyImageUrl('data:text/html,<b>x</b>')).toBe('')
+    expect(historyImageUrl('javascript:alert(1)')).toBe('')
+    expect(historyImageUrl('')).toBe('')
   })
 })
