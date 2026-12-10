@@ -1,3 +1,5 @@
+import { cp, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import { PGlite } from '@electric-sql/pglite'
 import { eq } from 'drizzle-orm'
@@ -17,6 +19,7 @@ import detailRoute from '@/pages/api/airdrops/[airdrop_id]'
 import recipientsRoute from '@/pages/api/airdrops/[airdrop_id]/recipients'
 import monthsRoute from '@/pages/api/airdrops/months'
 import { READ_CACHE_CONTROL } from './api'
+import { dbRateLimitWait, recordVerifiedTx } from './queries/airdropWrites'
 import * as schema from './schema'
 import { ALICE, BOB, CAROL, HOSKY, SEED, seed } from './seed-data'
 import type { Db } from './types'
@@ -84,8 +87,45 @@ describe('migrations', () => {
     const { rows } = await fresh.query<{ table_name: string }>(
       "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' ORDER BY table_name",
     )
-    expect(rows.map((r) => r.table_name)).toEqual(['airdrop_recipients', 'airdrop_txs', 'airdrops', 'tokens'])
+    expect(rows.map((r) => r.table_name)).toEqual(['airdrop_recipients', 'airdrop_txs', 'airdrops', 'tokens', 'write_rate_limits'])
     await fresh.close()
+  })
+
+  it('0002 adds only the counter table: the code before #135 and the write routes both work on it (#135)', async () => {
+    // Apply 0000-0001 (as production is today), add a pending row the old way, then apply 0002.
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'ada-drop-migrations-'))
+    const source = path.resolve(__dirname, 'migrations')
+    await cp(source, dir, { recursive: true })
+    const journalPath = path.join(dir, 'meta', '_journal.json')
+    const journal = JSON.parse(await readFile(journalPath, 'utf8'))
+    await writeFile(journalPath, JSON.stringify({ ...journal, entries: journal.entries.slice(0, 2) }))
+
+    const fresh = new PGlite()
+    const freshDb = drizzle({ client: fresh, schema })
+    await migrate(freshDb, { migrationsFolder: dir })
+    await fresh.exec(`
+      INSERT INTO tokens (token_id, name) VALUES ('lovelace', 'ADA');
+      INSERT INTO airdrops (id, creator_stake_key, token_id) VALUES ('p-0', 'stake1x', 'lovelace');
+    `)
+    await migrate(freshDb, { migrationsFolder: source })
+    expect(journal.entries).toHaveLength(3) // 0000-0002: nothing destructive ships here
+
+    // The code before #135 still creates pending rows (no status given).
+    await fresh.exec(`INSERT INTO airdrops (id, creator_stake_key, token_id) VALUES ('p-1', 'stake1x', 'lovelace')`)
+    // The write routes create a row with its first tx in one transaction, under the same constraints.
+    const owner = { id: 'n-1', creatorStakeKey: ALICE, tokenId: 'lovelace', method: 'custom' as const }
+    const claim = { txHash: 'a'.repeat(64), recipients: [{ stakeKey: BOB, qty: '5' }] }
+    expect(await recordVerifiedTx(freshDb, owner, claim, '5', null)).toBe('recorded')
+    expect(await dbRateLimitWait(freshDb, 'b', 1)).toBe(0)
+
+    const { rows } = await fresh.query<{ id: string; status: string; tx_count: number }>('SELECT id, status, tx_count FROM airdrops ORDER BY id')
+    expect(rows).toEqual([
+      { id: 'n-1', status: 'active', tx_count: 1 },
+      { id: 'p-0', status: 'pending', tx_count: 0 },
+      { id: 'p-1', status: 'pending', tx_count: 0 },
+    ])
+    await fresh.close()
+    await rm(dir, { recursive: true, force: true })
   })
 
   it('rejects a recipient whose airdrop_id differs from its tx', async () => {
@@ -105,6 +145,7 @@ describe('migrations', () => {
     const row = { createdAt: new Date(), creatorStakeKey: ALICE, tokenId: 'lovelace' }
     await expect(db.insert(schema.airdrops).values({ ...row, id: 'x-1', status: 'pending', txCount: 1 })).rejects.toThrow()
     await expect(db.insert(schema.airdrops).values({ ...row, id: 'x-2', status: 'completed', txCount: 0 })).rejects.toThrow()
+    await expect(db.insert(schema.airdrops).values({ ...row, id: 'x-2b', status: 'active', txCount: 0 })).rejects.toThrow()
   })
 
   it('keeps legacy airdrops completed, with no txs or recipients counted', async () => {

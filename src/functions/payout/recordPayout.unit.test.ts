@@ -4,11 +4,13 @@ import type { AirdropDetailResponse, AirdropRecipientsResponse, PayoutRecipient 
 import type { ChainTx } from "@/functions/backend/chainTx";
 import { baseAddressOf, stakeKeyOf, TOKEN } from "@/db/testing/chainFixtures";
 import { callRoute, createTestDb } from "@/db/testing/routeHarness";
+import { baseAddressOfSigner, testSigner, writeTokenFor } from "@/db/testing/writeTokenWallet";
 import type { Db } from "@/db/types";
 
-// Mocked end to end (#54): runBatchedPayout → recordAirdropTx → /api/airdrops write routes →
-// on-chain check against a fake chain → Postgres (PGlite) → read API. The fake chain sees exactly
-// the outputs the payout built, and only indexes each tx after it was first asked for it.
+// Mocked end to end (#54, #135): the creator's write token (CIP-30 signData by a test key) →
+// runBatchedPayout → recordAirdropTx → /api/airdrops write routes → on-chain check against a fake
+// mainnet chain → Postgres (PGlite) → read API. The fake chain sees exactly the outputs the payout
+// built, and only indexes each tx after it was first asked for it. Localhost and PGlite only.
 
 const fake = vi.hoisted(() => ({
   creatorAddress: "",
@@ -40,7 +42,7 @@ import detailRoute from "@/pages/api/airdrops/[airdrop_id]";
 import recipientsRoute from "@/pages/api/airdrops/[airdrop_id]/recipients";
 import txsRoute from "@/pages/api/airdrops/[airdrop_id]/txs";
 import completeRoute from "@/pages/api/airdrops/[airdrop_id]/complete";
-import { AirdropRecordError, completeAirdropRecord, createAirdropRecord, recordAirdropTx } from "@/functions/recordAirdropTx";
+import { AirdropRecordError, checkAirdropWriteToken, completeAirdropRecord, recordAirdropTx } from "@/functions/recordAirdropTx";
 import * as Address from "@evolution-sdk/evolution/Address";
 import * as Transaction from "@evolution-sdk/evolution/Transaction";
 import { runBatchedPayout } from "./runBatchedPayout";
@@ -56,13 +58,22 @@ const routeFetch: typeof fetch = async (input, init) => {
   if (!m) throw new Error(`unexpected url ${String(input)}`);
   const handler: Handler = !m[1] ? listRoute : m[2] === "txs" ? txsRoute : completeRoute;
   const query: Record<string, string> = m[1] ? { airdrop_id: decodeURIComponent(m[1]) } : {};
-  const r = await callRoute(handler, { method: init?.method, query, body: JSON.parse(String(init?.body)) });
+  const authorization = (init?.headers as Record<string, string> | undefined)?.Authorization;
+  const r = await callRoute(handler, { method: init?.method, query, body: JSON.parse(String(init?.body)), headers: authorization ? { authorization } : {} });
   return new Response(JSON.stringify(r.body), { status: r.status, headers: r.headers });
 };
 const options = { fetch: routeFetch, sleep: async () => undefined };
 
-const CREATOR = 1;
+// The creator's stake key, whose wallet signs the write token (its UTxOs on the fake chain carry it).
+const CREATOR = testSigner(1);
 const DEV = 99;
+
+/** Signs the creator's write token and checks it with the server, as the payout step does before signing. */
+const proveCreator = async (method: "holders" | "custom") => {
+  const { token: writeToken, airdropId } = await writeTokenFor(CREATOR, { tokenId: TOKEN, method });
+  expect(await checkAirdropWriteToken(writeToken, options)).toMatchObject({ id: airdropId });
+  return { airdropId, writeOptions: { ...options, writeToken } };
+};
 
 /**
  * The creator's wallet on a mock ledger. Each submit also puts the TX on the fake chain the record
@@ -117,12 +128,13 @@ describe("payout → verified airdrop record (mocked chain)", () => {
     const t = await createTestDb();
     currentDb = t.db;
     close = t.close;
-    fake.creatorAddress = baseAddressOf(CREATOR);
+    fake.creatorAddress = baseAddressOfSigner(CREATOR);
   });
   afterAll(async () => close?.());
 
   it("records each batch as it is submitted and lists the completed airdrop", async () => {
-    const airdropId = await createAirdropRecord({ creatorStakeKey: stakeKeyOf(CREATOR), tokenId: TOKEN, method: "holders" }, options);
+    const { airdropId, writeOptions } = await proveCreator("holders");
+    expect((await callRoute(detailRoute, { query: { airdrop_id: airdropId } })).status).toBe(404); // nothing stored yet
     const recordings: Promise<void>[] = [];
 
     const ledger = creatorWallet();
@@ -132,20 +144,20 @@ describe("payout → verified airdrop record (mocked chain)", () => {
       tokenId: TOKEN,
       devFee: { address: baseAddressOf(DEV), stakeKey: stakeKeyOf(DEV), lovelace: 2_500_000 },
       onBatchSubmitted: ({ txHash, batchRecipients }) => {
-        recordings.push(recordAirdropTx(airdropId, txHash, batchRecipients, options));
+        recordings.push(recordAirdropTx(airdropId, txHash, batchRecipients, writeOptions));
       },
     });
     expect(result.error).toBeUndefined();
     expect(result.txHashes.length).toBeGreaterThanOrEqual(2);
     expect(result.signing.bulkCalls).toBe(1);
     await Promise.all(recordings);
-    await completeAirdropRecord(airdropId, options);
+    await completeAirdropRecord(airdropId, writeOptions);
 
     // Every tx was first answered 202 (not indexed), then verified and stored.
     for (const txHash of result.txHashes) expect(fake.lookups.get(txHash)).toBe(4);
 
     const detail = await callRoute<AirdropDetailResponse>(detailRoute, { query: { airdrop_id: airdropId } });
-    expect(detail.body).toMatchObject({ txCount: result.txHashes.length, recipientCount: 5, totalQty: "15000", method: "holders" });
+    expect(detail.body).toMatchObject({ creatorStakeKey: CREATOR.stakeKey, txCount: result.txHashes.length, recipientCount: 5, totalQty: "15000", method: "holders" });
     expect(detail.body.txs.map((t) => t.txHash).sort()).toEqual([...result.txHashes].sort());
 
     const stored = await callRoute<AirdropRecipientsResponse>(recipientsRoute, { query: { airdrop_id: airdropId, limit: "100" } });
@@ -157,7 +169,7 @@ describe("payout → verified airdrop record (mocked chain)", () => {
 
   it("refuses a batch whose on-chain outputs differ from the claim", async () => {
     fake.tamper = (tx) => ({ ...tx, outputs: tx.outputs.map((o) => ({ ...o, amount: o.amount.map((a) => (a.unit === TOKEN ? { ...a, quantity: "1" } : a)) })) });
-    const airdropId = await createAirdropRecord({ creatorStakeKey: stakeKeyOf(CREATOR), tokenId: TOKEN, method: "custom" }, options);
+    const { airdropId, writeOptions } = await proveCreator("custom");
     const errors: unknown[] = [];
 
     await runBatchedPayout({
@@ -166,7 +178,7 @@ describe("payout → verified airdrop record (mocked chain)", () => {
       tokenId: TOKEN,
       devFee: null,
       onBatchSubmitted: async ({ txHash, batchRecipients }) => {
-        await recordAirdropTx(airdropId, txHash, batchRecipients, options).catch((e) => errors.push(e));
+        await recordAirdropTx(airdropId, txHash, batchRecipients, writeOptions).catch((e) => errors.push(e));
       },
     });
     fake.tamper = null;

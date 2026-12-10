@@ -129,18 +129,34 @@ recorded before the method was stored.
 ## Write API
 
 The payout step records each payout transaction through these routes; the browser has no database access.
-The server stores a transaction only after reading it from the chain and checking it: every input it spent
-belongs to the airdrop creator's stake key, every claimed recipient has an output to an address of their
-stake key carrying exactly the claimed quantity of the airdrop's token, and the claim lists every stake key the tx
-pays that token to, except the creator (change) and the service fee wallet. The creator can't be claimed. The client helper is [`src/functions/recordAirdropTx.ts`](./src/functions/recordAirdropTx.ts); types are
-in [`src/@types/airdrops-write-api.ts`](./src/@types/airdrops-write-api.ts).
+Previews share the production database, so nothing is stored without proof (see [`AGENTS.md`](./AGENTS.md)):
+
+- **Write token.** Before the payout's signing, the creator's wallet signs one CIP-30 `signData` message from its
+  reward address, naming the site, a new airdrop id, the stake key, the token, the method, a nonce and the time.
+  That signed message is the airdrop's write token (`Authorization: Bearer`); the server re-checks it on every
+  write before any database read or chain lookup. It lasts 6 hours and only works for its own airdrop. Mainnet
+  stake keys only. Helpers: [`src/functions/airdropWriteProof.ts`](./src/functions/airdropWriteProof.ts).
+  As with any CIP-8 message, a wallet shows the requesting site's origin, not the `site` line: sign ADA Drop
+  messages only on ADA Drop.
+- **No row without a verified tx.** The airdrop row is created in the same database transaction as its first tx,
+  once that tx is read from the mainnet chain and checked: every input and output is a mainnet address, every
+  input belongs to the creator's stake key, the outputs to each claimed recipient's stake key sum to exactly the
+  claimed quantity of the airdrop's token, and the claim lists every stake key the tx pays that token to, except
+  the creator (change) and, on ADA airdrops, the service fee wallet (which may also be a claimed recipient).
+  The creator can't be claimed.
+
+The client helper is [`src/functions/recordAirdropTx.ts`](./src/functions/recordAirdropTx.ts); types are
+in [`src/@types/airdrops-write-api.ts`](./src/@types/airdrops-write-api.ts). Every route answers `401` without a
+valid write token for the airdrop.
 
 | Route | Body | Answers |
 |---|---|---|
-| `POST /api/airdrops` | `{ creatorStakeKey, tokenId, method }` | `201 { id }`: a `pending` airdrop, not listed until a tx is verified. Token metadata is read from the chain. |
-| `POST /api/airdrops/:id/txs` | `{ txHash, recipients: [{ stakeKey, qty }] }` (1–250 recipients, `qty` a positive base-unit string) | `201` recorded · `200` already recorded with the same recipients (idempotent on `txHash`) · `202 { retryAfter }` not on-chain yet, retry · `422` the tx doesn't match the claim, nothing stored · `409` recorded under another airdrop or with other recipients |
-| `POST /api/airdrops/:id/complete` | `{}` | `200` status `completed` · `409` no verified tx yet. Later txs are still recorded. |
+| `POST /api/airdrops` | `{}` | `200 { id, expiresAt }`: the write token is valid. Stores nothing. `409` the id belongs to another airdrop. |
+| `POST /api/airdrops/:id/txs` | `{ txHash, recipients: [{ stakeKey, qty }] }` (1–250 recipients, `qty` a positive base-unit string) | `201` recorded (the first one creates the airdrop) · `200` already recorded with the same recipients (idempotent on `txHash`) · `202 { retryAfter }` not on-chain yet, retry · `422` the tx doesn't match the claim, nothing stored · `409` recorded under another airdrop or with other recipients, or the id belongs to another airdrop |
+| `POST /api/airdrops/:id/complete` | `{}` | `200` status `completed` · `409` no verified tx yet (no airdrop exists). Later txs are still recorded. |
 
-Writes are never cached. Bodies are capped (64 kB for txs) and each IP is limited per minute (10 creates,
-30 tx posts, 30 completes) in each server instance's memory. `429` and `503` carry `Retry-After`, except a `503 { code: 'db_unavailable' }` (no database
+Writes are never cached. Bodies are capped (64 kB for txs) and each IP is limited per minute (10 token checks,
+30 tx posts, 30 completes) in each server instance's memory. The chain calls those writes make are also counted in
+the database (`write_rate_limits`), across instances: per IP (an IPv6 client by its /64), per creator stake key, and in
+total, where the total stays at half the chain provider's per-minute rate so the rest of the app keeps its reads. `429` and `503` carry `Retry-After`, except a `503 { code: 'db_unavailable' }` (no database
 configured), which a retry can't fix: the client gives up at once.

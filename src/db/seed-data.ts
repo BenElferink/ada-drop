@@ -15,7 +15,7 @@ export const SEED = {
     { tokenId: 'lovelace', name: 'ADA', ticker: 'ADA', decimals: 6, thumb: '' },
     { tokenId: HOSKY, name: 'HOSKY Token', ticker: 'HOSKY', decimals: 0, thumb: 'ipfs://QmHosky' },
   ],
-  // a-pending has no verified tx and must never be listed.
+  // a-pending has no verified tx and must never be listed (the code before #135 made such rows).
   // a-tie-1 / a-tie-2 share a created_at with a-nov-20 to exercise the id tie-break.
   airdrops: [
     { id: 'a-oct-05', createdAt: new Date('2026-10-05T12:00:00.000Z'), creatorStakeKey: ALICE, tokenId: HOSKY, method: 'holders', totalQty: '123456789012345678901234567890', recipientCount: 1, txCount: 1, status: 'completed' },

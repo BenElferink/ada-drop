@@ -4,6 +4,7 @@ import type {
   AirdropCreatedResponse,
   AirdropTxRecordResponse,
   AirdropWriteErrorResponse,
+  AirdropWriteTokenResponse,
 } from '@/@types'
 import { sleep as defaultSleep } from './sleep'
 
@@ -14,6 +15,8 @@ export interface RecordOptions {
   timeoutMs?: number
   sleep?: (ms: number) => Promise<unknown>
   fetch?: typeof fetch
+  /** The airdrop's write token (#135, see airdropWriteProof.ts), sent as `Authorization: Bearer`. */
+  writeToken?: string
 }
 
 /** The server refused the request (4xx other than 429, or a 503 marked `db_unavailable`): retrying won't help. */
@@ -40,7 +43,7 @@ const retryAfterSeconds = (res: Response, body: unknown): number => {
  * Retry-After until `timeoutMs`. Other 4xx throw AirdropRecordError at once.
  */
 const postUntilDone = async <T>(url: string, payload: unknown, options: RecordOptions = {}): Promise<T> => {
-  const { timeoutMs = 10 * 60_000, sleep = defaultSleep, fetch: doFetch = fetch } = options
+  const { timeoutMs = 10 * 60_000, sleep = defaultSleep, fetch: doFetch = fetch, writeToken } = options
   const started = Date.now()
   let waited = 0 // counted too, so an injected sleep that doesn't pass real time still ends
   let lastError = 'timed out'
@@ -50,7 +53,7 @@ const postUntilDone = async <T>(url: string, payload: unknown, options: RecordOp
     try {
       const res = await doFetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...(writeToken ? { Authorization: `Bearer ${writeToken}` } : {}) },
         body: JSON.stringify(payload),
       })
       const body = await res.json().catch(() => null)
@@ -76,13 +79,25 @@ const postUntilDone = async <T>(url: string, payload: unknown, options: RecordOp
   }
 }
 
-/** Creates the airdrop record (unlisted until its first tx is verified) and returns its id. */
+/**
+ * Checks the creator's write token with the server before the payout's signing (#135). Resolves
+ * with the airdrop id and when the token expires; rejects (AirdropRecordError 401) if the server
+ * refuses it. Stores nothing: the airdrop is created with its first verified tx.
+ */
+export const checkAirdropWriteToken = async (writeToken: string, options?: Omit<RecordOptions, 'writeToken'>): Promise<AirdropWriteTokenResponse> =>
+  postUntilDone<AirdropWriteTokenResponse>('/api/airdrops', {}, { ...options, writeToken })
+
+/**
+ * @deprecated The server refuses this since #135 (401): use a write token (checkAirdropWriteToken,
+ * then `writeToken` on recordAirdropTx and completeAirdropRecord). Kept until the payout flow sends one.
+ */
 export const createAirdropRecord = async (input: AirdropCreateRequest, options?: RecordOptions): Promise<string> =>
   (await postUntilDone<AirdropCreatedResponse>('/api/airdrops', input, options)).id
 
 /**
- * Records one submitted payout tx and the recipients it paid. Resolves once the server has verified
- * the tx on-chain and stored it (or had it already); rejects if the tx doesn't match the claim.
+ * Records one submitted payout tx and the recipients it paid, with `options.writeToken`. Resolves once
+ * the server has verified the tx on-chain and stored it (or had it already); rejects if the tx doesn't
+ * match the claim or the token is refused. The airdrop's first recorded tx creates it.
  */
 export const recordAirdropTx = async (
   airdropId: string,
@@ -103,7 +118,7 @@ export const recordAirdropTx = async (
   )
 }
 
-/** Marks the airdrop completed (after its last tx is recorded). */
+/** Marks the airdrop completed (after its last tx is recorded), with `options.writeToken`. */
 export const completeAirdropRecord = async (airdropId: string, options?: RecordOptions): Promise<void> => {
   await postUntilDone<AirdropCompleteResponse>(`/api/airdrops/${encodeURIComponent(airdropId)}/complete`, {}, options)
 }

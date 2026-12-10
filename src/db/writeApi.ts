@@ -10,6 +10,7 @@ export class HttpError extends Error {
     readonly status: number,
     message: string,
     readonly retryAfterSeconds?: number,
+    readonly code?: AirdropWriteErrorCode,
   ) {
     super(message)
   }
@@ -23,7 +24,7 @@ export const WRITE_BODY_LIMIT = '64kb'
 const WINDOW_MS = 60_000
 const hits = new Map<string, { windowStart: number; count: number }>()
 
-const clientIp = (req: NextApiRequest): string => {
+export const clientIp = (req: NextApiRequest): string => {
   // Vercel sets x-forwarded-for to the client's IP (overwriting what the client sent).
   const forwarded = req.headers?.['x-forwarded-for']
   const first = (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.split(',')[0]?.trim()
@@ -80,7 +81,7 @@ export const writeRoute =
       await handle(db, req, res)
     } catch (error) {
       if (error instanceof BadRequestError) return sendError(res, 400, error.message)
-      if (error instanceof HttpError) return sendError(res, error.status, error.message, error.retryAfterSeconds)
+      if (error instanceof HttpError) return sendError(res, error.status, error.message, error.retryAfterSeconds, error.code)
       console.error(error)
       return sendError(res, 500, 'Internal error')
     }

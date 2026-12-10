@@ -27,10 +27,12 @@ export interface CallInput {
   query?: Record<string, string | string[]>
   body?: unknown
   ip?: string
+  /** Extra request headers, lower case (`host` defaults to localhost:3000). */
+  headers?: Record<string, string>
 }
 
 /** Runs a Next API handler with a minimal req/res pair and returns what it answered. */
-export const callRoute = async <T = unknown>(handler: Handler, { method = 'GET', query = {}, body, ip = '203.0.113.1' }: CallInput = {}) => {
+export const callRoute = async <T = unknown>(handler: Handler, { method = 'GET', query = {}, body, ip = '203.0.113.1', headers: extra = {} }: CallInput = {}) => {
   const headers: Record<string, string> = {}
   const out: CallResult = { status: 0, body: undefined, headers }
   const res = {
@@ -39,7 +41,7 @@ export const callRoute = async <T = unknown>(handler: Handler, { method = 'GET',
     json: (b: unknown) => ((out.body = JSON.parse(JSON.stringify(b))), res),
     end: () => res,
   }
-  const req = { method, query, body, headers: { 'x-forwarded-for': ip }, socket: {} }
+  const req = { method, query, body, headers: { host: 'localhost:3000', ...extra, 'x-forwarded-for': ip }, socket: {} }
   await handler(req as unknown as NextApiRequest, res as unknown as NextApiResponse)
   return out as CallResult<T>
 }
