@@ -242,20 +242,20 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
     /** Re-render after the session changes in place (another wallet took over). */
     const [, setSessionTick] = useState(0);
 
-    /** The connected wallet, asked once for CIP-103 bulk signing (#146). */
-    // keyed by the account too: a switch inside the wallet can keep the same API object (M5, #158)
-    const payoutWalletRef = useRef<{ api: unknown; account: string; wallet: Promise<PayoutWallet> } | null>(null);
+    /** Bumped when the wallet's CIP-103 answer came after the plan was made: plan again with it (#174). */
+    const [bulkAnswerTick, setBulkAnswerTick] = useState(0);
+    /**
+     * The connected wallet with CIP-103 bulk signing when it offers it (#146). Asked again on every
+     * use (the preview, Sign all): `withBulkSigning` keeps settled answers per API object and
+     * account (#158), never a timeout, so a slow first answer doesn't pin the page to one prompt
+     * per TX (#174).
+     */
     const getPayoutWallet = useCallback((): Promise<PayoutWallet> | null => {
       if (!cip30Api || !stakeKey) return null;
-      const account = `${walletKey}:${stakeKey}`;
-      if (payoutWalletRef.current?.api !== cip30Api || payoutWalletRef.current.account !== account) {
-        payoutWalletRef.current = {
-          api: cip30Api,
-          account,
-          wallet: withBulkSigning(cip30Api as unknown as PayoutWallet, walletKey),
-        };
-      }
-      return payoutWalletRef.current.wallet;
+      return withBulkSigning(cip30Api as unknown as PayoutWallet, walletKey, {
+        account: stakeKey,
+        onLateAnswer: () => setBulkAnswerTick((n) => n + 1),
+      });
     }, [cip30Api, walletKey, stakeKey]);
 
     const ticker = useMemo(
@@ -467,6 +467,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       ended,
       session,
       getPayoutWallet,
+      bulkAnswerTick,
       stakeKey,
       processedRecipients,
       defaultData,
