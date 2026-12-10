@@ -28,6 +28,8 @@ export type PaidBatch = {
   airdropId?: string | null
   creator?: string
   method?: AirdropMethodCode | null
+  /** Saved at submit, not in a block yet: recorded once it is, dropped if it never lands (#178). */
+  unconfirmed?: boolean
 }
 
 /**
