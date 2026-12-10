@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main]
 
+# Checkout only: the jobs read the repo and write nothing back to GitHub.
+permissions:
+  contents: read
+
 jobs:
   unit:
     name: Lint & unit tests
