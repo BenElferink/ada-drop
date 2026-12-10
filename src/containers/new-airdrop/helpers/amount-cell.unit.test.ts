@@ -58,7 +58,7 @@ describe('readAmountCell', () => {
   })
 
   it('refuses an exponent mixed with other text instead of dropping the e', () => {
-    for (const text of ['2e6 ADA', '₳1.5E+3', '1.5 E 3', '1,5e3', '1E−7', '1e - 7', '1e+ 3', '1e –7']) expect(error(text, 0), text).toBe(AMOUNT_INVALID)
+    for (const text of ['2e6 ADA', '₳1.5E+3', '1.5 E 3', '1,5e3', '1E−7', '1e - 7', '1e+ 3', '1e –7', '1e(-7)', '1e--7', '1e\u200b-7', '1e‐7']) expect(error(text, 0), text).toBe(AMOUNT_INVALID)
   })
 
   it('refuses decimals that are not a whole number', () => {
@@ -74,6 +74,8 @@ describe('readAmountCell', () => {
       ['0..29', 29],
       ['12 345', 1_234_500],
       ['$0.57 ADA', 57],
+      ['5 ETH', 500],
+      ['10 each', 1000],
       ['-3', 300], // the old cleaning drops a text cell's minus sign: kept, out of #132's scope
     ] as const)
       expect(units(text, 2), text).toBe(want)

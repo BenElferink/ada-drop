@@ -7,10 +7,11 @@ export const AMOUNT_TOO_LARGE = 'Amount is too large to pay exactly'
 /** A positive decimal, optionally in exponent form: `29`, `+0.29`, `.5`, `5.`, `1e6`, `1.5E+3`, `1e-7`. */
 const DECIMAL = /^\+?(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i
 /**
- * An exponent after a digit, with any one sign and spaces (`2e6 ADA`, `1E−7` with a Unicode minus, `1e - 7`): the old
- * cleaning would drop the `e` and its sign and keep the digits.
+ * An exponent after a digit: an `e`, then only spaces, signs, punctuation or invisible characters before the next digit
+ * (`2e6 ADA`, `1E−7` with a Unicode minus, `1e - 7`, `1e(-7)`). The old cleaning would drop all but the digits.
+ * A word such as `5 ETH` or `10 each` has a letter after the `e`, so it still gets the old cleaning.
  */
-const HAS_EXPONENT = /[\d.]\s*e\s*[^\d\s]?\s*\d/i
+const HAS_EXPONENT = /[\d.]\s*e[\s\p{P}\p{S}\p{Cf}]*\d/iu
 
 const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER)
 
