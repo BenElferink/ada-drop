@@ -1,4 +1,4 @@
-import { getQueryStringFromQueryOptions, getWithRetry } from '@/functions'
+import { getQueryStringFromQueryOptions, getWithRetry, requestWithRetry } from '@/functions'
 import type { DrepDelegators, DrepInfo, PolicyInfo, PoolInfo, PoolDelegators, PopulatedToken, TokenOwners, Transaction, Wallet, EpochInfo, PolicyHolders } from '@/@types'
 
 class Api {
@@ -25,10 +25,12 @@ class Api {
         populateTokens?: boolean
       }
     ): Promise<Wallet> => {
-      const uri = `${this.baseUrl}/wallet/${walletId}` + getQueryStringFromQueryOptions(queryOptions)
+      const uri = `${this.baseUrl}/wallet/${encodeURIComponent(walletId)}` + getQueryStringFromQueryOptions(queryOptions)
 
       return getWithRetry<Wallet>(uri)
     },
+    /** `getData` for callers that decide on the failure: rejects with an `ApiRequestError` and its status. */
+    request: (walletId: string): Promise<Wallet> => requestWithRetry<Wallet>(`${this.baseUrl}/wallet/${encodeURIComponent(walletId)}`),
   }
 
   policy = {
@@ -40,11 +42,11 @@ class Api {
         withRanks?: boolean
       }
     ): Promise<PolicyInfo> => {
-      const uri = `${this.baseUrl}/policy/${policyId}` + getQueryStringFromQueryOptions(queryOptions)
+      const uri = `${this.baseUrl}/policy/${encodeURIComponent(policyId)}` + getQueryStringFromQueryOptions(queryOptions)
 
       return getWithRetry<PolicyInfo>(uri)
     },
-    /** Every holder of a policy per stake key, from one scan; rejects with POLICY_SCAN_UNAVAILABLE without a Kupo key. */
+    /** Every holder of a policy per stake key, from one scan; rejects with an `ApiRequestError`, status 501 when the server can't scan (no Kupo key). */
     getHolders: (
       policyId: string,
       queryOptions: {
@@ -55,10 +57,10 @@ class Api {
     ): Promise<PolicyHolders> => {
       const { after, excludeTokens } = queryOptions
       const uri =
-        `${this.baseUrl}/policy/${policyId}/holders` +
+        `${this.baseUrl}/policy/${encodeURIComponent(policyId)}/holders` +
         getQueryStringFromQueryOptions({ after, excludeTokens: excludeTokens?.length ? excludeTokens.join(',') : undefined })
 
-      return getWithRetry<PolicyHolders>(uri)
+      return requestWithRetry<PolicyHolders>(uri)
     },
   }
 
@@ -69,7 +71,7 @@ class Api {
         populateMintTx?: boolean
       }
     ): Promise<PopulatedToken> => {
-      const uri = `${this.baseUrl}/token/${tokenId}` + getQueryStringFromQueryOptions(queryOptions)
+      const uri = `${this.baseUrl}/token/${encodeURIComponent(tokenId)}` + getQueryStringFromQueryOptions(queryOptions)
 
       return getWithRetry<PopulatedToken>(uri)
     },
@@ -79,7 +81,7 @@ class Api {
         page?: number
       }
     ): Promise<TokenOwners> => {
-      const uri = `${this.baseUrl}/token/${tokenId}/owners` + getQueryStringFromQueryOptions(queryOptions)
+      const uri = `${this.baseUrl}/token/${encodeURIComponent(tokenId)}/owners` + getQueryStringFromQueryOptions(queryOptions)
 
       return getWithRetry<TokenOwners>(uri)
     },
@@ -87,7 +89,7 @@ class Api {
 
   stakePool = {
     getData: (poolId: string): Promise<PoolInfo> => {
-      const uri = `${this.baseUrl}/pool/${poolId}`
+      const uri = `${this.baseUrl}/pool/${encodeURIComponent(poolId)}`
 
       return getWithRetry<PoolInfo>(uri)
     },
@@ -97,7 +99,7 @@ class Api {
         page?: number
       }
     ): Promise<PoolDelegators> => {
-      const uri = `${this.baseUrl}/pool/${poolId}/delegators` + getQueryStringFromQueryOptions(queryOptions)
+      const uri = `${this.baseUrl}/pool/${encodeURIComponent(poolId)}/delegators` + getQueryStringFromQueryOptions(queryOptions)
 
       return getWithRetry<PoolDelegators>(uri)
     },
@@ -128,7 +130,7 @@ class Api {
         withUtxos?: boolean
       }
     ): Promise<Transaction> => {
-      const uri = `${this.baseUrl}/transaction/${transactionId}` + getQueryStringFromQueryOptions(queryOptions)
+      const uri = `${this.baseUrl}/transaction/${encodeURIComponent(transactionId)}` + getQueryStringFromQueryOptions(queryOptions)
 
       return getWithRetry<Transaction>(uri)
     },

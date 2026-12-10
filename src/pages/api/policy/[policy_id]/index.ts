@@ -1,11 +1,13 @@
 import type { NextApiRequest, NextApiResponse } from 'next'
 import blockfrost from '@/utils/blockfrost'
 import { isChainNotFoundOrInvalid, isChainRateLimited, CHAIN_BUSY_RETRY_AFTER_SECONDS, CHAIN_BUSY_MESSAGE } from '@/functions/backend/chainError'
-import { BLOCKFROST_RATE_LIMIT_RPS } from '@/constants'
+import { BLOCKFROST_RATE_LIMIT_RPS } from '@/constants/keys'
 import type { BaseToken, PolicyInfo, RankedToken } from '@/@types'
 import cnftTools, { type CnftToolsPolicy } from '@/utils/cnft-tools'
 import { formatTokenAmountFromChain, splitTokenId } from '@/functions'
 import resolveTokenRegisteredMetadata from '@/functions/backend/resolveTokenRegisteredMetadata'
+import { isPolicyId } from '@/functions/backend/routeIds'
+import { allowChainRead } from '@/db/readLimit'
 
 export const config = {
   maxDuration: 300,
@@ -27,11 +29,12 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<PolicyInfo>) =>
   const withBurned = !!query.with_burned && query.with_burned == 'true'
   const withRanks = !!query.with_ranks && query.with_ranks == 'true'
 
-  if (!policyId) return res.status(400).end()
+  if (!policyId || !isPolicyId(policyId)) return res.status(400).end('Invalid policy id')
 
   try {
     switch (method) {
       case 'GET': {
+        if (!(await allowChainRead(req, res, 'policy'))) return
         let rankedAssets: CnftToolsPolicy = {}
 
         if (withRanks) {

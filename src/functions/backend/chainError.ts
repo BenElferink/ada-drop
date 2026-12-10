@@ -1,6 +1,12 @@
 /** Message blockfrost.io sends with 404s. The client's tx confirmation polling matches it verbatim. */
 export const CHAIN_NOT_FOUND_MESSAGE = 'The requested component has not been found.'
 
+/**
+ * Set (to `1`) on our routes' 404s that mean "the chain API doesn't know this TX/UTxO". A 404
+ * without it (a misrouted request, a missing route) proves nothing about the chain.
+ */
+export const CHAIN_NOT_FOUND_HEADER = 'X-Chain-Not-Found'
+
 const statusOf = (error: unknown): number | undefined => (error as { status_code?: number } | null)?.status_code
 
 /**

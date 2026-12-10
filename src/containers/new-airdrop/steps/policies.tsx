@@ -11,6 +11,7 @@ import { INIT_POLICY_SETTINGS, INIT_RANK_POINTS, INIT_TRAIT_POINTS, INIT_WHALE_P
 import type { FormRef, PolicyKind, PolicySettings, TokenSelectionSettings } from '@/@types'
 import {
   hasPointsOn,
+  readNumberField,
   isPolicyIdShaped,
   isRankRowComplete,
   isTraitRowComplete,
@@ -45,12 +46,6 @@ const POINTS_HINT = 'Applies only to NFTs. Additional to the base weight!'
 const LOOKUP_DELAY_MS = 500
 
 const shortId = (id: string) => (id.length > 20 ? `${id.slice(0, 8)}…${id.slice(-6)}` : id)
-
-/** A number field's old rule: not a number or below 0 leaves the value as it was. */
-const asPoints = (v: string): number | null => {
-  const n = Number(v)
-  return isNaN(n) || n < 0 ? null : n
-}
 
 type OptionsKey = 'traitOptions' | 'rankOptions' | 'whaleOptions'
 
@@ -123,7 +118,7 @@ function PointsList<Row extends object>({
                     value={(row[key] as string | number) || ''}
                     onChange={(e) => {
                       if (!numeric) return onChangeRow(rowIdx, key, e.target.value)
-                      const n = asPoints(e.target.value)
+                      const n = readNumberField(e.target.value)
                       if (n !== null) onChangeRow(rowIdx, key, n)
                     }}
                   />
@@ -360,7 +355,7 @@ export const Policies = forwardRef<FormRef<Data>, PoliciesProps>(({ defaultData 
                   disabled={!policyId}
                   value={weight}
                   onChange={(e) => {
-                    const n = asPoints(e.target.value)
+                    const n = readNumberField(e.target.value)
                     if (n !== null) updatePolicy(policyIdx, () => ({ weight: n }))
                   }}
                 />

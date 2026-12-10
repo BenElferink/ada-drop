@@ -1,4 +1,4 @@
-import React, { FC, useEffect, useMemo, useState } from 'react'
+import React, { FC, useEffect, useMemo, useRef, useState } from 'react'
 import Image from 'next/image'
 import { LINKS } from '@/constants'
 import { useConnectedWallet } from '@/hooks'
@@ -8,6 +8,7 @@ import { Badge, Button, Callout, Dot, Drawer, Skeleton, Spinner, buttonClass, to
 import { Account } from './account'
 import { useChangeAddress, useConnectedWalletKey, useWalletRows } from './weld'
 import { useWalletDrawer } from './store'
+import { confirmConnectedWallet, forgetWalletProof, SIGN_DECLINED_MESSAGE, walletProofRefusal, walletProofState, type DataSigningApi } from './write-token'
 
 export { useWalletDrawer } from './store'
 
@@ -54,13 +55,33 @@ export const ConnectWallet = () => {
   const [error, setError] = useState<unknown>(null)
   const { stakeKey, lovelaces } = useConnectedWallet()
   const wallets = useWalletRows()
-  const { isOpen, open, close, pendingWalletId, setPendingWalletId } = useWalletDrawer()
+  const { isOpen, open, close, pendingWalletId, setPendingWalletId, notice, setNotice, recheck } = useWalletDrawer()
 
+  // Connecting signs the airdrop-history proof right after the wallet is enabled (#135). A decline
+  // cancels the connect; a wallet that can't sign data connects without one.
   const handleConnect = async (walletId: string) => {
     setPendingWalletId(walletId)
     setError(null)
+    setNotice(null)
     try {
-      await connectAsync(walletId)
+      const wallet = await connectAsync(walletId)
+      if (!(await confirmConnectedWallet(wallet.handler.enabledApi as DataSigningApi, wallet.stakeAddressBech32, window.location.host))) {
+        disconnect()
+        setNotice(SIGN_DECLINED_MESSAGE)
+        return
+      }
+      // the server refused the signature (#177): connected, but the history waits for a new one
+      const refusal = walletProofRefusal(wallet.stakeAddressBech32)
+      if (refusal)
+        toast({
+          unique: true,
+          tone: 'warn',
+          duration: 0,
+          title: "The airdrop history didn't accept this wallet's signature",
+          description: `${refusal}. Payouts still work, but aren't saved to the history until it signs one that is accepted: disconnect, then connect again to sign a new one.`,
+        })
+      // this wallet's airdrop history that waited for it
+      void import('@/containers/new-airdrop/helpers/payout-history').then((m) => m.retryPendingHistory())
     } catch (e) {
       setError(e)
     } finally {
@@ -69,16 +90,37 @@ export const ConnectWallet = () => {
   }
 
   const handleDisconnect = () => {
+    if (stakeKey) forgetWalletProof(stakeKey)
     disconnect()
     toast({ unique: true, tone: 'ok', title: 'Wallet disconnected' })
   }
 
+  // A wallet restored on load (or switched to another account) without a live proof is treated as
+  // disconnected: connecting again signs again (#135). An account that already has its own live
+  // token in this browser stays connected: that token is its own.
+  const lastStakeRef = useRef('')
   useEffect(() => {
-    if (connected && stakeKey) {
+    if (!connected || !stakeKey || pendingWalletId) return
+    const switched = !!lastStakeRef.current && lastStakeRef.current !== stakeKey
+    lastStakeRef.current = stakeKey
+    if (walletProofState(stakeKey) !== 'missing') return
+    disconnect()
+    // a reason given with the request (requestReconnect) is kept
+    if (!useWalletDrawer.getState().notice)
+      setNotice(
+        switched
+        ? 'Your wallet switched to another account. Connect again to confirm it.'
+          : 'Connect your wallet again and sign the confirmation message, so the airdrops it pays can be saved to their history.',
+      )
+    open()
+  }, [connected, stakeKey, pendingWalletId, recheck, disconnect, setNotice, open])
+
+  useEffect(() => {
+    if (connected && stakeKey && !pendingWalletId && walletProofState(stakeKey) !== 'missing') {
       toast({ unique: true, tone: 'ok', title: 'Wallet connected' })
       close()
     }
-  }, [connected, stakeKey, close])
+  }, [connected, stakeKey, pendingWalletId, close])
 
   useEffect(() => {
     if (error) toast({ unique: true, tone: 'danger', title: 'Failed to connect wallet', description: extractError(error).message })
@@ -101,6 +143,14 @@ export const ConnectWallet = () => {
           ) : undefined
         }
       >
+        {!!notice && !connected && (
+          <div className='px-5 pt-4'>
+            <Callout tone='warn' title='Connect your wallet again'>
+              {notice}
+            </Callout>
+          </div>
+        )}
+
         {!!error && (
           <div className='px-5 pt-4'>
             <Callout tone='danger' title='Failed to connect wallet'>

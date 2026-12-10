@@ -1,9 +1,10 @@
 import { type Dispatch, type SetStateAction } from 'react'
 import api from '@/utils/api'
 import cswap from '@/utils/cswap'
-import { ADA, CHAIN_API_CONCURRENCY, POLICY_SCAN_UNAVAILABLE } from '@/constants'
-import knownWallets from '@/data/known-wallets.json'
-import { chunk, eachLimit, formatTokenAmountFromChain, formatTokenAmountToChain, isCip68ReferenceToken } from '@/functions'
+import { ADA, CHAIN_API_CONCURRENCY } from '@/constants'
+import { ApiRequestError, chunk, eachLimit, formatTokenAmountFromChain, isCip68ReferenceToken } from '@/functions'
+import { toBaseUnits } from './base-units'
+import { includesLpFarmers } from './known-setup'
 import type {
   AirdropSettings,
   Delegator,
@@ -32,7 +33,8 @@ export const runSnapshot = async (
 
   const { tokenAmount, policies, stakePools, blacklistWallets, blacklistTokens } = settings
   const dreps = settings.dreps || []
-  const knownWallet = knownWallets.find((w) => w.wallets.includes(stakeKey))
+  // the known wallet's LP farmers, only when its own setup was chosen on the Airdrop Method step (#187)
+  const knownWallet = includesLpFarmers(stakeKey, settings)
 
   const holders: SnapshotHolder[] = []
   const holderIndexByStakeKey = new Map<StakeKey, number>()
@@ -45,13 +47,8 @@ export const runSnapshot = async (
   const fetchedRankedTokens: Record<string, PolicyInfo['tokens']> = {}
   const includedTokenCounts: Record<string, number> = {}
 
-  if (
-    !!knownWallet &&
-    !!knownWallet.lpTokens &&
-    !!knownWallet.lpTokens.cswap &&
-    policies.find((p) => p.policyId === knownWallet.lpTokens?.forPolicyId)
-  ) {
-    const pId = knownWallet.lpTokens?.forPolicyId as PolicyId
+  if (knownWallet) {
+    const pId = knownWallet.lpTokens.forPolicyId
     if (!includedTokenCounts[pId]) includedTokenCounts[pId] = 0
 
     const farmers = await cswap.getFarmers(knownWallet.lpTokens.cswap)
@@ -111,7 +108,8 @@ export const runSnapshot = async (
       try {
         fetched = await api.policy.getHolders(policyId, { after, excludeTokens })
       } catch (error) {
-        if (after === undefined && error === POLICY_SCAN_UNAVAILABLE) return false
+        // 501: the server can't scan this policy (no Kupo key, or not worth a scan); decided by status, never the body
+        if (after === undefined && error instanceof ApiRequestError && error.status === 501) return false
         throw error
       }
       listed += fetched.holders.length
@@ -284,8 +282,10 @@ export const runSnapshot = async (
   }))
 
   const delegators: Delegator[] = []
-  // A stake key delegates to one DRep, so a key listed twice (a page repeated by the chain API) is paid once
+  // A stake key delegates to one DRep and one pool, so a key listed twice (a page repeated by the chain API, or a
+  // pool listed twice) is paid once, its stake counted once (#183)
   const seenDrepDelegators = new Set<StakeKey>()
+  const seenPoolDelegators = new Set<StakeKey>()
 
   /**
    * Adds every delegator of each pool or DRep, page by page, with its payout address (the stake key's first
@@ -348,12 +348,10 @@ export const runSnapshot = async (
 
           if (!!delegatedLovelaces && !isBlacklisted) {
             const { addresses } = await api.wallet.getData(stakeKey)
+            const { address, isScript } = addresses[0]
 
-            delegators.push({
-              stakeKey,
-              address: addresses[0].address,
-              delegatedLovelaces,
-            })
+            // like holders: a script or off-Cardano payout address is not paid, and its stake stays out of the split (#183)
+            if (address.indexOf('addr1') === 0 && !isScript) delegators.push({ stakeKey, address, delegatedLovelaces })
           }
         }
       })
@@ -375,6 +373,7 @@ export const runSnapshot = async (
     progressKey: 'pool',
     pagesAtOnce: 1,
     fetchPage: async (poolId, page) => (await api.stakePool.getDelegators(poolId, { page })).delegators,
+    seen: seenPoolDelegators,
   })
 
   await addDelegators({
@@ -428,7 +427,7 @@ export const runSnapshot = async (
                   if (attributes[category.toLowerCase()]?.toLowerCase() === trait.toLowerCase()) {
                     // calc here because it's not calculated at the time of input
                     // only token selection amount is calculated at the time of input
-                    const onChainAmountConvertedWithDecimals = formatTokenAmountToChain(amount, settings.tokenAmount.decimals)
+                    const onChainAmountConvertedWithDecimals = toBaseUnits(amount, settings.tokenAmount.decimals)
                     amountForTraits += onChainAmountConvertedWithDecimals
                   }
                 })
@@ -441,7 +440,7 @@ export const runSnapshot = async (
                   if (asset?.rarityRank && asset.rarityRank >= minRange && asset.rarityRank <= maxRange) {
                     // calc here because it's not calculated at the time of input
                     // only token selection amount is calculated at the time of input
-                    const onChainAmountConvertedWithDecimals = formatTokenAmountToChain(amount, settings.tokenAmount.decimals)
+                    const onChainAmountConvertedWithDecimals = toBaseUnits(amount, settings.tokenAmount.decimals)
                     amountForRanks += onChainAmountConvertedWithDecimals
                   }
                 })
@@ -456,7 +455,7 @@ export const runSnapshot = async (
                   if (!amountForWhale && totalHumanAmountHeld >= groupSize) {
                     // calc here because it's not calculated at the time of input
                     // only token selection amount is calculated at the time of input
-                    const onChainAmountConvertedWithDecimals = formatTokenAmountToChain(amount, settings.tokenAmount.decimals)
+                    const onChainAmountConvertedWithDecimals = toBaseUnits(amount, settings.tokenAmount.decimals)
                     amountForWhale += shouldStack
                       ? Math.floor(totalHumanAmountHeld / groupSize) * onChainAmountConvertedWithDecimals
                       : onChainAmountConvertedWithDecimals

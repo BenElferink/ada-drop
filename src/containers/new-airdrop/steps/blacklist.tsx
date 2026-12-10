@@ -1,9 +1,9 @@
-import { forwardRef, useImperativeHandle, useMemo, useRef, useState } from 'react'
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import api from '@/utils/api'
-import { debounce } from '@/functions'
 import { Disclosure, ErrorNote, InputList, Loading } from '../components'
 import { deepClone } from '@/functions/deepClone'
 import { type BlacklistLookups, resolveBlacklist, resolveEntries } from './blacklist-resolve'
+import { createLatestLookup } from './blacklist-lookup'
 import type { BlacklistSettings, FormRef } from '@/@types'
 
 // TODO: add support for populating tokens based on block-height
@@ -39,10 +39,50 @@ export const Blacklist = forwardRef<FormRef<Data>, BlacklistProps>(({ defaultDat
   const [isLoading, setIsLoading] = useState(false)
   const [isFetchingStakeKeys, setIsFetchingStakeKeys] = useState(false)
   const [isFetchingTokenIds, setIsFetchingTokenIds] = useState(false)
-  const latestWalletsRef = useRef<string[]>([])
-  const latestTokensRef = useRef<string[]>([])
   const [isCheckingWallets, setIsCheckingWallets] = useState(false)
   const [isCheckingTokens, setIsCheckingTokens] = useState(false)
+
+  // One debounced lookup per list, kept across renders: a burst of keystrokes sends one lookup after the pause,
+  // and a response for input that has since changed is dropped (#119). The setters are stable, so the closures stay valid.
+  const [walletLookup] = useState(() =>
+    createLatestLookup(
+      resolveStakeKeys,
+      ({ sKeys, hasError }) => {
+        // This toggle is after the debounce to trigger a re-render of the input list with new values
+        setIsCheckingWallets(false)
+        setIsFetchingStakeKeys(true)
+
+        setData((prev) => ({ ...prev, blacklistWallets: sKeys }))
+        if (hasError) setErrors((prev) => ({ ...prev, wallets: 'Contains invalid wallets' }))
+
+        setTimeout(() => setIsFetchingStakeKeys(false), 1000)
+      },
+      1000
+    )
+  )
+  const [tokenLookup] = useState(() =>
+    createLatestLookup(
+      resolveTokenIds,
+      ({ tokenIds, hasError }) => {
+        setIsCheckingTokens(false)
+        setIsFetchingTokenIds(true)
+
+        setData((prev) => ({ ...prev, blacklistTokens: tokenIds }))
+        if (hasError) setErrors((prev) => ({ ...prev, tokens: 'Contains invalid asset IDs' }))
+
+        setTimeout(() => setIsFetchingTokenIds(false), 1000)
+      },
+      1000
+    )
+  )
+
+  useEffect(
+    () => () => {
+      walletLookup.cancel()
+      tokenLookup.cancel()
+    },
+    [walletLookup, tokenLookup]
+  )
 
   const nonEmptyWallets = useMemo(() => data.blacklistWallets.filter((str) => !!str), [data.blacklistWallets])
   const nonEmptyTokens = useMemo(() => data.blacklistTokens.filter((str) => !!str), [data.blacklistTokens])
@@ -87,8 +127,8 @@ export const Blacklist = forwardRef<FormRef<Data>, BlacklistProps>(({ defaultDat
         resolvedRef.current = resolved
         // a debounced lookup still pending for the old inputs no longer applies. The inputs show the resolved values
         // because <Loading> replaced them during the check, so InputList remounts seeded from `resolved`.
-        latestWalletsRef.current = resolved.blacklistWallets
-        latestTokensRef.current = resolved.blacklistTokens
+        walletLookup.cancel()
+        tokenLookup.cancel()
         setIsCheckingWallets(false)
         setIsCheckingTokens(false)
         setData(resolved)
@@ -124,28 +164,12 @@ export const Blacklist = forwardRef<FormRef<Data>, BlacklistProps>(({ defaultDat
               value={data.blacklistWallets}
               onChange={(arr) => {
                 resolvedRef.current = null
-                latestWalletsRef.current = arr
                 setIsCheckingWallets(true)
 
                 setData((prev) => ({ ...prev, blacklistWallets: arr }))
                 setErrors((prev) => ({ ...prev, message: '', wallets: '' }))
 
-                debounce(
-                  resolveStakeKeys,
-                  1000
-                )(arr).then(({ sKeys, hasError }) => {
-                  // Only apply if input hasn't changed
-                  if (JSON.stringify(latestWalletsRef.current) === JSON.stringify(arr)) {
-                    // This toggle is after the debounce to trigger a re-render of the input list with new values
-                    setIsCheckingWallets(false)
-                    setIsFetchingStakeKeys(true)
-
-                    setData((prev) => ({ ...prev, blacklistWallets: sKeys }))
-                    if (hasError) setErrors((prev) => ({ ...prev, wallets: 'Contains invalid wallets' }))
-
-                    setTimeout(() => setIsFetchingStakeKeys(false), 1000)
-                  }
-                })
+                walletLookup.schedule(arr)
               }}
               errorMessage={errors.wallets}
             />
@@ -170,28 +194,12 @@ export const Blacklist = forwardRef<FormRef<Data>, BlacklistProps>(({ defaultDat
               value={data.blacklistTokens}
               onChange={(arr) => {
                 resolvedRef.current = null
-                latestTokensRef.current = arr
                 setIsCheckingTokens(true)
 
                 setData((prev) => ({ ...prev, blacklistTokens: arr }))
                 setErrors((prev) => ({ ...prev, message: '', tokens: '' }))
 
-                debounce(
-                  resolveTokenIds,
-                  1000
-                )(arr).then(({ tokenIds, hasError }) => {
-                  // Only apply if input hasn't changed
-                  if (JSON.stringify(latestTokensRef.current) === JSON.stringify(arr)) {
-                    // This toggle is after the debounce to trigger a re-render of the input list with new values
-                    setIsCheckingTokens(false)
-                    setIsFetchingTokenIds(true)
-
-                    setData((prev) => ({ ...prev, blacklistTokens: tokenIds }))
-                    if (hasError) setErrors((prev) => ({ ...prev, tokens: 'Contains invalid asset IDs' }))
-
-                    setTimeout(() => setIsFetchingTokenIds(false), 1000)
-                  }
-                })
+                tokenLookup.schedule(arr)
               }}
               errorMessage={errors.tokens}
             />

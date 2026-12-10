@@ -1,5 +1,5 @@
 import type { ChainTx, ChainTxUtxo } from './chainTx'
-import { decodeShelleyAddress } from './decodeShelleyAddress'
+import { decodeShelleyAddress, shelleyAddressNetworkId } from './decodeShelleyAddress'
 
 export interface ClaimedRecipient {
   stakeKey: string
@@ -11,7 +11,11 @@ export interface VerifyAirdropTxParams {
   tokenId: string // 'lovelace' or policy id + hex asset name
   creatorStakeKey: string
   recipients: ClaimedRecipient[]
-  /** Stake keys that may receive the token without being claimed (the service fee wallet). */
+  /**
+   * Stake keys that may receive the token without being claimed (the service fee wallet, in ADA
+   * airdrops). One of them may also be a claimed recipient: then one of its outputs must carry
+   * exactly the claim, and its other outputs are the unclaimed fee.
+   */
   unclaimedAllowed?: string[]
 }
 
@@ -24,15 +28,21 @@ const qtyOf = (utxo: ChainTxUtxo, unit: string): bigint =>
 
 /**
  * Check a payout claim against the transaction on-chain. The claim must describe the tx exactly:
+ * - every input and output address is a mainnet Shelley address, so a testnet (or stubbed) chain
+ *   can't get a tx recorded in the shared database (#135);
  * - every input the tx spent belongs to the creator's stake key (so the creator paid it);
- * - every claimed recipient has an output to an address of their stake key carrying exactly the
- *   claimed quantity of the airdrop's token (for ADA: exactly that many lovelace);
+ * - the outputs to each claimed recipient's stake key carry, in total, exactly the claimed quantity
+ *   of the airdrop's token (for ADA: exactly that many lovelace);
  * - every other output carrying the token goes back to the creator (change) or to an
  *   `unclaimedAllowed` stake key (the service fee), so a claim can't leave recipients out.
  * The creator can't be claimed as a recipient: their change output would be indistinguishable.
  */
 export const verifyAirdropTx = ({ tx, tokenId, creatorStakeKey, recipients, unclaimedAllowed = [] }: VerifyAirdropTxParams): VerifyAirdropTxResult => {
   if (!tx.inputs.length || !tx.outputs.length) return { ok: false, reason: 'Transaction failed on-chain or moved no funds' }
+
+  if ([...tx.inputs, ...tx.outputs].some((utxo) => shelleyAddressNetworkId(utxo.address) !== 1)) {
+    return { ok: false, reason: 'Transaction is not a mainnet transaction' }
+  }
 
   if (!creatorStakeKey || tx.inputs.some((input) => stakeKeyOf(input.address) !== creatorStakeKey)) {
     return { ok: false, reason: "Transaction was not paid from the airdrop creator's wallet" }
@@ -59,10 +69,11 @@ export const verifyAirdropTx = ({ tx, tokenId, creatorStakeKey, recipients, uncl
     const amount = /^\d+$/.test(qty) ? BigInt(qty) : BigInt(0)
     if (amount <= BigInt(0)) return { ok: false, reason: `Quantity for ${stakeKey} must be a positive whole number` }
 
-    const outputs = outputsByStakeKey.get(stakeKey) || []
-    if (!outputs.some((output) => qtyOf(output, tokenId) === amount)) {
-      return { ok: false, reason: `No output pays ${qty} of the airdrop token to ${stakeKey}` }
-    }
+    const paid = (outputsByStakeKey.get(stakeKey) || []).map((output) => qtyOf(output, tokenId))
+    const matches = unclaimedAllowed.includes(stakeKey)
+      ? paid.includes(amount) // the fee wallet: its payout, plus any fee outputs
+      : paid.reduce((sum, q) => sum + q, BigInt(0)) === amount
+    if (!matches) return { ok: false, reason: `The outputs to ${stakeKey} don't pay exactly ${qty} of the airdrop token` }
 
     total += amount
   }

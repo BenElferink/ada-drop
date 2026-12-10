@@ -2,6 +2,7 @@ import type { NextApiRequest, NextApiResponse } from 'next'
 import blockfrost from '@/utils/blockfrost'
 import { isChainNotFoundOrInvalid, isChainRateLimited, CHAIN_BUSY_RETRY_AFTER_SECONDS, CHAIN_BUSY_MESSAGE } from '@/functions/backend/chainError'
 import type { PoolInfo } from '@/@types'
+import { isPoolId } from '@/functions/backend/routeIds'
 
 export const config = {
   maxDuration: 300,
@@ -21,7 +22,7 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<PoolInfo>) => {
   const poolId = query.pool_id?.toString()
 
   if (!poolId) return res.status(400).end()
-  if (poolId.indexOf('pool1') !== 0) return res.status(400).end(`Please use a BECH 32 stake pool ID (starts with "pool1"...) ${poolId}`)
+  if (!isPoolId(poolId)) return res.status(400).end(`Please use a BECH 32 stake pool ID (starts with "pool1"...) ${poolId}`)
 
   try {
     switch (method) {

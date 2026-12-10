@@ -171,14 +171,18 @@ describe('Choose Token: toTokenAmount', () => {
     expect(toTokenAmount('-0.29', AmountType.Fixed, 2, BAL)?.onChain).toBe(0)
   })
 
-  it('Percent keeps its floors, unchanged', () => {
+  it('Percent keeps its floors for whole percents where the old float product was exact', () => {
     // the old rule: a whole percent, floored, then floored again as a share of the balance
     const old = (text: string, balance: number) => Math.floor(balance * (Math.min(100, Math.max(0, Math.floor(Number(text)))) / 100))
-    for (const [text, balance] of [['25', 100], ['0.29', 100], ['57.9', 1000], ['33', 10], ['29', 100], ['100', 5_000_000], ['-5', 100]] as const)
+    for (const [text, balance] of [['25', 100], ['33', 10], ['100', 5_000_000], ['-5', 100]] as const)
       expect(toTokenAmount(text, AmountType.Percent, 2, balance)?.onChain, text).toBe(old(text, balance))
-    expect(toTokenAmount('57.9', AmountType.Percent, 2, 1000)?.onChain).toBe(570)
-    // still the old float floor (29% of 100 → 28): out of #122's scope, which is amounts typed in tokens
-    expect(toTokenAmount('29', AmountType.Percent, 2, 100)?.onChain).toBe(28)
+    // #133: 29% of 100 was 28 (the float product is 28.999…); it is now exactly 29
+    expect(old('29', 100)).toBe(28)
+    expect(toTokenAmount('29', AmountType.Percent, 2, 100)?.onChain).toBe(29)
+    // #133: a fractional percent is no longer floored to a whole one first (57.9% of 1,000 was 570)
+    expect(old('57.9', 1000)).toBe(570)
+    expect(toTokenAmount('57.9', AmountType.Percent, 2, 1000)?.onChain).toBe(579)
+    expect(toTokenAmount('0.29', AmountType.Percent, 2, 100)?.onChain).toBe(0)
   })
 })
 
@@ -194,18 +198,21 @@ describe('Custom List: parseRecipientRows amounts', () => {
   it('drifting amounts are exact, as text or as number cells', async () => {
     expect(await payouts(['0.29', 0.57, '1.13', 4.35], 2)).toEqual({ 1: 29, 2: 57, 3: 113, 4: 435 })
     expect(await payouts(['1.1'], 6)).toEqual({ 1: 1_100_000 })
-    expect(await payouts(['0.28999999999999999', '0.2999999999999999999'], 2)).toEqual({ 1: 28, 2: 29 })
+    // #132: digits past the token's decimals are refused, not floored
+    expect(await payouts(['0.28999999999999999', '0.2999999999999999999', '0.290'], 2)).toEqual({ 3: 29 })
   })
 
-  it('keeps the old cleaning: digits and the first dot', async () => {
-    expect(await payouts(['₳1,000.29', '0.2.9', '..29', '0..29', '12 345', '$0.57 ADA'], 2)).toEqual({ 1: 100_029, 2: 29, 3: 2900, 4: 29, 5: 1_234_500, 6: 57 })
-    // a number cell in exponent form loses its `e-`, as before
-    expect(await payouts([1e-7], 0)).toEqual({ 1: 17 })
+  it('reads the number inside text, and refuses a second dot (#180)', async () => {
+    expect(await payouts(['₳1,000.29', '0.2.9', '..29', '0..29', '12 345', '$0.57 ADA'], 2)).toEqual({ 1: 100_029, 5: 1_234_500, 6: 57 })
+    // #132: a number cell in exponent form is read as its value; with 0 decimals 1e-7 is refused, not paid 17 tokens
+    expect(await payouts([1e-7], 8)).toEqual({ 1: 10 })
+    expect(await payouts([1e-7], 0)).toEqual({})
   })
 
   it('whole numbers and the maximum decimals', async () => {
     expect(await payouts([5, '7'], 0)).toEqual({ 1: 5, 2: 7 })
     expect(await payouts(['0.29'], 15)).toEqual({ 1: 290_000_000_000_000 })
-    expect(await payouts(['1'], 255)).toEqual({ 1: formatTokenAmountToChain(1, 255) })
+    // #132: past a safe integer of base units it's refused (the payout planner takes safe integers only)
+    expect(await payouts(['1'], 255)).toEqual({})
   })
 })

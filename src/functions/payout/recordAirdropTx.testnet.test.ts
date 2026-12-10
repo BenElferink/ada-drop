@@ -1,16 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { NextApiRequest, NextApiResponse } from "next";
-import type {
-  AirdropDetailResponse,
-  AirdropRecipientsResponse,
-  PayoutRecipient,
-} from "@/@types";
+import type { PayoutRecipient } from "@/@types";
 import type { ChainTx, ChainTxUtxo } from "@/functions/backend/chainTx";
 import { decodeShelleyAddress } from "@/functions/backend/decodeShelleyAddress";
 import { callRoute, createTestDb } from "@/db/testing/routeHarness";
+import { testSigner, writeTokenFor } from "@/db/testing/writeTokenWallet";
+import { airdropRecipients, airdrops, airdropTxs, tokens } from "@/db/schema";
 import type { Db } from "@/db/types";
 import { runBatchedPayout } from "./runBatchedPayout";
-import type { PayoutWallet } from "./types";
 import { confirmTxOnChain } from "./confirmTxOnChain";
 import {
   createPreprodWallet,
@@ -18,13 +15,16 @@ import {
   resolveFundingSource,
   sweepWalletsTo,
 } from "./fundWalletFromFaucet";
-import { createPreprodProvider } from "./preprodProvider";
-import { createMeshPreprodProvider, createMeshPreprodWallet } from "./meshTestWallet.testnet";
+import { createPreprodProvider, createPreprodTipSlot } from "./preprodProvider";
+import { TransactionHash } from "@evolution-sdk/evolution";
+import { createPreprodCip30Wallet } from "./preprodCip30Wallet.testnet";
+import { fromEvolutionProtocolParams } from "./protocolParams";
 
-// End to end on Cardano preprod (#54): a real batched payout whose every tx is recorded through
-// the /api/airdrops write routes, verified on-chain (Koios preprod in place of the mainnet chain
-// API), and stored in an in-memory Postgres. Recipients are the payer's own accounts 1..3, swept
-// back afterwards, so a run spends only fees.
+// End to end on Cardano preprod (#54, #135): a real batched payout whose every tx is posted to the
+// /api/airdrops write routes, with Koios preprod in place of the mainnet chain API and an in-memory
+// Postgres. Since #135 the write API records mainnet airdrops only (Previews share the production
+// database), so every preprod write is refused and nothing is stored. Recipients are the payer's
+// own accounts 1..3, swept back afterwards, so a run spends only fees.
 
 type KoiosUtxo = {
   value: string;
@@ -68,14 +68,12 @@ vi.mock("@/functions/backend/airdropTokenRow", () => ({
 }));
 
 import listRoute from "@/pages/api/airdrops";
-import detailRoute from "@/pages/api/airdrops/[airdrop_id]";
-import recipientsRoute from "@/pages/api/airdrops/[airdrop_id]/recipients";
 import txsRoute from "@/pages/api/airdrops/[airdrop_id]/txs";
 import completeRoute from "@/pages/api/airdrops/[airdrop_id]/complete";
 import {
   AirdropRecordError,
+  checkAirdropWriteToken,
   completeAirdropRecord,
-  createAirdropRecord,
   recordAirdropTx,
 } from "@/functions/recordAirdropTx";
 
@@ -89,7 +87,8 @@ const routeFetch: typeof fetch = async (input, init) => {
   if (!m) throw new Error(`unexpected url ${url}`);
   const handler: Handler = !m[1] ? listRoute : m[2] === "txs" ? txsRoute : completeRoute;
   const query: Record<string, string> = m[1] ? { airdrop_id: decodeURIComponent(m[1]) } : {};
-  const r = await callRoute(handler, { method: init?.method, query, body });
+  const authorization = (init?.headers as Record<string, string> | undefined)?.Authorization;
+  const r = await callRoute(handler, { method: init?.method, query, body, headers: authorization ? { authorization } : {} });
   return new Response(JSON.stringify(r.body), { status: r.status, headers: r.headers });
 };
 
@@ -102,23 +101,24 @@ const stakeKeyOf = (address: string) => decodeShelleyAddress(address)?.stakeAddr
 
 describe.skipIf(skip)("payout recording on Cardano preprod", () => {
   let close: () => Promise<void>;
+  let db: Db;
   beforeAll(async () => {
     const t = await createTestDb();
-    currentDb = t.db;
+    currentDb = db = t.db;
     close = t.close;
   });
   afterAll(async () => close?.());
 
-  it("records every batch of a real payout as verified rows, and rejects a false claim", async () => {
+  it("refuses to record a real preprod payout and stores no row (#135)", async () => {
     if (fundingSource.kind === "none") throw new Error(fundingSource.reason);
     console.log(`Chain provider: ${providerName}; verifier: Koios preprod`);
 
     const payer = await getPreprodPayer({ provider, source: fundingSource, minLovelace: 20_000_000 });
     const creatorStakeKey = stakeKeyOf(payer.address);
 
-    // The Mesh builder still under test needs a MeshWallet (same key as the Evolution payer).
-    const meshPayer = await createMeshPreprodWallet(payer.mnemonic, createMeshPreprodProvider());
-    expect(meshPayer.address).toBe(payer.address);
+    // The payer as a CIP-30 wallet, as the browser hands it to the payout.
+    const wallet = await createPreprodCip30Wallet({ mnemonic: payer.mnemonic, keyIndex: 0, provider });
+    expect(wallet.address).toBe(payer.address);
 
     const recipientWallets = [];
     for (const accountIndex of [1, 2, 3]) {
@@ -131,70 +131,58 @@ describe.skipIf(skip)("payout recording on Cardano preprod", () => {
     }));
     expect(new Set([creatorStakeKey, ...recipients.map((r) => r.stakeKey)]).size).toBe(4);
 
-    const options = { fetch: routeFetch };
-    const airdropId = await createAirdropRecord({ creatorStakeKey, tokenId: "lovelace", method: "custom" }, options);
-    const other = await createAirdropRecord({ creatorStakeKey, tokenId: "lovelace", method: "custom" }, options);
-    const recordings: Promise<void>[] = [];
+    // A testnet key's write token is refused outright; a mainnet key's token can't record a testnet payout.
+    const testnetToken = await writeTokenFor(testSigner(5, 0), { site: "localhost:3000" });
+    const mainnetToken = await writeTokenFor(testSigner(5, 1), { site: "localhost:3000" });
+    const refusedToken = await checkAirdropWriteToken(testnetToken.token, { fetch: routeFetch }).catch((e) => e);
+    expect(refusedToken).toMatchObject({ status: 401 });
+    expect(await checkAirdropWriteToken(mainnetToken.token, { fetch: routeFetch })).toMatchObject({ creatorStakeKey: testSigner(5, 1).stakeKey });
+
+    const outcomes: Promise<unknown>[] = [];
     const submitted: string[] = [];
-    let lie: unknown = "not tried";
+    const attempt = (p: Promise<unknown>) => p.then(() => "stored", (error) => error);
 
     try {
       const result = await runBatchedPayout({
-        wallet: meshPayer.wallet as unknown as PayoutWallet,
+        wallet: wallet.api,
         recipients,
         tokenId: "lovelace",
-        batchSize: 2, // 3 recipients → 2 chained txs
         devFee: null,
+        getProtocolParams: async () => fromEvolutionProtocolParams(await provider.getProtocolParameters()),
+        getTipSlot: createPreprodTipSlot(),
+        isTxOnChain: (txHash) => provider.awaitTx(TransactionHash.fromHex(txHash), 2_000, 4_000).catch(() => false),
         confirmTx: (txHash) =>
           confirmTxOnChain(txHash, { provider, postConfirmDelayMs: 8_000, pollIntervalMs: 2_000, timeoutMs: 180_000 }),
         // As in run-payout.tsx: record right after submit, before the tx is confirmed.
         onBatchSubmitted: async ({ txHash, batchRecipients }) => {
           submitted.push(txHash);
           console.log(`Submitted https://preprod.cardanoscan.io/transaction/${txHash}`);
-          if (submitted.length === 1) {
-            // First, a false claim about this real tx (1 lovelace too much) under another airdrop:
-            // answered 202 until the chain has it, then refused.
-            const [first] = batchRecipients;
-            lie = await recordAirdropTx(other, txHash, [{ ...first, quantity: first.quantity + 1 }], options).then(
-              () => "stored",
-              (error) => error,
-            );
-          }
-          recordings.push(recordAirdropTx(airdropId, txHash, batchRecipients, options));
+          outcomes.push(
+            attempt(recordAirdropTx({ id: testnetToken.airdropId, tokenId: "lovelace", method: testnetToken.method }, txHash, batchRecipients, { fetch: routeFetch, writeToken: testnetToken.token })),
+            attempt(recordAirdropTx({ id: mainnetToken.airdropId, tokenId: "lovelace", method: mainnetToken.method }, txHash, batchRecipients, { fetch: routeFetch, writeToken: mainnetToken.token })),
+          );
         },
       });
       expect(result.error).toBeUndefined();
-      await Promise.all(recordings);
-      await completeAirdropRecord(airdropId, options);
+      expect(submitted).toEqual(result.txHashes);
 
-      expect(submitted).toHaveLength(2);
-      const detail = await callRoute<AirdropDetailResponse>(detailRoute, { query: { airdrop_id: airdropId } });
-      expect(detail.status).toBe(200);
-      expect(detail.body).toMatchObject({
-        creatorStakeKey,
-        txCount: 2,
-        recipientCount: 3,
-        totalQty: String(3 * PAYOUT_LOVELACE),
-      });
-      expect(detail.body.txs.map((t) => t.txHash).sort()).toEqual([...submitted].sort());
-      console.log(`GET /api/airdrops/${airdropId} → ${detail.status}\n${JSON.stringify(detail.body, null, 2)}`);
+      const results = await Promise.all(outcomes);
+      for (const [i, outcome] of results.entries()) {
+        console.log(`Record attempt ${i} → ${(outcome as AirdropRecordError).status} ${(outcome as Error).message}`);
+        expect(outcome).toBeInstanceOf(AirdropRecordError);
+        // testnet token: 401 · mainnet token: 400, the claim's testnet stake keys are refused before any chain lookup
+        expect(outcome).toMatchObject(
+          i % 2 === 0
+            ? { status: 401, message: "The write token must be signed by a mainnet stake key" }
+            : { status: 400, message: expect.stringContaining("must be a mainnet stake address") },
+        );
+      }
+      const completed = await attempt(completeAirdropRecord(mainnetToken.airdropId, { fetch: routeFetch, writeToken: mainnetToken.token }));
+      expect(completed).toMatchObject({ status: 409 });
 
-      const stored = await callRoute<AirdropRecipientsResponse>(recipientsRoute, { query: { airdrop_id: airdropId } });
-      expect(stored.body.items.map((i) => i.stakeKey).sort()).toEqual(recipients.map((r) => r.stakeKey).sort());
-
-      // Recording the same tx again changes nothing.
-      await recordAirdropTx(airdropId, submitted[0], result.paidRecipients.filter((r) => r.txHash === submitted[0]), options);
-      const again = await callRoute<AirdropDetailResponse>(detailRoute, { query: { airdrop_id: airdropId } });
-      expect(again.body.txCount).toBe(2);
-
-      // The false claim was refused and stored nothing.
-      console.log(`False claim (1 lovelace too much) on ${submitted[0]} → ${(lie as AirdropRecordError).status} ${(lie as Error).message}`);
-      expect(lie).toBeInstanceOf(AirdropRecordError);
-      expect(lie).toMatchObject({ status: 422 });
-      expect((await callRoute(detailRoute, { query: { airdrop_id: other } })).status).toBe(404); // still unlisted
-
+      for (const table of [airdrops, airdropTxs, airdropRecipients, tokens]) expect(await db.select().from(table)).toEqual([]);
       const listed = await callRoute<{ items: { id: string }[] }>(listRoute);
-      expect(listed.body.items.map((i) => i.id)).toEqual([airdropId]);
+      expect(listed.body.items).toEqual([]);
     } finally {
       const sweep = await sweepWalletsTo(recipientWallets, payer.address, provider);
       if (sweep) {

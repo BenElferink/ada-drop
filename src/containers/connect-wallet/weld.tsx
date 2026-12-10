@@ -3,7 +3,6 @@
 import { useMemo, type FC, type ReactNode } from 'react'
 import { WeldProvider, useExtensions, useWallet } from '@ada-anvil/weld/react'
 import { SUPPORTED_WALLETS, type EnabledWalletApi } from '@ada-anvil/weld'
-import { BrowserWallet } from '@meshsdk/core'
 
 /** Wallet connection: Weld keeps the CIP-30 connection, restores the last wallet on reload (cookies) and refreshes its state. */
 export const WalletProvider: FC<{ children: ReactNode }> = ({ children }) => <WeldProvider updateInterval={30_000}>{children}</WeldProvider>
@@ -34,6 +33,14 @@ interface CatalogWallet {
 }
 
 /**
+ * Install pages the catalog gets wrong. Weld's `nufiSnap` (MetaMask with the NuFi snap) points at
+ * NuFi's store page; the install is MetaMask's own (#158).
+ */
+const WEBSITE_FIXES: Record<string, string> = {
+  nufiSnap: 'https://chromewebstore.google.com/detail/metamask/nkbihfbeogaeaoehlefnkodbefgpgknn',
+}
+
+/**
  * Every supported wallet plus every CIP-30 wallet found on `window.cardano` (also those outside the catalog).
  * Installed wallets come first, then the rest, each A-Z.
  */
@@ -48,7 +55,7 @@ export const mergeWallets = (catalog: CatalogWallet[], extensions: ExtensionLike
   const installedIds = new Set(installed.map((w) => w.id))
   const missing: WalletRow[] = catalog
     .filter((w) => !installedIds.has(w.key))
-    .map((w) => ({ id: w.key, name: w.displayName, icon: w.icon, website: w.website, installed: false }))
+    .map((w) => ({ id: w.key, name: w.displayName, icon: w.icon, website: WEBSITE_FIXES[w.key] ?? w.website, installed: false }))
 
   const byName = (a: WalletRow, b: WalletRow) => a.name.localeCompare(b.name)
   return [...installed.sort(byName), ...missing.sort(byName)]
@@ -73,27 +80,3 @@ export const useCip30Api = (): EnabledWalletApi | undefined => useWallet((s) => 
 
 /** The connected wallet account (`<wallet key>:<stake address>`), or '' while disconnected. */
 export const useOwnerKey = (): string => useWallet((s) => (s.isConnected ? `${s.key}:${s.stakeAddressBech32}` : '')) || ''
-
-let meshWallet: { ownerKey: string; wallet: Promise<BrowserWallet> } | undefined
-
-/**
- * A Mesh `BrowserWallet` on the wallet Weld connected, enabled once per connected account and reused.
- * The wallet is already authorised for this site, so extensions answer without a prompt.
- * Only the Mesh payout builder and the asset lookup need this (until #146, #147).
- */
-export const getMeshWallet = (ownerKey: string): Promise<BrowserWallet> => {
-  if (meshWallet?.ownerKey === ownerKey) return meshWallet.wallet
-  const wallet = BrowserWallet.enable(ownerKey.split(':')[0])
-  const entry = { ownerKey, wallet }
-  meshWallet = entry
-  // a failed enable is not kept: the next call tries again
-  wallet.catch(() => {
-    if (meshWallet === entry) meshWallet = undefined
-  })
-  return wallet
-}
-
-/** Forget the enabled wallet (on disconnect or when another wallet connects). */
-export const dropMeshWallet = (): void => {
-  meshWallet = undefined
-}

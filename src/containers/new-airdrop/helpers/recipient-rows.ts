@@ -1,5 +1,7 @@
 import { StatusType } from '@/@types/status'
-import { toBaseUnits } from './base-units'
+import { readAmountCell } from './amount-cell'
+import { ApiRequestError } from '@/functions/getWithRetry'
+import { CHAIN_API_CONCURRENCY } from '@/constants'
 import type { PayoutRecipient, Wallet } from '@/@types'
 
 export interface RowError {
@@ -14,7 +16,7 @@ export const WALLET_COLUMNS = ['wallet', 'address', 'stakekey', 'stake-key', 'st
 export const AMOUNT_COLUMNS = ['amount']
 
 interface ParseOptions {
-  /** `api.wallet.getData`. */
+  /** The wallet route: rejects with an `ApiRequestError` (400 for an id that isn't a wallet). */
   getWallet: (walletId: string) => Promise<Wallet>
   /** Each problem as it's found, so the step can list them while the file loads. */
   onError?: (error: RowError) => void
@@ -22,7 +24,54 @@ interface ParseOptions {
   onSkip?: (skipped: RowError) => void
   /** After each row: rows done and rows in the sheet. */
   onRow?: (current: number, max: number) => void
+  /** Wallet lookups in flight at once: each is a chain API call, so it stays within its rate limit. */
+  concurrency?: number
 }
+
+type Lookup = { wallet: Wallet; error?: undefined } | { wallet?: undefined; error: unknown }
+
+/** The row's wallet cell: the first wallet column, as the row loop reads it. */
+const walletCellOf = (row: Record<string, any>): string | undefined => {
+  for (const [objKey, keyVal] of Object.entries(row)) {
+    if (WALLET_COLUMNS.includes(objKey?.toString().trim().toLowerCase())) return keyVal?.toString().trim()
+  }
+  return undefined
+}
+
+/**
+ * Looks every row's wallet up ahead of the row loop, `concurrency` at a time and in row order (#184: one at a time
+ * took ~5 min for 600 rows). The loop still reads the rows one by one, so problems and progress come in row order.
+ */
+const lookUpAhead = (rows: Record<string, any>[], getWallet: ParseOptions['getWallet'], concurrency: number): (Promise<Lookup> | undefined)[] => {
+  const cells = rows.map(walletCellOf)
+  const lookups: (Promise<Lookup> | undefined)[] = []
+  let running = 0
+  const queue: (() => void)[] = []
+  const next = () => {
+    if (running >= concurrency) return
+    const start = queue.shift()
+    if (start) start()
+  }
+  cells.forEach((cell, i) => {
+    if (cell === undefined) return
+    lookups[i] = new Promise<Lookup>((resolve) => {
+      queue.push(() => {
+        running++
+        getWallet(cell)
+          .then((wallet) => resolve({ wallet }), (error: unknown) => resolve({ error }))
+          .finally(() => {
+            running--
+            next()
+          })
+      })
+    })
+  })
+  for (let k = 0; k < concurrency; k++) next()
+  return lookups
+}
+
+/** A row whose wallet column isn't a $handle, an address or a stake key. */
+export const INVALID_WALLET_ID = 'Invalid wallet identifier'
 
 /** What a skipped row says in the Upload File step. */
 export const SCRIPT_WALLET_SKIPPED = 'Script wallet, not paid'
@@ -32,7 +81,12 @@ export const SCRIPT_WALLET_SKIPPED = 'Script wallet, not paid'
  * Each row reads the first amount column and the first wallet column it meets. Recipients are the rows with a payout,
  * largest first. A row whose wallet is a script address is never a recipient: it is listed in `skipped` instead.
  */
-export const parseRecipientRows = async (rows: Record<string, any>[], decimals: number, { getWallet, onError, onSkip, onRow }: ParseOptions) => {
+export const parseRecipientRows = async (
+  rows: Record<string, any>[],
+  decimals: number,
+  { getWallet, onError, onSkip, onRow, concurrency = CHAIN_API_CONCURRENCY }: ParseOptions
+) => {
+  const lookups = lookUpAhead(rows, getWallet, Math.max(1, concurrency))
   const payload: PayoutRecipient[] = []
   const errors: RowError[] = []
   const skipped: RowError[] = []
@@ -59,17 +113,12 @@ export const parseRecipientRows = async (rows: Record<string, any>[], decimals: 
         if (AMOUNT_COLUMNS.includes(key) && !detectedKeys['amount']) {
           detectedKeys['amount'] = true
 
-          const cleaned = val
-            .replace(/[^\d.]/g, '') // remove everything except digits and dots
-            .replace(/^\.*/g, '') // remove leading dots
-            .replace(/\.{2,}/g, '.') // collapse multiple dots
-            .replace(/(\..*)\./g, '$1') // keep only the first dot
-          const n = Number(cleaned)
-
-          if (isNaN(n) || n <= 0) {
-            fail({ row: i + 1, type: StatusType.Error, message: 'Amount is invalid', origin: val })
+          // a number cell is read from its value, not its text: `1e-7` used to be cleaned to 17 tokens (#132)
+          const amount = readAmountCell(keyVal, decimals)
+          if (amount.error !== undefined) {
+            fail({ row: i + 1, type: StatusType.Error, message: amount.error, origin: val ?? '' })
           } else {
-            payoutWallet['payout'] = toBaseUnits(cleaned, decimals)
+            payoutWallet['payout'] = amount.units
           }
         }
 
@@ -77,7 +126,9 @@ export const parseRecipientRows = async (rows: Record<string, any>[], decimals: 
           detectedKeys['wallet'] = true
 
           try {
-            const { stakeKey, addresses } = await getWallet(val)
+            const lookup = await lookups[i]!
+            if (lookup.error !== undefined || !lookup.wallet) throw lookup.error
+            const { stakeKey, addresses } = lookup.wallet
 
             if (addresses[0].address.indexOf('addr1') !== 0) {
               fail({ row: i + 1, type: StatusType.Error, message: 'Address is not on Cardano', origin: addresses[0].address })
@@ -93,13 +144,10 @@ export const parseRecipientRows = async (rows: Record<string, any>[], decimals: 
               payoutWallet['stakeKey'] = stakeKey
             }
           } catch (error: any) {
+            // the wallet route answers 400 only for an id that isn't a wallet: decided by status, never the text
+            const invalidId = error instanceof ApiRequestError && error.status === 400
             const errMsg = error?.response?.data || error?.message || error?.toString() || 'UNKNOWN ERROR'
-            fail({
-              row: i + 1,
-              type: StatusType.Error,
-              message: errMsg.includes('provide a valid wallet') ? 'Invalid wallet identifier' : errMsg,
-              origin: val,
-            })
+            fail({ row: i + 1, type: StatusType.Error, message: invalidId ? INVALID_WALLET_ID : String(errMsg), origin: val })
           }
         }
       }
@@ -121,5 +169,26 @@ export const parseRecipientRows = async (rows: Record<string, any>[], decimals: 
     onRow?.(i + 1, rows.length)
   }
 
-  return { recipients: payload.filter(({ payout }) => !!payout).sort((a, b) => b.payout - a.payout), errors, skipped }
+  return { recipients: mergeByStakeKey(payload.filter(({ payout }) => !!payout)).sort((a, b) => b.payout - a.payout), errors, skipped }
+}
+
+/**
+ * One recipient per stake key: rows for the same wallet are paid once, with their amounts added (the
+ * payout planner refuses a stake key listed twice). The first row's address is kept. Rows without a
+ * stake key (they carry a problem that blocks the step) are left as they are.
+ */
+export const mergeByStakeKey = (recipients: PayoutRecipient[]): PayoutRecipient[] => {
+  const byKey = new Map<string, PayoutRecipient>()
+  const out: PayoutRecipient[] = []
+  for (const r of recipients) {
+    const first = r.stakeKey ? byKey.get(r.stakeKey) : undefined
+    if (first) {
+      first.payout += r.payout
+      continue
+    }
+    const copy = { ...r }
+    if (r.stakeKey) byKey.set(r.stakeKey, copy)
+    out.push(copy)
+  }
+  return out
 }

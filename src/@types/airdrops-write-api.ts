@@ -1,11 +1,12 @@
+import type { AirdropMethodCode } from './airdrops-api'
+
 // Request and response shapes of the /api/airdrops write routes (#54). Quantities are on-chain base
 // units as decimal strings. Errors are `ApiErrorResponse` (`{ error }`).
 
-import type { AirdropMethodCode } from './airdrops-api'
-
 /**
  * `code` on a write route's error body, for errors a retry can't fix.
- * `db_unavailable`: 503 because the server has no database configured.
+ * `db_unavailable`: 503 because the server has no database configured, or its database lacks a
+ * migration the write routes need.
  */
 export type AirdropWriteErrorCode = 'db_unavailable'
 
@@ -14,20 +15,19 @@ export interface AirdropWriteErrorResponse {
   code?: AirdropWriteErrorCode
 }
 
-/** POST /api/airdrops */
-export interface AirdropCreateRequest {
+/**
+ * POST /api/airdrops with `Authorization: Bearer <write token>` → 200: the token is valid for this
+ * stake key's airdrops until `expiresAt` (ISO time). Stores nothing.
+ */
+export interface AirdropWriteTokenResponse {
   creatorStakeKey: string
-  tokenId: string // 'lovelace' or policy id + hex asset name
-  method: AirdropMethodCode | null
+  expiresAt: string
 }
 
-/** POST /api/airdrops → 201 */
-export interface AirdropCreatedResponse {
-  id: string
-}
-
-/** POST /api/airdrops/:id/txs */
+/** POST /api/airdrops/:id/txs, with the creator's write token */
 export interface AirdropTxRecordRequest {
+  tokenId: string
+  method: AirdropMethodCode | null
   txHash: string
   recipients: { stakeKey: string; qty: string }[]
 }

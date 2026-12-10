@@ -1,7 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from 'next'
 import type { AirdropListResponse } from '@/@types'
 import { limitParam, queryParam, readRoute } from '@/db/api'
-import { createAirdropRoute } from '@/db/handlers/airdropWrites'
+import { checkWriteTokenRoute } from '@/db/handlers/airdropWrites'
 import { listAirdrops } from '@/db/queries/airdrops'
 
 export const config = {
@@ -21,9 +21,9 @@ const list = readRoute<AirdropListResponse>(async (db, req, res) => {
   res.status(200).json(page)
 })
 
-// POST /api/airdrops → creates a pending airdrop (#54)
+// POST /api/airdrops → checks the creator's write token (#135); stores nothing
 const handler = (req: NextApiRequest, res: NextApiResponse) => {
-  if (req.method === 'POST') return createAirdropRoute(req, res)
+  if (req.method === 'POST') return checkWriteTokenRoute(req, res)
   if (req.method !== 'GET') {
     res.setHeader('Allow', 'GET, POST')
     res.setHeader('Cache-Control', 'no-store')

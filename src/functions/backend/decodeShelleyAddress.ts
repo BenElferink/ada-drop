@@ -54,3 +54,21 @@ export const decodeShelleyAddress = (address: string): DecodedShelleyAddress | n
     isScript,
   }
 }
+
+/**
+ * The network id of a Shelley-era bech32 address ('addr…' / 'addr_test…': base, pointer or
+ * enterprise), from its header. Null for anything else (Byron, reward, malformed).
+ */
+export const shelleyAddressNetworkId = (address: string): number | null => {
+  try {
+    const { prefix, words } = bech32.decode(address, BECH32_LIMIT)
+    if (prefix !== 'addr' && prefix !== 'addr_test') return null
+    const header = bech32.fromWords(words)[0]
+    if (header === undefined || header >> 4 > 0b0111) return null
+    const networkId = header & 0x0f
+    // The prefix and the header must agree (CIP-19).
+    return (prefix === 'addr') === (networkId === 1) ? networkId : null
+  } catch {
+    return null
+  }
+}

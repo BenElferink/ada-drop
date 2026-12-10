@@ -71,4 +71,6 @@ export interface BlacklistSettings {
 
 export interface AirdropSettings extends TokenSelectionSettings, PolicySettings, DelegatorSettings, DrepSettings, BlacklistSettings {
   airdropMethod: AirdropMethodType
+  /** The connected known wallet's own setup was chosen on the Airdrop Method step: its LP farmers are paid too (#187). */
+  knownSetup?: boolean
 }

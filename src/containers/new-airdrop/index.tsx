@@ -1,6 +1,8 @@
 import React, { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { useConnectedWalletKey } from '@/containers/connect-wallet/weld'
+import { useConnectedWalletKey, useStakeKey } from '@/containers/connect-wallet/weld'
+import { useWalletDrawer } from '@/containers/connect-wallet/store'
+import { forgetWalletProof, MIN_TOKEN_LIFE_MS, walletProofState } from '@/containers/connect-wallet/write-token'
 import { useKeyDown } from '@/hooks/useKeyDown'
 import { INIT_AIRDROP_SETTINGS } from '@/constants'
 import { HoldersJourney } from './journeys/holders'
@@ -15,12 +17,13 @@ import { Button as UiButton, Dialog, IconButton, CloseIcon, Stepper, cn, useThem
 import { createModalHandlers } from '@/ui/use-modal'
 import { FooterSlotProvider, SummaryLayout } from './summary-panel'
 import { UNPICKED_STEPS, flowOf, isBackLocked } from './flows'
-import { BeforeYouStart } from './before-you-start'
-import { isUnfrackPromptSkipped } from './helpers/unfrack-reminder'
 import { createStepGuard } from './helpers/step-guard'
+import { usePayoutRunning } from './helpers/payout-running'
+import { retryPendingHistory } from './helpers/payout-history'
+import { knownSetupFor, knownSetupSettings } from './helpers/known-setup'
 
 interface NewAirdropProps {
-  /** The button that opens the flow; `start` opens the Unfrack prompt, or the flow when that is remembered as ignored. The caller checks the wallet. */
+  /** The button that opens the flow; `start` opens it. The caller checks the wallet. */
   renderTrigger: (start: () => void) => ReactNode
   /** Called after "Finish". */
   onFinished?: () => void
@@ -33,15 +36,39 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
   useConnectedWalletKey()
 
   const [isOpen, setIsOpen] = useState(false)
-  const toggleIsOpen = () => setIsOpen((prev) => !prev)
 
+  // While a payout sends, closing the modal wouldn't stop it: Cancel, Escape and the scrim say so
+  // instead of closing, and the cancel dialog can't be open (#155)
+  const payoutRunning = usePayoutRunning()
+  const [isRunningNoticeOpen, setIsRunningNoticeOpen] = useState(false)
   const [isWarningOpen, setIsWarningOpen] = useState(false)
   const toggleIsWarningOpen = () => setIsWarningOpen((prev) => !prev)
+  const requestClose = () => (payoutRunning ? setIsRunningNoticeOpen(true) : setIsWarningOpen(true))
+  // a run starting or ending closes both dialogs
+  const [wasRunning, setWasRunning] = useState(payoutRunning)
+  if (wasRunning !== payoutRunning) {
+    setWasRunning(payoutRunning)
+    setIsWarningOpen(false)
+    setIsRunningNoticeOpen(false)
+  }
 
-  const [isUnfrackOpen, setIsUnfrackOpen] = useState(false)
-  const toggleIsUnfrackOpen = () => setIsUnfrackOpen((prev) => !prev)
-  // "Remember for 30 days" opens the flow directly
-  const start = () => (isUnfrackPromptSkipped() ? setIsOpen(true) : toggleIsUnfrackOpen())
+  // airdrop history a finished payout couldn't record yet (#155)
+  useEffect(() => {
+    void retryPendingHistory()
+  }, [])
+
+  // The airdrop history needs the wallet's proof for the whole payout: one that expires within the
+  // hour is signed again first, through connect (#135).
+  const stakeKey = useStakeKey()
+  const requestReconnect = useWalletDrawer((s) => s.requestReconnect)
+  const start = () => {
+    if (stakeKey && walletProofState(stakeKey, { minLifeMs: MIN_TOKEN_LIFE_MS }) === 'missing') {
+      forgetWalletProof(stakeKey)
+      requestReconnect("Your wallet's confirmation expires within the hour. Connect again and sign it, then start the airdrop.")
+      return
+    }
+    setIsOpen(true)
+  }
 
   const [step, setStep] = useState(1)
   const incrementStep = () => setStep((prev) => prev + 1)
@@ -74,6 +101,7 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
   // "Yes" in the cancel dialog
   const handleClose = () => {
     setIsWarningOpen(false)
+    if (payoutRunning) return setIsRunningNoticeOpen(true)
     resetAndClose()
   }
 
@@ -129,23 +157,28 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
   }
 
   // Step 1: a method card starts its flow at once, from fresh settings (what "Next" does there)
-  const onPick = (airdropMethod: AirdropMethodType) => {
+  const startFlow = (fresh: AirdropSettings) => {
     if (!stepGuard.hold()) return
 
-    setSettings({ ...deepClone<AirdropSettings>(INIT_AIRDROP_SETTINGS), airdropMethod })
+    setSettings(fresh)
     setPayoutRecipients([])
     setSnapshotStarted(false)
     incrementStep()
   }
+  const onPick = (airdropMethod: AirdropMethodType) => startFlow({ ...deepClone<AirdropSettings>(INIT_AIRDROP_SETTINGS), airdropMethod })
+
+  // a known wallet's own setup is offered on step 1 and applies only when picked (#187)
+  const knownSetup = useMemo(() => knownSetupFor(stakeKey), [stakeKey])
+  const onPickKnown = () => knownSetup && startFlow(knownSetupSettings(knownSetup))
 
   // Enter confirms the cancel dialog (registered before "Next", same order as before)
   useKeyDown({ active: isWarningOpen, key: 'Enter' }, handleClose)
   useKeyDown({ active: isOpen, key: 'Enter' }, onNext)
-  useKeyDown({ active: isOpen && !isWarningOpen, key: 'Escape' }, toggleIsWarningOpen)
+  useKeyDown({ active: isOpen && !isWarningOpen && !isRunningNoticeOpen, key: 'Escape' }, requestClose)
 
   // only a press that starts and ends on the scrim asks to cancel (not a text selection dragged out of an input)
   const pressedScrim = useRef(false)
-  const scrimHandlers = () => createModalHandlers({ open: isOpen, dismissible: true, onClose: toggleIsWarningOpen }, pressedScrim)
+  const scrimHandlers = () => createModalHandlers({ open: isOpen, dismissible: true, onClose: requestClose }, pressedScrim)
 
   const currentStepIndex = Math.max(
     0,
@@ -181,8 +214,13 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
                     <span className='font-mono text-accent'>{String(step).padStart(2, '0')}</span> {stepData[currentStepIndex]?.title}
                   </span>
                   <span className='flex-1' />
-                  {step > 1 && <span className='text-xs text-muted max-lg:hidden'>{settings.airdropMethod}</span>}
-                  <IconButton aria-label='Cancel airdrop' size='sm' variant='ghost' className='border border-line' onClick={toggleIsWarningOpen}>
+                  {step > 1 && (
+                    <span className='text-xs text-muted max-lg:hidden'>
+                      {settings.airdropMethod}
+                      {settings.knownSetup && knownSetup ? ` · ${knownSetup.name} setup` : ''}
+                    </span>
+                  )}
+                  <IconButton aria-label='Cancel airdrop' size='sm' variant='ghost' className='border border-line' onClick={requestClose}>
                     <CloseIcon />
                   </IconButton>
                 </div>
@@ -191,7 +229,7 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
                 <SummaryLayout>
                   <div className='mx-auto flex w-full max-w-[680px] flex-col items-center gap-4'>
                     {step === 1 ? (
-                      <AirdropMethod ref={formRef} defaultData={settings} onPick={onPick} />
+                      <AirdropMethod ref={formRef} defaultData={settings} onPick={onPick} knownSetup={knownSetup} onPickKnown={onPickKnown} />
                     ) : settings.airdropMethod === AirdropMethodType.Holders ? (
                       <HoldersJourney
                         ref={formRef}
@@ -232,7 +270,7 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
                 </SummaryLayout>
 
                 <div className='flex min-h-[60px] shrink-0 items-center gap-2.5 border-t border-line px-[18px] py-3 max-sm:flex-wrap'>
-                  <UiButton size='lg' variant='ghost' onClick={toggleIsWarningOpen}>
+                  <UiButton size='lg' variant='ghost' onClick={requestClose}>
                     Cancel
                   </UiButton>
                   {/* on phones a step's line and action take their own row above Cancel / Finish */}
@@ -279,15 +317,25 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
         >
           <p className='text-muted'>Are you sure you want to cancel this airdrop?</p>
         </Dialog>
-
-        <BeforeYouStart
-          open={isUnfrackOpen}
-          onClose={toggleIsUnfrackOpen}
-          onIgnore={() => {
-            toggleIsUnfrackOpen()
-            toggleIsOpen()
-          }}
-        />
+        <Dialog
+          open={isRunningNoticeOpen}
+          onClose={() => setIsRunningNoticeOpen(false)}
+          size='sm'
+          title='The payout is still sending'
+          footer={
+            <>
+              <span className='flex-1' />
+              <UiButton size='lg' variant='primary' onClick={() => setIsRunningNoticeOpen(false)}>
+                Keep open
+              </UiButton>
+            </>
+          }
+        >
+          <p className='text-muted'>
+            Closing this window now wouldn&apos;t stop it: transactions would keep going out, out of sight. Keep it open until the payout shows Done. To
+            stop it, decline the next request in your wallet.
+          </p>
+        </Dialog>
       </div>
     </Fragment>
   )

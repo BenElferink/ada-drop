@@ -1,7 +1,8 @@
 import type { NextApiRequest, NextApiResponse } from 'next'
 import blockfrost from '@/utils/blockfrost'
-import { CHAIN_NOT_FOUND_MESSAGE, isChainNotFound, isChainRateLimited, CHAIN_BUSY_RETRY_AFTER_SECONDS, CHAIN_BUSY_MESSAGE } from '@/functions/backend/chainError'
+import { CHAIN_NOT_FOUND_HEADER, CHAIN_NOT_FOUND_MESSAGE, isChainNotFound, isChainRateLimited, CHAIN_BUSY_RETRY_AFTER_SECONDS, CHAIN_BUSY_MESSAGE } from '@/functions/backend/chainError'
 import type { Transaction, Utxo } from '@/@types'
+import { isTxHash } from '@/functions/backend/routeIds'
 
 export const config = {
   maxDuration: 300,
@@ -21,7 +22,7 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<Transaction>) =
   const transactionId = query.transaction_id?.toString()
   const withUtxos = !!query.with_utxos && query.with_utxos == 'true'
 
-  if (!transactionId) return res.status(400).end()
+  if (!transactionId || !isTxHash(transactionId)) return res.status(400).end('Invalid transaction hash')
 
   try {
     switch (method) {
@@ -83,12 +84,15 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<Transaction>) =
       }
     }
   } catch (error: any) {
-    console.error(error)
-
-    // The client's confirmation polling retries on exactly this 404 text
+    // Not in a block (yet): the expected answer while a payout polls for its confirmation, so nothing is logged (#184).
+    // Payout code decides on the status and this header, never the text.
     if (isChainNotFound(error)) {
+      res.setHeader(CHAIN_NOT_FOUND_HEADER, '1')
+      res.setHeader('Cache-Control', 'no-store')
       return res.status(404).end(`${CHAIN_NOT_FOUND_MESSAGE} ${transactionId}`)
     }
+
+    console.error(error)
 
     // Rate limited even after our paced retries: tell the browser to wait and retry, not abort
     if (isChainRateLimited(error)) {

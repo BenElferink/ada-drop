@@ -7,6 +7,7 @@ import { getPolicyHoldings, pageByStakeKey, summarizePolicyHolders } from '@/fun
 import type { DecodedShelleyAddress } from '@/functions/backend/decodeShelleyAddress'
 import { CHAIN_BUSY_MESSAGE, CHAIN_BUSY_RETRY_AFTER_SECONDS, isChainNotFoundOrInvalid, isChainRateLimited } from '@/functions/backend/chainError'
 import type { PolicyHolders, TokenId } from '@/@types'
+import { allowChainRead } from '@/db/readLimit'
 
 export const config = {
   maxDuration: 300,
@@ -73,6 +74,8 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<PolicyHolders>)
     res.setHeader('Allow', 'GET')
     return res.status(405).end()
   }
+
+  if (!(await allowChainRead(req, res, 'policy-holders'))) return
 
   if (!isKupoEnabled()) return res.status(501).end(POLICY_SCAN_UNAVAILABLE)
 

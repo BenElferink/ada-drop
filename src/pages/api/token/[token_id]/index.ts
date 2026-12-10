@@ -1,6 +1,7 @@
 import type { NextApiRequest, NextApiResponse } from 'next'
 import type { PopulatedToken } from '@/@types'
 import populateToken from '@/functions/backend/populateToken'
+import { isTokenRouteId } from '@/functions/backend/routeIds'
 import { isChainNotFoundOrInvalid, isChainRateLimited, CHAIN_BUSY_RETRY_AFTER_SECONDS, CHAIN_BUSY_MESSAGE } from '@/functions/backend/chainError'
 
 export const config = {
@@ -21,7 +22,7 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<PopulatedToken>
   const tokenId = query.token_id?.toString()
   const populateMintTx = !!query.populate_mint_tx && query.populate_mint_tx == 'true'
 
-  if (!tokenId) return res.status(400).end()
+  if (!tokenId || !isTokenRouteId(tokenId)) return res.status(400).end('Invalid token id')
 
   try {
     switch (method) {

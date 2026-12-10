@@ -1,10 +1,8 @@
 'use client'
 
-import type { Ref } from 'react'
+import { useCallback, useEffect, useState, type ReactNode, type Ref } from 'react'
 import { useStakeKey } from '@/containers/connect-wallet/weld'
 import { ConnectWallet } from '@/containers/connect-wallet'
-import { NewAirdrop } from '@/containers/new-airdrop'
-import { useChainLoad } from '@/hooks/useChainLoad'
 import { useEpochInfo } from '@/hooks/useEpochInfo'
 import { TITLE } from '@/constants'
 import { CardanoLogo } from '@/icons/cardano-logo'
@@ -22,19 +20,10 @@ interface Props {
 const percent = (n: number) => n.toFixed(1)
 
 const ChainReadout = () => {
-  const { chainLoad, loading: loadingChain } = useChainLoad()
   const { epochInfo, loading: loadingEpoch } = useEpochInfo()
 
   return (
     <span className='flex items-center gap-3 font-mono text-xs whitespace-nowrap text-muted max-xl:hidden'>
-      {loadingChain ? (
-        <Skeleton className='h-3 w-[26ch]' />
-      ) : !chainLoad.load5m ? null : (
-        <span className='flex items-center gap-1.5' title='Cardano chain load: 5 minutes · 1 hour · 24 hours'>
-          <span className={`size-1.5 rounded-full ${chainLoad.load5m <= 50 ? 'bg-ok' : chainLoad.load5m <= 75 ? 'bg-warn' : 'bg-danger'}`} />
-          load {percent(chainLoad.load5m)} · {percent(chainLoad.load1h)} · {percent(chainLoad.load24h)}%
-        </span>
-      )}
       {loadingEpoch ? (
         // same box as the readout: a line of text, then the bar
         <span role='status' aria-label='Loading epoch' className='flex w-[9ch] flex-col gap-1'>
@@ -50,6 +39,76 @@ const ChainReadout = () => {
         </span>
       )}
     </span>
+  )
+}
+
+type NewAirdropProps = Parameters<typeof import('@/containers/new-airdrop').NewAirdrop>[0]
+type NewAirdropComponent = (props: NewAirdropProps) => ReactNode
+
+// The flow (and the payout SDK it pulls in) is its own chunk: fetched once the page is idle, or on the first click.
+let newAirdropModule: Promise<NewAirdropComponent> | null = null
+const loadNewAirdrop = () => {
+  newAirdropModule ??= import('@/containers/new-airdrop').then((m) => m.NewAirdrop as NewAirdropComponent)
+  // a failed fetch (e.g. a deploy replaced the chunk) can be retried by the next click
+  newAirdropModule.catch(() => (newAirdropModule = null))
+  return newAirdropModule
+}
+
+/** Calls `start` once, after mount: opens the flow for the click that loaded it. No `start` (wallet gone): just clears the request. */
+const StartOnMount = ({ start, onStarted }: { start?: () => void; onStarted: () => void }) => {
+  useEffect(() => {
+    start?.()
+    onStarted()
+  }, [start, onStarted])
+  return null
+}
+
+/**
+ * `NewAirdrop`, loaded on demand. The trigger is rendered here, once, so loading never remounts it; a click before the
+ * flow has loaded loads it, then opens it (unless the wallet disconnected meanwhile).
+ */
+const LazyNewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
+  const connected = !!useStakeKey()
+  const [Flow, setFlow] = useState<NewAirdropComponent | null>(null)
+  const [openRequested, setOpenRequested] = useState(false)
+
+  const load = useCallback(
+    (onClick: boolean) =>
+      loadNewAirdrop().then(
+        (component) => setFlow(() => component),
+        () => {
+          // the idle prefetch fails quietly; a click says why nothing opened
+          if (!onClick) return
+          setOpenRequested(false)
+          toast({ title: 'Could not load the airdrop flow. Check your connection and try again.', tone: 'danger' })
+        }
+      ),
+    []
+  )
+
+  useEffect(() => {
+    const idle = window.requestIdleCallback ?? ((cb: () => void) => window.setTimeout(cb, 1_500))
+    const cancel = window.cancelIdleCallback ?? window.clearTimeout
+    const id = idle(() => void load(false))
+    return () => cancel(id)
+  }, [load])
+
+  const onStarted = useCallback(() => setOpenRequested(false), [])
+  const requestOpen = () => {
+    setOpenRequested(true)
+    void load(true)
+  }
+
+  return (
+    <>
+      {renderTrigger(requestOpen)}
+      {Flow && (
+        <Flow
+          onFinished={onFinished}
+          renderTrigger={(start) => openRequested && <StartOnMount start={connected ? start : undefined} onStarted={onStarted} />}
+        />
+      )}
+    </>
   )
 }
 
@@ -77,7 +136,7 @@ export const TopBar = ({ search, onSearch, searchRef, newRef, onAirdropFinished 
         </div>
       </div>
 
-      <NewAirdrop
+      <LazyNewAirdrop
         onFinished={onAirdropFinished}
         renderTrigger={(start) => (
           <div className='console contents'>

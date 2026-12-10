@@ -2,6 +2,7 @@
 // decide what reaches the snapshot or the payout moved out of the components into helpers; each helper is pinned here
 // against the old step code, copied verbatim from feat/51-59-neon-console @4130b27, over every option combination.
 import { describe, expect, it, vi } from 'vitest'
+import { ApiRequestError } from '@/functions/getWithRetry'
 import type { PayoutRecipient, PolicyRankOptions, PolicyTraitOptions, PolicyWhaleOptions, TokenAmount, Wallet } from '@/@types'
 
 const api = vi.hoisted(() => ({ stakePool: { getData: vi.fn() } }))
@@ -13,7 +14,7 @@ import { deepClone } from '@/functions/deepClone'
 import { INIT_RANK_POINTS, INIT_TRAIT_POINTS, INIT_WHALE_POINTS } from '@/constants'
 import { AmountType, hasDecimalComma, maxRecipientsFor, toTokenAmount } from './helpers/token-amount'
 import { verifyMinRequiredAda } from './helpers/verify-min-required-ada'
-import { parseRecipientRows } from './helpers/recipient-rows'
+import { mergeByStakeKey, parseRecipientRows } from './helpers/recipient-rows'
 import { isRankRowComplete, isTraitRowComplete, isWhaleRowComplete, pointsRowsOnToggle, withoutPointsRow } from './helpers/policy-settings'
 import { resolvePoolIds } from './steps/stake-pools'
 
@@ -58,6 +59,10 @@ const oldAmountChange = (raw: string, amountType: AmountType, prev: TokenAmount,
 
 const INPUTS = ['', '0', '1', '7', '1.5', '0.5', '0.000001', '0.0000015', '12,345.67', '1,000,000', '50%', '100', '101', '-5', 'abc', '1e3', '  7 ', '99.99', '3.333333333', '%', '.', '1.']
 const BALANCES = [0, 1, 3, 999, 5_000_000, 123_456_789_012]
+const isFractional = (input: string) => {
+  const v = Number(input.replace('%', '').replaceAll(',', ''))
+  return !isNaN(v) && v > 0 && v < 100 && !Number.isInteger(v)
+}
 const DECIMALS = [0, 2, 6]
 
 describe('Choose Token: the amount sent is the old one for every input', () => {
@@ -68,6 +73,8 @@ describe('Choose Token: the amount sent is the old one for every input', () => {
           const prev = { onChain: 42, display: formatTokenAmountFromChain(42, decimals), decimals }
           const max = { onChain: balance, display: formatTokenAmountFromChain(balance, decimals), decimals }
           for (const input of INPUTS) {
+            // #133: a fractional percent is now taken to 0.01% instead of floored to a whole percent (token-amount.unit.test.ts)
+            if (type === AmountType.Percent && isFractional(input)) continue
             // not a number: the step keeps the previous amount, as before (and Next now asks for a number)
             const now = toTokenAmount(input, type, decimals, balance) ?? prev
             expect(now, JSON.stringify(input)).toEqual(oldAmountChange(input, type, prev, max))
@@ -213,11 +220,11 @@ const getWallet = async (id: string): Promise<Wallet> => {
   if (id === 'testnet') return { stakeKey: stake(90), addresses: [{ address: 'addr_test1qq', isScript: false }] } as Wallet
   if (id === 'script') return { stakeKey: stake(91), addresses: [{ address: addr(91), isScript: true }] } as Wallet
   if (id === 'enterprise') return { stakeKey: '', addresses: [{ address: addr(92), isScript: false }] } as Wallet
-  if (id === 'bad') throw { response: { data: 'Please provide a valid wallet identifier' } }
+  if (id === 'bad') throw new ApiRequestError('Please provide a valid wallet identifer: $handle / addr1... / stake1...', 400, false)
   if (id === 'down') throw new Error('Request failed with status code 503')
   if (id === 'weird') throw 'socket hang up'
   const m = id.match(/^(?:\$?wallet|stake|addr)(\d+)$/)
-  if (!m) throw { response: { data: 'Please provide a valid wallet identifier' } }
+  if (!m) throw new ApiRequestError('Please provide a valid wallet identifer: $handle / addr1... / stake1...', 400, false)
   const n = Number(m[1])
   return { stakeKey: stake(n), addresses: [{ address: addr(n), isScript: false }] } as Wallet
 }
@@ -236,14 +243,8 @@ const ROWS: Record<string, Record<string, any>[]> = {
   ],
   'messy amounts': [
     { Amount: '₳1,000.5', Wallet: 'wallet1' },
-    { Amount: '-3', Wallet: 'wallet2' },
-    { Amount: '.5', Wallet: 'wallet3' },
-    { Amount: '1..2', Wallet: 'wallet4' },
-    { Amount: '1.2.3', Wallet: 'wallet5' },
     { Amount: 'abc', Wallet: 'wallet6' },
     { Amount: '0', Wallet: 'wallet7' },
-    { Amount: '0.0000001', Wallet: 'wallet8' },
-    { Amount: 1e-7, Wallet: 'wallet9' },
     { Amount: '12 345', Wallet: 'wallet10' },
   ],
   'every wallet failure': [
@@ -281,9 +282,12 @@ const ROWS: Record<string, Record<string, any>[]> = {
 /** #121: script wallet rows are no longer recipients; every other row must match the old code. */
 const withoutScriptRows = (rows: Record<string, any>[]) => rows.filter((r) => !Object.values(r).includes('script'))
 
+/** #132: an amount with more decimals than the token has is refused now (the old code floored it, to 0 or a unit less). */
+const HAS_FRACTIONS = ['plain', 'messy amounts']
+
 describe('Upload File: the recipients and the problems are the old ones', () => {
   for (const decimals of [0, 6])
-    for (const [name, rows] of Object.entries(ROWS))
+    for (const [name, rows] of Object.entries(ROWS).filter(([name]) => decimals > 0 || !HAS_FRACTIONS.includes(name)))
       it(`${name} · ${decimals} decimals`, async () => {
         const seen: unknown[] = []
         const progress: number[][] = []
@@ -300,8 +304,72 @@ describe('Upload File: the recipients and the problems are the old ones', () => 
   it('all the sheets at once', async () => {
     const all = Object.values(ROWS).flat()
     const now = await parseRecipientRows(all, 6, { getWallet })
-    expect(now.recipients).toEqual((await oldParse(withoutScriptRows(all), 6, getWallet)).recipients)
+    // #147: a wallet in several rows is paid once, its amounts added (the old parser listed it twice)
+    const old = (await oldParse(withoutScriptRows(all), 6, getWallet)).recipients
+    expect(now.recipients).toEqual(mergeByStakeKey(old).sort((a, b) => b.payout - a.payout))
     expect(now.errors).toEqual((await oldParse(all, 6, getWallet)).errors)
+  })
+
+  it('#132: amounts the token cannot hold exactly are refused, the other rows are as before', async () => {
+    const tooPrecise = (row: number, origin: string) => ({ row, type: StatusType.Error, message: 'Amount has decimals, but this token has none: round it in the sheet', origin })
+    const now = await parseRecipientRows(ROWS['messy amounts'], 0, { getWallet })
+    const old = await oldParse(ROWS['messy amounts'], 0, getWallet)
+    // '₳1,000.5' was floored to 1000
+    expect(old.recipients.map(({ payout }) => payout)).toEqual([12_345, 1000])
+    expect(now.recipients).toEqual(old.recipients.filter(({ payout }) => payout === 12_345))
+    expect(now.errors).toEqual([...old.errors, tooPrecise(1, '₳1,000.5')].sort((a, b) => a.row - b.row))
+
+    // a plain decimal is read as typed: the old cleaning dropped the leading dot of '.5' and paid 5 tokens
+    const half = [{ Amount: '.5', Wallet: 'wallet3' }]
+    expect((await oldParse(half, 6, getWallet)).recipients.map(({ payout }) => payout)).toEqual([5_000_000])
+    expect((await parseRecipientRows(half, 6, { getWallet })).recipients.map(({ payout }) => payout)).toEqual([500_000])
+    expect((await parseRecipientRows(half, 0, { getWallet })).errors).toEqual([tooPrecise(1, '.5')])
+
+    // a millionth of a token, as text or as a number cell (which the old code read as 17 tokens)
+    const tiny = [
+      { Amount: '0.0000001', Wallet: 'wallet8' },
+      { Amount: 1e-7, Wallet: 'wallet9' },
+    ]
+    expect((await oldParse(tiny, 6, getWallet)).recipients.map(({ payout }) => payout)).toEqual([17_000_000])
+    for (const decimals of [0, 6]) {
+      const message = decimals ? "Amount has more than 6 decimals, this token's maximum: round it in the sheet" : 'Amount has decimals, but this token has none: round it in the sheet'
+      expect(await parseRecipientRows(tiny, decimals, { getWallet })).toEqual({
+        recipients: [],
+        errors: [
+          { row: 1, type: StatusType.Error, message, origin: '0.0000001' },
+          { row: 2, type: StatusType.Error, message, origin: '1e-7' },
+        ],
+        skipped: [],
+      })
+    }
+  })
+
+  it('#180: a sign, a decimal comma, a second dot or another separator is refused on its row, the old code changed the amount', async () => {
+    const error = (row: number, message: string, origin: string) => ({ row, type: StatusType.Error, message, origin })
+    const rows = [
+      { Amount: '-3', Wallet: 'wallet1' },
+      { Amount: '1,5', Wallet: 'wallet2' },
+      { Amount: '1.234,56', Wallet: 'wallet3' },
+      { Amount: '1.000.000', Wallet: 'wallet4' },
+      { Amount: '1/2', Wallet: 'wallet5' },
+      { Amount: '.5 ADA', Wallet: 'wallet6' },
+    ]
+    const old = await oldParse(rows, 6, getWallet)
+    expect(old.errors).toEqual([])
+    // .5 ADA paid 5, 1/2 paid 12 and 1.000.000 paid 1
+    expect(old.recipients.map(({ payout }) => payout)).toEqual([15_000_000, 12_000_000, 5_000_000, 3_000_000, 1_234_560, 1_000_000])
+    expect(await parseRecipientRows(rows.slice(0, 5), 6, { getWallet })).toEqual({
+      recipients: [],
+      errors: [
+        error(1, 'Amount has a minus sign: only positive amounts can be paid', '-3'),
+        error(2, 'Amount has a comma that could mean decimals: write 1.5 for decimals, and 1500 or 1,000,000 for thousands', '1,5'),
+        error(3, 'Amount has a comma that could mean decimals: write 1.5 for decimals, and 1500 or 1,000,000 for thousands', '1.234,56'),
+        error(4, 'Amount has more than one dot: write 1.5 for decimals, and 1500 or 1,000,000 for thousands', '1.000.000'),
+        error(5, 'Amount is invalid', '1/2'),
+      ],
+      skipped: [],
+    })
+    expect((await parseRecipientRows(rows.slice(5), 6, { getWallet })).recipients.map(({ payout }) => payout)).toEqual([500_000])
   })
 
   it('leaves a script wallet row out of the recipients and lists it as skipped (#121)', async () => {

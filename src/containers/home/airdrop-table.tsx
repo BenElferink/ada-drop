@@ -2,9 +2,8 @@
 
 import type { AirdropListItem } from '@/@types'
 import { ADA } from '@/constants/common'
-import { formatIpfsReference } from '@/functions/formatIpfsReference'
 import { Badge, Skeleton, TokenMark, cn } from '@/ui'
-import { dateLabel, formatQuantity, shortKey, tickerLabel } from './format'
+import { dateLabel, formatQuantity, historyImageUrl, shortKey, tickerLabel } from './format'
 import { findKnownWallet } from './known-wallet'
 import { KnownWalletMark } from './known-wallet-mark'
 
@@ -16,7 +15,7 @@ const markColor = (id: string) => MARK_COLORS[[...id].reduce((sum, c) => sum + c
 
 export const Mark = ({ token }: { token: AirdropListItem['token'] }) => {
   if (token.id === 'lovelace') return <TokenMark label={ADA.SYMBOL} />
-  return <TokenMark label={tickerLabel(token)} color={markColor(token.id)} src={formatIpfsReference(token.thumb).url || undefined} />
+  return <TokenMark label={tickerLabel(token)} color={markColor(token.id)} src={historyImageUrl(token.thumb) || undefined} />
 }
 
 export const TableHead = () => (

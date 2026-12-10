@@ -16,7 +16,10 @@ const wholeNonNegative = (column: string) =>
 export const AIRDROP_METHODS = ['holders', 'delegators', 'custom'] as const
 export type AirdropMethod = (typeof AIRDROP_METHODS)[number]
 
-// pending: created, no verified tx yet (never listed) · active: paying out · completed: done
+// pending: no verified tx yet (never listed) · active: paying out · completed: done.
+// Since #135 the app never creates 'pending' rows: a row is created together with its first tx verified on
+// mainnet, so stub or test data can't reach the shared database. The status and its CHECK stay until the
+// older code is gone (a later migration removes them).
 export const AIRDROP_STATUSES = ['pending', 'active', 'completed'] as const
 export type AirdropStatus = (typeof AIRDROP_STATUSES)[number]
 
@@ -110,6 +113,14 @@ export const airdropRecipients = pgTable(
     check('airdrop_recipients_qty_check', wholeNonNegative('qty')),
   ],
 )
+
+// A global (all server instances) fixed one-minute window per bucket, for write calls that spend
+// chain API quota (#135). Counters only: no airdrop data.
+export const writeRateLimits = pgTable('write_rate_limits', {
+  bucket: text('bucket').primaryKey(),
+  windowStart: ts('window_start').notNull(),
+  count: integer('count').notNull(),
+})
 
 export type Token = typeof tokens.$inferSelect
 export type NewToken = typeof tokens.$inferInsert

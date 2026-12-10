@@ -7,7 +7,18 @@ import { deepClone } from '@/functions/deepClone'
 import { ADA } from '@/constants'
 import type { FormRef, PopulatedToken, TokenSelectionSettings } from '@/@types'
 import { getTokenName, prettyNumber } from '@/functions'
-import { AmountType, cleanAmountText, exactAmount, hasDecimalComma, maxRecipientsFor, percentOf, toTokenAmount } from '../helpers/token-amount'
+import {
+  AmountType,
+  cleanAmountText,
+  exactAmount,
+  hasDecimalComma,
+  hasExtraPercentDecimals,
+  maxRecipientsFor,
+  percentOf,
+  percentOfToHundredths,
+  percentText,
+  toTokenAmount,
+} from '../helpers/token-amount'
 import { fixedQuickPick } from './quick-pick'
 
 type Data = TokenSelectionSettings
@@ -31,6 +42,7 @@ const fmt = (n: number, decimals: number) => n.toLocaleString('en-US', { maximum
 const shareLabel = (onChain: number, balance: number) => (onChain && !percentOf(onChain, balance) ? 'under 1%' : `${percentOf(onChain, balance)}%`)
 
 const numberError = (text: string) => (hasDecimalComma(text) ? 'Use a dot for decimals (1.5), commas only between thousands' : 'Enter a number')
+const PERCENT_DECIMALS_ERROR = 'Use at most 2 decimals for a percent (e.g. 12.5 or 0.01)'
 
 const EMPTY_TOKEN = { thumb: '', tokenId: '', tokenName: { onChain: '', display: '', ticker: '' }, tokenAmount: { onChain: 0, display: 0, decimals: 0 } }
 
@@ -50,17 +62,19 @@ export const TokenSelector = forwardRef<FormRef<Data>, TokenSelectorProps>(({ de
 
   // a decimal comma counts as not a number: the old rule would read `1,5` as 15
   const isNumber = !isNaN(Number(cleanAmountText(text))) && !hasDecimalComma(text)
+  // a percent is taken to 0.01%: more decimals are asked to be removed rather than silently dropped
+  const isPreciseEnough = amountType !== AmountType.Percent || !hasExtraPercentDecimals(text)
 
   useImperativeHandle(ref, () => ({
     getData: () => data,
     validate: () => {
       const hasId = !!data.tokenId
-      const hasAmount = !withAmount || (withAmount && !!data.tokenAmount.onChain && isNumber)
+      const hasAmount = !withAmount || (withAmount && !!data.tokenAmount.onChain && isNumber && isPreciseEnough)
       const isOk = hasId && hasAmount
 
       setErrors({
         tokenId: !hasId ? 'Please select a token to airdrop' : '',
-        tokenAmount: !!hasId && !hasAmount ? (isNumber ? 'Enter an amount above 0' : numberError(text)) : '',
+        tokenAmount: !!hasId && !hasAmount ? (!isNumber ? numberError(text) : !isPreciseEnough ? PERCENT_DECIMALS_ERROR : 'Enter an amount above 0') : '',
       })
 
       return Promise.resolve(isOk)
@@ -125,17 +139,21 @@ export const TokenSelector = forwardRef<FormRef<Data>, TokenSelectorProps>(({ de
   const applyText = (val: string, type: AmountType) => {
     setText(val)
     setErrors({ tokenId: '', tokenAmount: '' })
-    const next = hasDecimalComma(val) ? null : toTokenAmount(val, type, data.tokenAmount.decimals, balanceOnChain)
-    // not a number: the amount stays, and Next asks for a number
+    const isRejected = hasDecimalComma(val) || (type === AmountType.Percent && hasExtraPercentDecimals(val))
+    const next = isRejected ? null : toTokenAmount(val, type, data.tokenAmount.decimals, balanceOnChain)
+    // not a number, or a percent past 0.01%: the amount stays, and Next asks for a fix
     if (next) setData((prev) => ({ ...prev, tokenAmount: next }))
   }
 
   const switchType = (type: AmountType) => {
     if (type === amountType) return
     setAmountType(type)
-    // the same amount, in the other unit
+    // the same amount, in the other unit; a share to 0.01% is taken of the balance again, so the amount is always
+    // what the field says (1 of 3 shows 33.33% and sends 33.33% of 3, i.e. 0)
     const { onChain, decimals } = data.tokenAmount
-    setText(!onChain ? '' : type === AmountType.Percent ? String(percentOf(onChain, balanceOnChain)) : String(exactAmount(onChain, decimals)))
+    if (!onChain) setText('')
+    else if (type === AmountType.Percent) applyText(String(percentOfToHundredths(onChain, balanceOnChain)), type)
+    else setText(String(exactAmount(onChain, decimals)))
   }
 
   const ticker = getTokenName(data.tokenName)
@@ -144,7 +162,7 @@ export const TokenSelector = forwardRef<FormRef<Data>, TokenSelectorProps>(({ de
   const typed = Number(cleanAmountText(text))
   const isCapped = amountType === AmountType.Fixed && isNumber && !!balance && typed > exactAmount(balanceOnChain, decimals)
   const reach = isLovelace ? maxRecipientsFor(onChain, true) : maxRecipientsFor(lovelaceBalance, false)
-  const amountError = errors.tokenAmount || (!isNumber ? numberError(text) : '')
+  const amountError = errors.tokenAmount || (!isNumber ? numberError(text) : !isPreciseEnough ? PERCENT_DECIMALS_ERROR : '')
 
   const visible = tokens.filter((t) => {
     if (!!data.tokenId && withAmount) return t.tokenId === data.tokenId
@@ -227,9 +245,9 @@ export const TokenSelector = forwardRef<FormRef<Data>, TokenSelectorProps>(({ de
             value={text}
             onChange={(e) => applyText(e.target.value, amountType)}
             onBlur={() => {
-              // show the amount that will be sent, e.g. a capped or floored value
-              if (isNumber && text.trim() && !!onChain)
-                setText(amountType === AmountType.Fixed ? String(exactAmount(onChain, decimals)) : String(percentOf(onChain, balanceOnChain)))
+              // show the amount that will be sent, e.g. a capped or floored value, or the percent it's taken at
+              if (isNumber && isPreciseEnough && text.trim() && !!onChain)
+                setText(amountType === AmountType.Fixed ? String(exactAmount(onChain, decimals)) : percentText(text))
             }}
           />
 
