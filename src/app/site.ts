@@ -6,10 +6,10 @@ export const SITE_URL = 'https://adadrop.app'
 export const SITE_NAME = TITLE
 /** Plain-text names people search for: "₳D₳" is how the site writes it, not how anyone types it. */
 export const SITE_ALT_NAMES = ['ADA Drop', 'ADADrop']
-export const SITE_TAGLINE = 'The open-source airdrop tool for Cardano'
+export const SITE_TAGLINE = 'The source-available airdrop tool for Cardano'
 export const SITE_TITLE = `${SITE_NAME} · Cardano airdrop tool`
 export const SITE_DESCRIPTION =
-  'ADA Drop is the open-source airdrop tool for Cardano. Snapshot NFT and token holders, stake pool or DRep delegators, or upload your own list, then pay ADA or any native token straight from your wallet in a few signed transactions.'
+  'ADA Drop is the source-available airdrop tool for Cardano. Snapshot NFT and token holders, stake pool or DRep delegators, or upload your own list, then pay ADA or any native token straight from your wallet in a few signed transactions.'
 export const SITE_KEYWORDS = [
   'Cardano airdrop',
   'ADA airdrop',
@@ -25,6 +25,8 @@ export const SITE_KEYWORDS = [
 ]
 export const X_HANDLE = '@BadFoxMC'
 export const REPOSITORY_URL = 'https://github.com/BenElferink/ada-drop'
+/** View-only: the code is public to read and audit, and ADA Drop is used at SITE_URL. */
+export const LICENSE_URL = `${REPOSITORY_URL}/blob/main/LICENSE`
 export const AUTHOR = { name: 'Ben Elferink', url: 'https://github.com/BenElferink' }
 
 /** Page backgrounds of the light and dark themes (`--c-bg` in globals.css). */
@@ -70,6 +72,7 @@ export const STRUCTURED_DATA = {
         'Public airdrop history',
       ],
       author: { '@type': 'Person', ...AUTHOR },
+      license: LICENSE_URL,
       isPartOf: { '@id': `${SITE_URL}/#website` },
       sameAs: [REPOSITORY_URL],
     },

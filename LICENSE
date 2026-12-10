@@ -1,0 +1,87 @@
+ADA Drop Source-Available License (View Only)
+Version 1.0
+
+Copyright (c) 2025-2026 Ben Elferink. All rights reserved.
+
+This repository is public so that anyone can see how ADA Drop works and check
+that it is safe. It is not open source. ADA Drop is used at https://adadrop.app.
+
+
+1. Definitions
+
+"Licensor" means Ben Elferink.
+
+"Software" means the source code, documentation, designs, assets and other
+material in this repository, in every past and future version, and anything
+built from them.
+
+"Service" means the ADA Drop application that the Licensor operates at
+https://adadrop.app.
+
+
+2. What you may do
+
+You may view and read the Software, including in a fork on GitHub made under
+GitHub's Terms of Service, to learn how the Service works and to review its
+security and correctness. You may report issues and propose changes through
+this repository.
+
+To prepare a contribution to this repository, you may also clone the Software
+and run it on your own computer, for development and testing only: never as a
+service for anyone else, and never to carry out real airdrops.
+
+
+3. What you may not do
+
+Except as section 2 allows, you may not, in whole or in part, and whether or
+not for payment:
+
+  a. copy, reproduce, publish or redistribute the Software;
+  b. modify, adapt or translate the Software, or create works derived from it;
+  c. run, deploy or host the Software, or make it available to anyone, on any
+     server, domain or device other than the Service;
+  d. use the Software, or any part or design of it, to build, operate or offer
+     an airdrop, payout or token distribution tool or service, or to carry out
+     airdrops outside the Service, including to avoid the Service's fees;
+  e. remove, change or work around the Service's fees, notices or this license;
+  f. sell, rent, lease or sublicense the Software.
+
+To use ADA Drop, use the Service.
+
+
+4. Contributions
+
+By submitting a contribution (code, documentation or any other material) to
+this repository, you grant the Licensor a perpetual, worldwide, irrevocable,
+royalty-free right to use, copy, modify, relicense and distribute it, as part
+of the Software or otherwise, and you confirm that you have the right to grant
+it.
+
+
+5. Third-party material
+
+Third-party libraries, packages, logos and trademarks in or used by the
+Software remain under their own licenses and belong to their owners. This
+license covers only the Licensor's own work.
+
+
+6. Termination
+
+Any use of the Software outside this license ends your permission under
+section 2 at once.
+
+
+7. No warranty and no liability
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+LICENSOR BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN
+ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
+WITH THE SOFTWARE OR ANY USE OF IT.
+
+
+8. Everything else
+
+All rights not expressly granted in this license are reserved. For any other
+use, contact the Licensor through https://github.com/BenElferink.

@@ -4,7 +4,7 @@
 
 # ₳D₳ Drop
 
-**The open-source airdrop tool for Cardano.**
+**The source-available airdrop tool for Cardano.**
 Snapshot holders or delegators, then pay ADA or any native token straight from your own wallet.
 
 [adadrop.app](https://adadrop.app) · [X](https://x.com/BadFoxMC) · [Discord](https://discord.gg/H72xVv7fHd)
@@ -68,7 +68,7 @@ transaction after checking it on mainnet. Details: [architecture](./docs/archite
 
 ## Quick start
 
-Requires Node 22.
+For developing a contribution only (see [License](#license)). Requires Node 22.
 
 ```bash
 npm ci
@@ -109,5 +109,10 @@ Demeter keys.
 
 ## Contributing
 
-Issues and pull requests are welcome. Read [`AGENTS.md`](./AGENTS.md) first: Vercel Preview deployments share the
+Issues and pull requests are welcome; by sending one you agree to the contribution terms in [`LICENSE`](./LICENSE). Read [`AGENTS.md`](./AGENTS.md) first: Vercel Preview deployments share the
 production database, so mock wallets, seeds and test data run on localhost only.
+
+## License
+
+Source-available, view only ([`LICENSE`](./LICENSE)). You can read and audit the code, and run it locally to develop a
+contribution, but not copy, modify, host or reuse it. ADA Drop is used at [adadrop.app](https://adadrop.app).
