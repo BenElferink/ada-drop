@@ -31,8 +31,8 @@ const PLAIN_DECIMAL = /^[+-]?(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i
  */
 export const hasExtraPercentDecimals = (text: string) => {
   const clean = cleanAmountText(text).trim()
-  const value = Number(clean)
-  if (!(value > 0 && value < 100)) return false
+  // the range from the exact digits: `Number` rounds 99.99999999999999999 to 100
+  if (!(Number(clean) > 0) || toBaseUnits(clean, PERCENT_DECIMALS) >= HUNDREDTHS_IN_FULL) return false
   const m = PLAIN_DECIMAL.exec(clean)
   if (!m) return false
   const [, int = '', frac = '', exp = '0'] = m

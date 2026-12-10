@@ -81,7 +81,7 @@ describe('#133 Percent amounts are exact base units', () => {
 
 describe('#133 percent text', () => {
   it('more than 2 decimals is flagged, so the step asks for a fix instead of dropping them', () => {
-    for (const text of ['12.345', '0.001', '33.333', '1e-3', '99.999%', '0.0001'])
+    for (const text of ['12.345', '0.001', '33.333', '1e-3', '99.999%', '0.0001', '99.9999999999999999999'])
       expect(hasExtraPercentDecimals(text), text).toBe(true)
     for (const text of ['12.5', '12.50', '12.500000', '0.01', '100', '100.001', '150.555', '-0.001', '0', '1e-2', '5e-1', '', 'abc', '%', '.', '1.', '1,000', '0x1d'])
       expect(hasExtraPercentDecimals(text), text).toBe(false)

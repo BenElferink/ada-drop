@@ -148,9 +148,12 @@ export const TokenSelector = forwardRef<FormRef<Data>, TokenSelectorProps>(({ de
   const switchType = (type: AmountType) => {
     if (type === amountType) return
     setAmountType(type)
-    // the same amount, in the other unit
+    // the same amount, in the other unit; a share to 0.01% is taken of the balance again, so the amount is always
+    // what the field says (1 of 3 shows 33.33% and sends 33.33% of 3, i.e. 0)
     const { onChain, decimals } = data.tokenAmount
-    setText(!onChain ? '' : type === AmountType.Percent ? String(percentOfToHundredths(onChain, balanceOnChain)) : String(exactAmount(onChain, decimals)))
+    if (!onChain) setText('')
+    else if (type === AmountType.Percent) applyText(String(percentOfToHundredths(onChain, balanceOnChain)), type)
+    else setText(String(exactAmount(onChain, decimals)))
   }
 
   const ticker = getTokenName(data.tokenName)
