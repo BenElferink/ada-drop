@@ -27,8 +27,7 @@
     "test:payout:testnet": "vitest run --config vitest.testnet.config.mts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
-    "db:seed": "tsx --conditions=react-server scripts/db-seed.ts",
-    "db:migrate-firestore": "tsx --conditions=react-server scripts/migrate-firestore.ts"
+    "db:seed": "tsx --conditions=react-server scripts/db-seed.ts"
   },
   "dependencies": {
     "@ada-anvil/weld": "^0.7.0",
