@@ -3,6 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Wallet } from '@/@types'
 import { StatusType } from '@/@types/status'
+import { AMOUNT_DECIMAL_COMMA, AMOUNT_DOTS, AMOUNT_NEGATIVE } from './amount-cell'
 import { mergeByStakeKey, parseRecipientRows, SCRIPT_WALLET_SKIPPED, type RowError } from './recipient-rows'
 
 const stake = (n: number) => `stake1u${String(n).padStart(52, '0')}`
@@ -102,7 +103,7 @@ describe('parseRecipientRows: script wallet rows', () => {
     const WITH_SCRIPTS: Record<string, unknown>[] = [
       { Amount: 99, Wallet: 'script1' },
       ...OTHER_ROWS.slice(0, 5),
-      { Wallet: 'script2', Amount: '1,000' },
+      { Wallet: 'script2', Amount: '1,000,000' },
       ...OTHER_ROWS.slice(5),
       { Amount: 3, Wallet: 'script3' },
     ]
@@ -233,13 +234,40 @@ describe('parseRecipientRows: amounts in exponent form or past the decimals are 
     expect(await parse(rows, 0)).toEqual({ paid: {}, errors: [[1, 'Amount is invalid', '2e6 ADA'], [2, 'Amount is invalid', '₳1.5E+3']] })
   })
 
-  it('negative, zero and non-finite number cells are invalid', async () => {
-    const rows = [-5, 0, -0, NaN, Infinity].map((Amount, i) => ({ Amount, Wallet: `wallet${i + 1}` }))
+  it('zero and non-finite number cells are invalid, a negative one has a minus sign', async () => {
+    const rows = [0, -0, NaN, Infinity].map((Amount, i) => ({ Amount, Wallet: `wallet${i + 1}` }))
     expect((await parse(rows, 0)).errors.map(([row, message]) => [row, message])).toEqual(rows.map((_, i) => [i + 1, 'Amount is invalid']))
+    expect((await parse([{ Amount: -5, Wallet: 'wallet1' }], 0)).errors).toEqual([[1, AMOUNT_NEGATIVE, '-5']])
   })
 
-  it('text cells keep the old cleaning: digits and the first dot', async () => {
+  // #180: `-5` paid 5, `1,5` paid 15 and `1.234,56` paid 1.23456, with no problem listed
+  it('a sign or a decimal comma is refused on its row, never changed', async () => {
+    const rows = [
+      { Amount: '-5', Wallet: 'wallet1' },
+      { Amount: '1,5', Wallet: 'wallet2' },
+      { Amount: '1.234,56', Wallet: 'wallet3' },
+      { Amount: '1,000,000', Wallet: 'wallet4' },
+      { Amount: '2', Wallet: 'wallet5' },
+    ]
+    expect(await parse(rows, 6)).toEqual({
+      paid: { 4: 1_000_000_000_000, 5: 2_000_000 },
+      errors: [
+        [1, AMOUNT_NEGATIVE, '-5'],
+        [2, AMOUNT_DECIMAL_COMMA, '1,5'],
+        [3, AMOUNT_DECIMAL_COMMA, '1.234,56'],
+      ],
+    })
+  })
+
+  it('text cells are read as the number inside them; a second dot is refused (#180)', async () => {
     const rows = ['₳1,000.29', '0.2.9', '..29', '0..29', '12 345', '$0.57 ADA'].map((Amount, i) => ({ Amount, Wallet: `wallet${i + 1}` }))
-    expect(await parse(rows, 2)).toEqual({ paid: { 1: 100_029, 2: 29, 3: 2900, 4: 29, 5: 1_234_500, 6: 57 }, errors: [] })
+    expect(await parse(rows, 2)).toEqual({
+      paid: { 1: 100_029, 5: 1_234_500, 6: 57 },
+      errors: [
+        [2, AMOUNT_DOTS, '0.2.9'],
+        [3, AMOUNT_DOTS, '..29'],
+        [4, AMOUNT_DOTS, '0..29'],
+      ],
+    })
   })
 })

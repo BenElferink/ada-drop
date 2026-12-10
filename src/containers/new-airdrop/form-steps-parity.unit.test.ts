@@ -242,9 +242,6 @@ const ROWS: Record<string, Record<string, any>[]> = {
   ],
   'messy amounts': [
     { Amount: '₳1,000.5', Wallet: 'wallet1' },
-    { Amount: '-3', Wallet: 'wallet2' },
-    { Amount: '1..2', Wallet: 'wallet4' },
-    { Amount: '1.2.3', Wallet: 'wallet5' },
     { Amount: 'abc', Wallet: 'wallet6' },
     { Amount: '0', Wallet: 'wallet7' },
     { Amount: '12 345', Wallet: 'wallet10' },
@@ -316,12 +313,10 @@ describe('Upload File: the recipients and the problems are the old ones', () => 
     const tooPrecise = (row: number, origin: string) => ({ row, type: StatusType.Error, message: 'Amount has decimals, but this token has none: round it in the sheet', origin })
     const now = await parseRecipientRows(ROWS['messy amounts'], 0, { getWallet })
     const old = await oldParse(ROWS['messy amounts'], 0, getWallet)
-    // '₳1,000.5', '1..2' and '1.2.3' were floored to 1000, 1 and 1
-    expect(old.recipients.map(({ payout }) => payout)).toEqual([12_345, 1000, 3, 1, 1])
-    expect(now.recipients).toEqual(old.recipients.filter(({ payout }) => payout === 12_345 || payout === 3))
-    expect(now.errors).toEqual(
-      [...old.errors, tooPrecise(1, '₳1,000.5'), tooPrecise(3, '1..2'), tooPrecise(4, '1.2.3')].sort((a, b) => a.row - b.row)
-    )
+    // '₳1,000.5' was floored to 1000
+    expect(old.recipients.map(({ payout }) => payout)).toEqual([12_345, 1000])
+    expect(now.recipients).toEqual(old.recipients.filter(({ payout }) => payout === 12_345))
+    expect(now.errors).toEqual([...old.errors, tooPrecise(1, '₳1,000.5')].sort((a, b) => a.row - b.row))
 
     // a plain decimal is read as typed: the old cleaning dropped the leading dot of '.5' and paid 5 tokens
     const half = [{ Amount: '.5', Wallet: 'wallet3' }]
@@ -346,6 +341,34 @@ describe('Upload File: the recipients and the problems are the old ones', () => 
         skipped: [],
       })
     }
+  })
+
+  it('#180: a sign, a decimal comma, a second dot or another separator is refused on its row, the old code changed the amount', async () => {
+    const error = (row: number, message: string, origin: string) => ({ row, type: StatusType.Error, message, origin })
+    const rows = [
+      { Amount: '-3', Wallet: 'wallet1' },
+      { Amount: '1,5', Wallet: 'wallet2' },
+      { Amount: '1.234,56', Wallet: 'wallet3' },
+      { Amount: '1.000.000', Wallet: 'wallet4' },
+      { Amount: '1/2', Wallet: 'wallet5' },
+      { Amount: '.5 ADA', Wallet: 'wallet6' },
+    ]
+    const old = await oldParse(rows, 6, getWallet)
+    expect(old.errors).toEqual([])
+    // .5 ADA paid 5, 1/2 paid 12 and 1.000.000 paid 1
+    expect(old.recipients.map(({ payout }) => payout)).toEqual([15_000_000, 12_000_000, 5_000_000, 3_000_000, 1_234_560, 1_000_000])
+    expect(await parseRecipientRows(rows.slice(0, 5), 6, { getWallet })).toEqual({
+      recipients: [],
+      errors: [
+        error(1, 'Amount has a minus sign: only positive amounts can be paid', '-3'),
+        error(2, 'Amount has a comma that could mean decimals: write 1.5 for decimals, and 1500 or 1,000,000 for thousands', '1,5'),
+        error(3, 'Amount has a comma that could mean decimals: write 1.5 for decimals, and 1500 or 1,000,000 for thousands', '1.234,56'),
+        error(4, 'Amount has more than one dot: write 1.5 for decimals, and 1500 or 1,000,000 for thousands', '1.000.000'),
+        error(5, 'Amount is invalid', '1/2'),
+      ],
+      skipped: [],
+    })
+    expect((await parseRecipientRows(rows.slice(5), 6, { getWallet })).recipients.map(({ payout }) => payout)).toEqual([500_000])
   })
 
   it('leaves a script wallet row out of the recipients and lists it as skipped (#121)', async () => {

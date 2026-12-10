@@ -202,8 +202,8 @@ describe('Custom List: parseRecipientRows amounts', () => {
     expect(await payouts(['0.28999999999999999', '0.2999999999999999999', '0.290'], 2)).toEqual({ 3: 29 })
   })
 
-  it('keeps the old cleaning: digits and the first dot', async () => {
-    expect(await payouts(['₳1,000.29', '0.2.9', '..29', '0..29', '12 345', '$0.57 ADA'], 2)).toEqual({ 1: 100_029, 2: 29, 3: 2900, 4: 29, 5: 1_234_500, 6: 57 })
+  it('reads the number inside text, and refuses a second dot (#180)', async () => {
+    expect(await payouts(['₳1,000.29', '0.2.9', '..29', '0..29', '12 345', '$0.57 ADA'], 2)).toEqual({ 1: 100_029, 5: 1_234_500, 6: 57 })
     // #132: a number cell in exponent form is read as its value; with 0 decimals 1e-7 is refused, not paid 17 tokens
     expect(await payouts([1e-7], 8)).toEqual({ 1: 10 })
     expect(await payouts([1e-7], 0)).toEqual({})
