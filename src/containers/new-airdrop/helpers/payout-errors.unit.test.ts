@@ -28,7 +28,7 @@ describe('describePayoutError (#147)', () => {
   })
 
   it('keeps the wait-until time of a TX that may still land', () => {
-    const error = 'Transaction ab may still reach the chain until about 14:05. Continue after that, so its recipients aren’t paid twice.'
+    const error = 'Transaction ab may still reach the chain until about 14:05. Sign all works again as soon as it confirms, or after that time at the latest, so its recipients aren’t paid twice.'
     expect(describePayoutError({ error, errorCode: 'SUBMIT_FAILED' }, ada).message).toBe(error)
   })
 

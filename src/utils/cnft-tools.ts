@@ -39,7 +39,7 @@ class CnftTools {
       try {
         const { data } = await axios.get<CnftToolsPolicy>(uri, {
           headers: {
-            'Accept-Encoding': 'application/json',
+            Accept: 'application/json',
           },
         })
 
@@ -62,7 +62,7 @@ class CnftTools {
       try {
         const { data } = await axios.get<FetchedExternal[]>(uri, {
           headers: {
-            'Accept-Encoding': 'application/json',
+            Accept: 'application/json',
           },
         })
 

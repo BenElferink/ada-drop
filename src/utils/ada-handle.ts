@@ -58,7 +58,7 @@ class AdaHandle {
       try {
         const { data } = await axios.get<FetchedHandle>(uri, {
           headers: {
-            'Accept-Encoding': 'application/json',
+            Accept: 'application/json',
           },
         })
 
@@ -90,7 +90,7 @@ class AdaHandle {
       try {
         const { data } = await axios.get<FetchedHolder>(uri, {
           headers: {
-            'Accept-Encoding': 'application/json',
+            Accept: 'application/json',
           },
         })
 
