@@ -11,7 +11,7 @@ import { useHandles } from './inspector/use-data'
 import { MonthNav, MonthSelect } from './month-nav'
 import { useHomeSelection } from './selection'
 import { TopBar } from './top-bar'
-import { useAirdropList, useAirdropMonths } from './use-airdrops'
+import { nextVersion, useAirdropList, useAirdropMonths } from './use-airdrops'
 import { useSearch } from './use-search'
 
 type Scope = 'all' | 'mine'
@@ -24,7 +24,9 @@ const Home = () => {
   const [searchInput, setSearchInput] = useState('')
   const [month, setMonth] = useState('')
   const [scopeChoice, setScope] = useState<Scope>('all')
+  // 0 until the airdrops change here (Finish, or kept history recorded later), then refetched past the CDN (#201)
   const [version, setVersion] = useState(0)
+  const airdropsChanged = useCallback(() => setVersion((v) => nextVersion(v)), [])
 
   const scope: Scope = stakeKey ? scopeChoice : 'all'
   const search = useSearch(searchInput)
@@ -197,7 +199,7 @@ const Home = () => {
 
   return (
     <div className='flex h-dvh flex-col bg-bg'>
-      <TopBar search={searchInput} onSearch={setSearchInput} searchRef={searchRef} newRef={newRef} onAirdropFinished={() => setVersion((v) => v + 1)} />
+      <TopBar search={searchInput} onSearch={setSearchInput} searchRef={searchRef} newRef={newRef} onAirdropsChanged={airdropsChanged} />
 
       <div className='console flex min-h-0 flex-1'>
         <MonthNav months={months} value={month} onChange={setMonth} />

@@ -27,9 +27,11 @@ interface NewAirdropProps {
   renderTrigger: (start: () => void) => ReactNode
   /** Called after "Finish". */
   onFinished?: () => void
+  /** Called once history kept by an earlier payout has been recorded: the airdrop may be listed only now (#201). */
+  onRecorded?: () => void
 }
 
-export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
+export const NewAirdrop = ({ renderTrigger, onFinished, onRecorded }: NewAirdropProps) => {
   // the console surfaces follow the page's theme
   const { theme } = useTheme()
   // Still subscribed so this re-renders on wallet changes exactly as before #69 (the removed default trigger read it).
@@ -52,9 +54,13 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
     setIsRunningNoticeOpen(false)
   }
 
-  // airdrop history a finished payout couldn't record yet (#155)
+  // airdrop history a finished payout couldn't record yet (#155); the list refreshes once some landed (#201)
+  const onRecordedRef = useRef(onRecorded)
   useEffect(() => {
-    void retryPendingHistory()
+    onRecordedRef.current = onRecorded
+  }, [onRecorded])
+  useEffect(() => {
+    void retryPendingHistory().then((recorded) => recorded && onRecordedRef.current?.())
   }, [])
 
   // The airdrop history needs the wallet's proof for the whole payout: one that expires within the

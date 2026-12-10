@@ -297,6 +297,32 @@ describe('history queue, without a chain (#178)', () => {
     expect(loadPendingCompletions()).toEqual([])
   })
 
+  it('the retry resolves with what the server stored, so the list refreshes only once it landed (#201)', async () => {
+    // nothing kept: nothing to refresh
+    expect(await retryPendingHistory({ tokenFor: () => TOKEN })).toBe(0)
+
+    keepPendingHistory('lovelace', [batch('r1', { airdropId: 'air-4', creator: PAYER })], true)
+    // its payer isn't connected: nothing stored, nothing to refresh
+    const record = vi.fn(async () => undefined)
+    expect(await retryPendingHistory({ record, completeRecord: vi.fn(async () => undefined), tokenFor: () => null })).toBe(0)
+    expect(record).not.toHaveBeenCalled()
+    // the server is down: still nothing stored
+    const down = async () => Promise.reject(new AirdropRecordError(503, 'Database unavailable'))
+    expect(await retryPendingHistory({ record: down, completeRecord: down, tokenFor: () => TOKEN })).toBe(0)
+
+    // it lands: the batch and the record's completion are stored, and the count says so after both
+    const calls: string[] = []
+    const stored = await retryPendingHistory({
+      record: async (_t, txHash) => void calls.push(`record:${txHash}`),
+      completeRecord: async (id) => void calls.push(`complete:${id}`),
+      tokenFor: () => TOKEN,
+    })
+    calls.push('resolved')
+    expect(stored).toBe(2)
+    expect(calls).toEqual(['record:r1', 'complete:air-4', 'resolved'])
+    expect(loadPendingHistory()).toEqual([])
+  })
+
   it("a takeover after a TX was sent keeps that TX in its first payer's record; the new payer starts its own", async () => {
     let payer = 'stake_test1first'
     let airdropId: string | null = null
