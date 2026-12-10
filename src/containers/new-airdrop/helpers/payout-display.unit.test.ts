@@ -18,6 +18,10 @@ describe('payoutTotals', () => {
     expect(t).toMatchObject({ amount: 6, wallets: 2, underMin: 0 })
     expect(walletsLabel(t)).toBe('2')
   })
+  it('a wallet under the minimum that was paid counts as paid, not skipped', () => {
+    const t = payoutTotals([r(1, 5_000_000), r(2, 500_000, 'tx')], 'lovelace')
+    expect(t).toMatchObject({ amount: 5_500_000, wallets: 2, underMin: 0, paid: 1 })
+  })
   it('nothing sent: no range', () => {
     expect(payoutTotals([r(1, 1)], 'lovelace').range).toBeNull()
   })

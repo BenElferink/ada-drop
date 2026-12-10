@@ -325,4 +325,27 @@ describe('payout session: a TX whose confirmation failed (#156 contract, #158)',
     expect(after.ended).toBe(true)
     expectEachPaidOnce(ctx, ctx.recipients)
   })
+
+  it("the fee TX's confirmation fails: the fee isn't kept as paid, and is paid once after the reload", async () => {
+    const ctx = setup()
+    let confirms = 0
+    const first = pageLoad(ctx, {
+      confirmTx: async (txHash) => {
+        confirms += 1
+        await ctx.ledger.confirmTx(txHash)
+        // TX 1 (with the service fee) reached the chain, but its confirmation timed out here
+        if (confirms === 1) throw new Error('confirmation timed out')
+      },
+    })
+    const result = await first.run()
+    expect(result.unresolvedTxs.some((u) => u.devFee)).toBe(true)
+    // the session follows the run: the TX that may not land holds the fee, not the flag
+    expect(first.session.devFeePaid).toBe(false)
+    expect(first.session.feeTxHash).toBeNull()
+
+    const second = pageLoad(ctx)
+    const after = await second.run()
+    expect(after.ended).toBe(true)
+    expectEachPaidOnce(ctx, ctx.recipients)
+  })
 })

@@ -137,6 +137,8 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
     const [ranPreFlightChecks, setRanPreFlightChecks] = useState(false);
     const [started, setStarted] = useState(false);
     const [ended, setEnded] = useState(false);
+    /** A run was started on this page (the list is final from then on, #158). */
+    const [ranOnce, setRanOnce] = useState(false);
     /** The history writes after a stopped run: Sign all waits for them. */
     const [recording, setRecording] = useState(false);
 
@@ -673,6 +675,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       // a second click before the first rendered: that run is this page's
       if (startedRef.current) return;
       setAllowPreFlightChecks(false);
+      setRanOnce(true);
       setStarted(true);
       startedRef.current = true;
       setStatus({ type: StatusType.Info, title: "", message: "" });
@@ -843,8 +846,11 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       () => payoutTotals(processedRecipients, defaultData.tokenId),
       [processedRecipients, defaultData.tokenId],
     );
-    /** The list is final once a run started: rounding up can't change what was (or is being) sent. */
-    const canRoundUp = !started && !ended;
+    /**
+     * The list is final once a run started, also after it stopped, and once a wallet on it was
+     * paid: rounding up can't change what was (or is being) sent.
+     */
+    const canRoundUp = !started && !ended && !ranOnce && !totals.paid;
 
     const rows = useMemo(
       () =>
@@ -886,7 +892,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
      * The service fee goes out once per airdrop: a payout resumed after it went out neither shows
      * nor adds it again (#158).
      */
-    const feePaidEarlier = !!session?.resumedFrom && devFeePaidAtOpen;
+    const feePaidEarlier = devFeePaidAtOpen;
     const serviceFeeAda = useMemo(
       () =>
         `${ADA["SYMBOL"]}${prettyNumber(formatTokenAmountFromChain(devFee, ADA["DECIMALS"], false))}`,
@@ -1407,7 +1413,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           denyText="No"
           onApprove={() => {
             // the list is final once a run started (#158)
-            if (startedRef.current || ended) return setWarn({ isOpen: false, stakeKey: "" });
+            if (!canRoundUp || startedRef.current) return setWarn({ isOpen: false, stakeKey: "" });
             setProcessedRecipients((prev) =>
               prev.map((item) =>
                 (!!warn.stakeKey && item.stakeKey === warn.stakeKey) ||

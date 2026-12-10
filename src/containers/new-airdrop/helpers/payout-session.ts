@@ -409,7 +409,10 @@ export const createPayoutSession = ({
       const have = new Set(sure.map((p) => p.stakeKey))
       // paid entries for wallets not on this list (a list that changed) stay
       state.paid = [...sure.map((p) => ({ ...p })), ...state.paid.filter((p) => !have.has(p.stakeKey) && !maybe.has(p.txHash))]
-      state.devFeePaid = state.devFeePaid || result.devFeePaid
+      // the run's own flag: it starts from this page's, and is false again while the TX that carried
+      // the fee may not land (that TX, kept unresolved with `devFee`, keeps it from being planned twice)
+      state.devFeePaid = result.devFeePaid
+      if (feeTxHash && maybe.has(feeTxHash)) feeTxHash = null
       state.unresolvedTxs = result.unresolvedTxs.map((u) => ({ ...u, recipients: [...u.recipients] }))
       state.inFlight = []
       persist()

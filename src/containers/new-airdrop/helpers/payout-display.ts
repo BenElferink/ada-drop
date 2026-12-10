@@ -40,7 +40,8 @@ export const payoutTotals = (recipients: readonly PayoutRecipient[], tokenId: st
   let max = -Infinity
   for (const r of recipients) {
     if (r.txHash) paid += 1
-    if (isUnderMin(r, tokenId)) {
+    // a wallet paid already was sent its amount (rounded up then, or before a reload)
+    if (!r.txHash && isUnderMin(r, tokenId)) {
       underMin += 1
       underMinShortfall += MIN_LOVELACES_PER_WALLET - r.payout
       continue
