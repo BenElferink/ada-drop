@@ -138,7 +138,7 @@ export const runBatchedPayout = async (
     keepReplacedAsUnresolved();
     const stillUnpaid = unpaidCount();
     return {
-      ended: stillUnpaid === 0 && unresolved.length === 0,
+      ended: stillUnpaid === 0 && unresolved.length === 0 && inFlight.size === 0,
       txHashes,
       recipients,
       paidRecipients,
@@ -193,12 +193,30 @@ export const runBatchedPayout = async (
     }
   };
 
-  /** Undoes `markSubmitted` for a TX whose fate is unknown: its recipients count as unpaid again. */
-  const unmark = (tx: UnresolvedPayoutTx) => {
-    const keys = new Set(tx.recipients.map((r) => r.stakeKey));
-    for (const key of keys) {
-      if (!paidRecipients.some((p) => p.stakeKey === key && p.txHash !== tx.txHash)) paidStakeKeys.delete(key);
+  /** TXs still in flight when the run stops: they may land, so they go back as unresolved. */
+  const keepInFlightAsUnresolved = () => {
+    for (const tx of inFlight.values()) {
+      unmark(tx);
+      if (!unresolved.some((u) => u.txHash === tx.txHash)) unresolved.push(tx);
     }
+    inFlight.clear();
+  };
+
+  /** Another TX than `txHash` is recorded as paying `key`. */
+  const paidElsewhere = (key: StakeKey, txHash: string) =>
+    paidRecipients.some((p) => p.stakeKey === key && p.txHash !== txHash) ||
+    recipients.some((r) => r.stakeKey === key && !!r.txHash && r.txHash !== txHash);
+
+  /**
+   * Undoes `markSubmitted` (or a caller's record) for a TX whose fate is unknown: what is recorded
+   * under its hash goes, and its recipients count as unpaid again unless another TX paid them.
+   */
+  const unmark = (tx: UnresolvedPayoutTx) => {
+    const recordedHere = new Set([
+      ...paidRecipients.filter((p) => p.txHash === tx.txHash).map((p) => p.stakeKey),
+      ...recipients.filter((r) => r.txHash === tx.txHash).map((r) => r.stakeKey),
+    ]);
+    for (const key of recordedHere) if (!paidElsewhere(key, tx.txHash)) paidStakeKeys.delete(key);
     paidRecipients = paidRecipients.filter((p) => p.txHash !== tx.txHash);
     txHashes = txHashes.filter((h) => h !== tx.txHash);
     recipients = recipients.map((r) => {
@@ -221,11 +239,7 @@ export const runBatchedPayout = async (
         await confirmTx(hash);
       } catch (error) {
         const left = [...inFlight.values()];
-        for (const tx of left) {
-          unmark(tx);
-          if (!unresolved.some((u) => u.txHash === tx.txHash)) unresolved.push(tx);
-        }
-        inFlight.clear();
+        keepInFlightAsUnresolved();
         throw new StopPayout(
           "CHAIN_ERROR",
           `Transaction ${hash} was sent but isn't confirmed (${walletErrorInfo(error).message}). ${
@@ -292,10 +306,12 @@ export const runBatchedPayout = async (
         return { sent, expired: true };
       }
       const entry = toUnresolved(tx, expiresAt, ttlSlot);
-      // Outside the submit's try: a throw here means the wallet was never called.
+      // Outside the submit's try: a throw here means the wallet wasn't called this time. On a
+      // retry, TX i's first submit may still have reached the node, so it isn't "not sent".
       try {
         await onBeforeSubmit?.(entry);
       } catch (error) {
+        if (retried === i) return { sent, failedAt: i, error };
         await confirmAll(pending);
         return { sent, notSubmitted: i, error };
       }
@@ -304,6 +320,7 @@ export const runBatchedPayout = async (
       } catch (error) {
         lastError = error;
         if (isNotSubmittedError(error)) {
+          if (retried === i) return { sent, failedAt: i, error };
           await confirmAll(pending);
           return { sent, notSubmitted: i, error };
         }
@@ -378,9 +395,12 @@ export const runBatchedPayout = async (
    * is dropped without asking the chain.
    */
   const resolveEarlier = async () => {
+    // Whatever the caller recorded under an unresolved TX's hash isn't proven paid: it is recorded
+    // again only if the chain shows the TX.
+    for (const u of unresolved) unmark(u);
     while (unresolved.length) {
       const u = unresolved[0];
-      if (u.recipients.length && !u.devFee && u.recipients.every((r) => paidStakeKeys.has(r.stakeKey))) {
+      if (u.recipients.length && !u.devFee && u.recipients.every((r) => paidElsewhere(r.stakeKey, u.txHash))) {
         unresolved.shift();
         continue;
       }
@@ -389,7 +409,7 @@ export const runBatchedPayout = async (
         landed = await isTxOnChain(u.txHash);
       } catch (error) {
         throw new StopPayout(
-          "SUBMIT_FAILED",
+          "CHAIN_ERROR",
           `Could not check whether ${u.txHash} reached the chain (${walletErrorInfo(error).message}). Nothing was sent; try again.`,
           error,
         );
@@ -498,7 +518,9 @@ export const runBatchedPayout = async (
         throw error;
       }
 
-      const toSign = sequential ? plan.txs.slice(0, 1) : plan.txs;
+      // While replacing, only TX 0 (which spends the replaced TXs' inputs) goes out: a later TX of
+      // the new chain could pay their recipients too and still land if a replaced TX wins.
+      const toSign = sequential || replacing.length ? plan.txs.slice(0, 1) : plan.txs;
       const batchCount = batchIndex + plan.txs.length;
       const recipientCount = toSign.reduce((n, t) => n + t.recipients.length, 0);
       onStatus?.({
@@ -564,7 +586,7 @@ export const runBatchedPayout = async (
         } catch (error) {
           unresolved.push(entry);
           throw new StopPayout(
-            "SUBMIT_FAILED",
+            "CHAIN_ERROR",
             `Could not check whether ${tx.txHash} reached the chain (${walletErrorInfo(error).message}). Nothing was resent; check the transaction before continuing.`,
             sent.error,
           );
@@ -621,6 +643,7 @@ export const runBatchedPayout = async (
       }
     }
   } catch (error) {
+    keepInFlightAsUnresolved();
     if (error instanceof StopPayout) return result(error);
     return result(new StopPayout("INTERNAL", walletErrorInfo(error).message, error));
   }

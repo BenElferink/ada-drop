@@ -433,7 +433,7 @@ describe("runBatchedPayout fallbacks", { timeout: 30_000 }, () => {
     const { ledger, run } = setup({ recipients });
     const unresolvedTxs = [{ txHash: "ff".repeat(32), recipients: [{ stakeKey: recipients[0].stakeKey, quantity: recipients[0].payout }], devFee: false, expiresAt: Date.now() + 60_000 }];
     const result = await run({ unresolvedTxs, isTxOnChain: async () => Promise.reject(new Error("chain API down")) });
-    expect(result.errorCode).toBe("SUBMIT_FAILED");
+    expect(result.errorCode).toBe("CHAIN_ERROR");
     expect(result.unresolvedTxs).toEqual(unresolvedTxs);
     expect(ledger.signCalls).toHaveLength(0);
     expect(ledger.blocks).toHaveLength(0);
@@ -708,7 +708,9 @@ describe("runBatchedPayout: failed submits, unconfirmed and chained TXs (#156)",
     expect(result.error).toBeUndefined();
     expect(result.ended).toBe(true);
     expect(result.unresolvedTxs).toEqual([]);
-    expect(result.signing.bulkCalls).toBe(2);
+    // The replacement goes out alone (only it spends the replaced TX's inputs); the rest after it.
+    expect(ledger.signCalls.map((c) => c.txs).slice(1, 2)).toEqual([1]);
+    expect(result.signing.bulkCalls).toBe(3);
     expectPaidExactlyOnce(ledger, recipients, "lovelace");
   });
 
@@ -738,6 +740,100 @@ describe("runBatchedPayout: failed submits, unconfirmed and chained TXs (#156)",
     const done = await run(resume(first));
     expect(done.error).toBeUndefined();
     expect(done.ended).toBe(true);
+    expectPaidExactlyOnce(ledger, recipients, "lovelace");
+  });
+});
+
+describe("runBatchedPayout: review fixes (#156)", { timeout: 60_000 }, () => {
+  const resume = (r: Awaited<ReturnType<ReturnType<typeof setup>["run"]>>) => ({
+    recipients: r.recipients,
+    paidStakeKeys: r.paidStakeKeys,
+    paidRecipients: r.paidRecipients,
+    devFeePaid: r.devFeePaid,
+    unresolvedTxs: r.unresolvedTxs,
+  });
+  const paidTwice = (ledger: ReturnType<typeof createMockLedger>, recipients: PayoutRecipient[]) =>
+    recipients.filter((r) => ledger.paidTo(r.address).length > 1).length;
+
+  it("a retry of a TX whose first submit reached the node, refused as notSubmitted, keeps it (checked on chain), never drops it", async () => {
+    const recipients = lovelaceRecipients(600);
+    const { ledger, run } = setup({ recipients, wallet: { submit: (a) => (a === 2 ? "accept-then-throw" : a === 3 ? "not-submitted" : "ok") } });
+    const first = await run();
+    expect(first.errorCode).not.toBe("NOT_SUBMITTED");
+    const second = first.ended ? first : await run(resume(first));
+    expect(second.ended).toBe(true);
+    expect(paidTwice(ledger, recipients)).toBe(0);
+    expectPaidExactlyOnce(ledger, recipients, "lovelace");
+  });
+
+  it("the same when onBeforeSubmit throws on that retry", async () => {
+    const recipients = lovelaceRecipients(600);
+    const { ledger, run } = setup({ recipients, wallet: { submit: (a) => (a === 2 ? "accept-then-throw" : "ok") } });
+    let calls = 0;
+    const first = await run({
+      onBeforeSubmit: () => {
+        calls += 1;
+        if (calls === 3) throw Object.assign(new Error("Progress could not be saved"), { notSubmitted: true });
+      },
+    });
+    expect(first.errorCode).not.toBe("NOT_SUBMITTED");
+    const second = first.ended ? first : await run(resume(first));
+    expect(second.ended).toBe(true);
+    expect(paidTwice(ledger, recipients)).toBe(0);
+    expectPaidExactlyOnce(ledger, recipients, "lovelace");
+  });
+
+  it("a throw after a submit (onBatchSubmitted fails) keeps the sent TX unresolved and unpaid, not ended; the next run records it once", async () => {
+    const recipients = lovelaceRecipients(20);
+    const { ledger, run } = setup({ recipients });
+    const first = await run({
+      onBatchSubmitted: () => {
+        throw new Error("Database unavailable");
+      },
+    });
+    expect(first.errorCode).toBe("INTERNAL");
+    expect(first.ended).toBe(false);
+    expect(first.unresolvedTxs).toHaveLength(1);
+    expect(first.paidRecipients).toEqual([]);
+    const second = await run(resume(first));
+    expect(second.ended).toBe(true);
+    expect(second.paidRecipients).toHaveLength(20);
+    expectPaidExactlyOnce(ledger, recipients, "lovelace");
+  });
+
+  it("an unresolved TX the caller also lists as paying its recipients is still checked on chain; a dropped one is paid again after its TTL, once", async () => {
+    const recipients = lovelaceRecipients(600);
+    let clock = Date.now();
+    const { ledger, run } = setup({ recipients, shapes: [{ lovelace: ada(2_000) }], params: { now: () => clock, getTipSlot: async () => Math.floor(clock / 1000) } });
+    let dropped = false;
+    const first = await run({
+      confirmTx: async (hash) => {
+        if (!dropped) {
+          dropped = true;
+          ledger.evict(hash);
+          throw new Error("Not in a block after 15 minutes");
+        }
+        return ledger.confirmTx(hash);
+      },
+    });
+    expect(first.unresolvedTxs.length).toBeGreaterThan(0);
+    // A caller that kept what onBatchSubmitted reported, under the unresolved TXs' own hashes.
+    const own = first.unresolvedTxs.flatMap((u) => u.recipients.map((r) => ({ stakeKey: r.stakeKey, txHash: u.txHash, quantity: r.quantity })));
+    const callerState = {
+      ...resume(first),
+      paidStakeKeys: new Set([...first.paidStakeKeys, ...own.map((p) => p.stakeKey)]),
+      paidRecipients: [...first.paidRecipients, ...own],
+    };
+    let checks = 0;
+    const waiting = await run({ ...callerState, isTxOnChain: async (h) => ((checks += 1), ledger.isTxOnChain(h)) });
+    expect(checks).toBeGreaterThan(0);
+    expect(waiting.ended).toBe(false);
+    expect(waiting.errorCode).toBe("SUBMIT_FAILED");
+    expect(waiting.paidRecipients.some((p) => own.some((o) => o.txHash === p.txHash))).toBe(false);
+
+    clock += (DEFAULT_TTL_SECONDS * 1000 + DEFAULT_EXPIRY_GRACE_MS) * 2;
+    const after = await run(callerState);
+    expect(after.ended).toBe(true);
     expectPaidExactlyOnce(ledger, recipients, "lovelace");
   });
 });

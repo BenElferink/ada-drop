@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchIsTxOnChain, fetchUtxoSpentState } from "./protocolParams";
+import { fetchChain, fetchIsTxOnChain, fetchUtxoSpentState } from "./protocolParams";
 
 const HASH = "ab".repeat(32);
 const respond = (status: number, body: unknown = "", headers: Record<string, string> = {}) =>
@@ -39,5 +39,24 @@ describe("chain lookups the payout drops unresolved TXs on (#156)", () => {
     await expect(fetchUtxoSpentState(`${HASH}#0`)).rejects.toThrow("(404)");
     vi.stubGlobal("fetch", respond(200, {}));
     await expect(fetchUtxoSpentState(`${HASH}#0`)).rejects.toThrow("gave no answer");
+  });
+});
+
+describe("chain lookups under a rate limit (#156)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("wait out a 503/429 as Retry-After asks, then answer; a limit that outlasts the budget is returned", async () => {
+    const answers = [respond(503, "busy", { "Retry-After": "2" }), respond(429, "slow down", { "Retry-After": "3" }), respond(200, { block: "b1" })];
+    let n = 0;
+    vi.stubGlobal("fetch", vi.fn(async (...args: unknown[]) => answers[n++](...args)));
+    const waits: number[] = [];
+    const res = await fetchChain(`/api/transaction/${HASH}`, async (ms) => void waits.push(ms));
+    expect(res.status).toBe(200);
+    expect(waits).toEqual([2_000, 3_000]);
+
+    vi.stubGlobal("fetch", respond(503, "busy", { "Retry-After": "30" }));
+    const waited: number[] = [];
+    expect((await fetchChain(`/api/transaction/${HASH}`, async (ms) => void waited.push(ms))).status).toBe(503);
+    expect(waited).toEqual([30_000, 30_000]);
   });
 });
