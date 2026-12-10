@@ -17,37 +17,75 @@ export const hasDecimalComma = (text: string) => /,(?!\d{3}(?!\d))/.test(text)
 /** What the amount field accepts: commas and a `%` are ignored, as before. */
 export const cleanAmountText = (text: string) => text.replace('%', '').replaceAll(',', '')
 
-/**
- * `floor(balance × percent / 100)` in integers: the float product can land beside the whole number and floor a unit
- * low (`100 * (29 / 100)` is `28.999…`). A balance that isn't a safe whole number keeps the old float rule.
- */
-const percentOfBalance = (balanceOnChain: number, percent: number) =>
-  Number.isSafeInteger(balanceOnChain) && balanceOnChain >= 0
-    ? Number((BigInt(balanceOnChain) * BigInt(percent)) / 100n)
-    : Math.floor(balanceOnChain * (percent / 100))
+/** A percent is read to 0.01%: 12.5% is 1250 hundredths of a percent, 100% is 10,000. */
+export const PERCENT_DECIMALS = 2
+const HUNDREDTHS_IN_FULL = 100 * 10 ** PERCENT_DECIMALS
+
+/** A plain decimal as typed (`12.5`, `.5`, `1e-2`); other text `Number` reads (hex) has no decimals to check. */
+const PLAIN_DECIMAL = /^[+-]?(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i
 
 /**
- * The Choose Token step's amount rule, unchanged since the old build: Fixed is converted to chain units, floored and
- * held between 0 and the balance; Percent is floored to a whole percent between 0 and 100 and taken of the balance
- * exactly (#133).
+ * True when a percent between 0 and 100 has more than 2 decimals (`12.345`, `1e-3`): the step asks for at most 2
+ * instead of dropping the rest. Values outside 0–100 are held at 0 or 100 anyway, and text that isn't a number is
+ * caught as such.
+ */
+export const hasExtraPercentDecimals = (text: string) => {
+  const clean = cleanAmountText(text).trim()
+  const value = Number(clean)
+  if (!(value > 0 && value < 100)) return false
+  const m = PLAIN_DECIMAL.exec(clean)
+  if (!m) return false
+  const [, int = '', frac = '', exp = '0'] = m
+  // the value is (int + frac) × 10^(exp − frac.length): in hundredths it's whole when the digits shifted out are zeros
+  const dropped = PERCENT_DECIMALS + Number(exp) - frac.length
+  if (dropped >= 0) return false
+  return !/^0*$/.test((int + frac).padStart(-dropped, '0').slice(dropped))
+}
+
+/** The typed percent in hundredths of a percent, floored and held between 0 and 10,000 (100%). */
+const percentHundredths = (clean: string) => {
+  const h = toBaseUnits(clean, PERCENT_DECIMALS)
+  return h > 0 ? Math.min(h, HUNDREDTHS_IN_FULL) : 0
+}
+
+/**
+ * `floor(balance × hundredths / 10,000)` in integers: the float product can land beside the whole number and floor a
+ * unit low (`100 * (29 / 100)` is `28.999…`). A balance above 2^53 comes from the chain already rounded to a JS
+ * number; its share is the nearest number to the exact floor, never more than the balance. A balance that isn't a
+ * whole number keeps the old float rule.
+ */
+const shareOfBalance = (balanceOnChain: number, hundredths: number) =>
+  Number.isInteger(balanceOnChain) && balanceOnChain >= 0
+    ? Number((BigInt(balanceOnChain) * BigInt(hundredths)) / BigInt(HUNDREDTHS_IN_FULL))
+    : Math.floor(balanceOnChain * (hundredths / HUNDREDTHS_IN_FULL))
+
+/**
+ * The Choose Token step's amount rule: Fixed is converted to chain units, floored and held between 0 and the balance,
+ * unchanged since the old build. Percent is read to 0.01% (floored), held between 0 and 100 and taken of the balance
+ * exactly (#133); the old build floored it to a whole percent, so 12.5% sent 12%.
  * `null` when the text isn't a number (the old step then kept the previous amount).
  */
 export const toTokenAmount = (text: string, type: AmountType, decimals: number, balanceOnChain: number): TokenAmount | null => {
-  let v = Number(cleanAmountText(text))
-  if (isNaN(v)) return null
+  const clean = cleanAmountText(text)
+  if (isNaN(Number(clean))) return null
 
-  if (type === AmountType.Fixed) v = toBaseUnits(cleanAmountText(text), decimals)
-  v = Math.floor(v)
-
+  let v: number
   if (type === AmountType.Fixed) {
+    v = Math.floor(toBaseUnits(clean, decimals))
     v = v < 0 ? 0 : v > balanceOnChain ? balanceOnChain : v
   } else {
-    v = v < 0 ? 0 : v > 100 ? 100 : v
-    v = percentOfBalance(balanceOnChain, v)
+    v = shareOfBalance(balanceOnChain, percentHundredths(clean))
   }
 
   return { onChain: v, display: formatTokenAmountFromChain(v, decimals), decimals }
 }
+
+/** The percent a Percent amount is taken at, as the field shows it: `'12.5'` for 12.50, `'100'` for 150. */
+export const percentText = (text: string) => String(percentHundredths(cleanAmountText(text)) / 10 ** PERCENT_DECIMALS)
+
+/** The amount as a share of the balance, rounded to 0.01%: what the field shows on switching from Fixed. */
+export const percentOfToHundredths = (onChain: number, balanceOnChain: number) =>
+  balanceOnChain ? Math.round((HUNDREDTHS_IN_FULL * onChain) / balanceOnChain) / 10 ** PERCENT_DECIMALS : 0
 
 /** The exact amount in whole tokens (display is floored), e.g. 1.5 for 1,500,000 lovelace. */
 export const exactAmount = (onChain: number, decimals: number) => formatTokenAmountFromChain(onChain, decimals, false)

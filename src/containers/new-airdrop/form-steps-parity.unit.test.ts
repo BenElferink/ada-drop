@@ -58,6 +58,10 @@ const oldAmountChange = (raw: string, amountType: AmountType, prev: TokenAmount,
 
 const INPUTS = ['', '0', '1', '7', '1.5', '0.5', '0.000001', '0.0000015', '12,345.67', '1,000,000', '50%', '100', '101', '-5', 'abc', '1e3', '  7 ', '99.99', '3.333333333', '%', '.', '1.']
 const BALANCES = [0, 1, 3, 999, 5_000_000, 123_456_789_012]
+const isFractional = (input: string) => {
+  const v = Number(input.replace('%', '').replaceAll(',', ''))
+  return !isNaN(v) && v > 0 && v < 100 && !Number.isInteger(v)
+}
 const DECIMALS = [0, 2, 6]
 
 describe('Choose Token: the amount sent is the old one for every input', () => {
@@ -68,6 +72,8 @@ describe('Choose Token: the amount sent is the old one for every input', () => {
           const prev = { onChain: 42, display: formatTokenAmountFromChain(42, decimals), decimals }
           const max = { onChain: balance, display: formatTokenAmountFromChain(balance, decimals), decimals }
           for (const input of INPUTS) {
+            // #133: a fractional percent is now taken to 0.01% instead of floored to a whole percent (token-amount.unit.test.ts)
+            if (type === AmountType.Percent && isFractional(input)) continue
             // not a number: the step keeps the previous amount, as before (and Next now asks for a number)
             const now = toTokenAmount(input, type, decimals, balance) ?? prev
             expect(now, JSON.stringify(input)).toEqual(oldAmountChange(input, type, prev, max))
