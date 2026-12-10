@@ -211,15 +211,19 @@ export const confirmConnectedWallet = async (
   api: DataSigningApi | undefined,
   stakeKey: string,
   site: string,
-  options?: { now?: number; timeoutMs?: number; checkToken?: (token: string) => Promise<unknown> },
+  options?: { now?: number; timeoutMs?: number; checkToken?: (token: string) => Promise<unknown>; checkTimeoutMs?: number },
 ): Promise<boolean> => {
-  // a token the server refused on this page is signed again on the next connect
-  if (refusedThisPage.has(stakeKey)) forgetWalletProof(stakeKey)
+  // a token the server refused on this page is signed again on the next connect (unless another
+  // tab saved a new one meanwhile: that one is used)
+  if (refusedThisPage.has(stakeKey)) {
+    refusedThisPage.delete(stakeKey)
+    tokenlessThisPage.delete(stakeKey)
+  }
   if (walletProofState(stakeKey, { minLifeMs: MIN_TOKEN_LIFE_MS, now: options?.now, site }) !== 'missing') return true
   const result = await signWalletProof(api, stakeKey, site, options)
   if (result.ok) {
     saveWalletProof(stakeKey, result.token)
-    await checkNewToken(stakeKey, result.token, options?.checkToken)
+    await checkNewToken(stakeKey, result.token, options?.checkToken, options?.checkTimeoutMs)
   } else if (result.reason === 'unsupported') markWalletUnsupported(stakeKey, options?.now)
   else if (result.reason === 'failed') tokenlessThisPage.add(stakeKey)
   return result.ok || result.reason !== 'declined'
@@ -232,11 +236,20 @@ const defaultCheckToken = (token: string) => checkAirdropWriteToken(token, { tim
  * after the payout. A refusal forgets it (see refuseWalletProof); anything else (offline, a server
  * error, no answer in time) keeps it: each history write checks it again.
  */
-const checkNewToken = async (stakeKey: string, token: string, check: (token: string) => Promise<unknown> = defaultCheckToken) => {
+const checkNewToken = async (
+  stakeKey: string,
+  token: string,
+  check: (token: string) => Promise<unknown> = defaultCheckToken,
+  timeoutMs = TOKEN_CHECK_TIMEOUT_MS,
+) => {
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    await check(token)
+    // a request that never answers doesn't hold the connect: past the timeout it goes on unchecked
+    await Promise.race([check(token), new Promise((_, reject) => (timer = setTimeout(() => reject(new Error('The token check did not answer in time')), timeoutMs)))])
   } catch (error) {
     if (isTokenRefusal(error)) refuseWalletProof(stakeKey, token, error.message)
     else console.warn('Could not check the airdrop-history token with the server; keeping it:', error)
+  } finally {
+    clearTimeout(timer)
   }
 }
