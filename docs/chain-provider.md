@@ -23,6 +23,9 @@ port** (TxPipe, served by the open-source [Dolos](https://docs.txpipe.io/dolos/a
 2. Copy the port's API key into `BLOCKFROST_API_KEY` (Vercel and local `.env`).
 3. Within 30 days, enroll the project in the [free-tier program](https://demeter.run/free-tier)
    (open-source projects qualify; the repository link is what they check), or the port is suspended.
+   The program is for public, not-yet-earning work; ADA Drop is source-available (view only, see
+   [`LICENSE`](../LICENSE)) and charges a fee, so a review may decline it. If it does, move the port to the
+   Flexible plan in the console (no minimum fee; the endpoint stays the same).
 
 The Free tier allows 5 requests/second and about 430,000/day. Over the limit Demeter answers `429`
 with an empty body; the client paces itself to `BLOCKFROST_RATE_LIMIT_RPS` and backs off on `429`.
