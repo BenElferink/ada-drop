@@ -495,6 +495,10 @@ export const runBatchedPayout = async (
   let declined: StopPayout | null = null;
 
   try {
+    // Values that would make a loop below spin forever (a TTL inside the send margin re-plans at
+    // once; a zero poll never advances the change wait).
+    if (!(ttlSeconds * 1000 > TTL_MARGIN_MS)) throw new StopPayout("INVALID_INPUT", `ttlSeconds must be more than ${TTL_MARGIN_MS / 1000}`);
+    if (changeWaitMs > 0 && !(changePollMs > 0)) throw new StopPayout("INVALID_INPUT", "changePollMs must be positive");
     await resolveEarlier();
     for (;;) {
       if (!unpaidCount()) return result();
@@ -589,11 +593,7 @@ export const runBatchedPayout = async (
       }
       if (signedResult.method === "bulk") signing.bulkCalls += signedResult.calls;
       else signing.singleCalls += signedResult.calls;
-      if (signedResult.method === "bulk" && signedResult.signed.length) {
-        signing.maxTxsPerApproval = Math.max(signing.maxTxsPerApproval, signedResult.signed.length);
-      } else if (signedResult.signed.length) {
-        signing.maxTxsPerApproval = Math.max(signing.maxTxsPerApproval, 1);
-      }
+      if (signedResult.signed.length) signing.maxTxsPerApproval = Math.max(signing.maxTxsPerApproval, signedResult.largestCall);
 
       const { signed, stoppedAt } = signedResult;
       if (stoppedAt?.reason === "declined") {

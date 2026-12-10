@@ -763,6 +763,7 @@ export const planPayout = (input: PlanPayoutParams): PayoutPlan => {
       cbor,
       txHash,
       size: built.size,
+      maxSignedSize: built.size + ctx.sizeMargin,
       fee: built.fee,
       recipients: payments
         .map((p, outputIndex) => ({ p, outputIndex }))

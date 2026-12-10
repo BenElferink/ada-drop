@@ -10,7 +10,7 @@ import { MAINNET_PROTOCOL_PARAMS as PP } from "./fixtures/mainnetProtocolParams"
 import { ada, baseAddress, byronAddressFor, byronLikeAddress, enterpriseAddress, makeKey, makeRecipients, nftUnit, policy, rng, utxo } from "./fixtures/plannerWallets";
 import { planPayout } from "./planPayout";
 import { attachWitnesses, isSignStop, pickWitnesses, supportsBulkSigning, walletErrorInfo } from "./signPlannedTxs";
-import { hexToBytes, txHashOfCbor } from "./txMeasure";
+import { SIZE_MARGIN_BYTES, hexToBytes, txHashOfCbor } from "./txMeasure";
 
 describe("CIP-30 UTxO conversion", () => {
   const r = rng(11);
@@ -173,5 +173,10 @@ describe("attaching witnesses", () => {
     const extra = Array.from({ length: 20 }, () => signFor(vkeyTx, makeKey(r)));
     const bloated = new TransactionWitnessSet.TransactionWitnessSet({ vkeyWitnesses: [signFor(vkeyTx, key), ...extra] });
     expect(() => attachWitnesses(vkeyTx, bloated)).toThrow(/its fee covers/);
+    // The limit is the plan's own: size plus the margin it was planned with.
+    expect(vkeyTx.maxSignedSize).toBe(vkeyTx.size + SIZE_MARGIN_BYTES);
+    const witnesses = TransactionWitnessSet.fromVKeyWitnesses([signFor(vkeyTx, key)]);
+    expect(txHashOfCbor(attachWitnesses(vkeyTx, witnesses))).toBe(vkeyTx.txHash);
+    expect(() => attachWitnesses({ ...vkeyTx, maxSignedSize: vkeyTx.size - 1 }, witnesses)).toThrow(/its fee covers/);
   });
 });

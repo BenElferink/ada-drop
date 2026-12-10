@@ -879,6 +879,7 @@ describe("runBatchedPayout: batching and chaining (#156)", { timeout: 60_000 }, 
     expect(ledger.signCalls.every((c) => c.kind === "bulk")).toBe(true);
     expect(ledger.signCalls[0].txs).toBe(result.txHashes.length);
     expect(result.signing.sequentialFallback).toBe(false);
+    expect(result.signing.maxTxsPerApproval).toBe(2);
     expectPaidExactlyOnce(ledger, recipients, "lovelace");
   });
 
@@ -952,6 +953,13 @@ describe("runBatchedPayout: batching and chaining (#156)", { timeout: 60_000 }, 
     const rounds = never.ledger.signCalls.length - 1;
     expect(w2.calls.filter((ms) => ms === 5_000)).toHaveLength(rounds * 12);
     expectPaidExactlyOnce(never.ledger, recipients, "lovelace");
+  });
+
+  it("refuses settings that would loop forever: a TTL inside the send margin, a zero change poll", async () => {
+    const { ledger, run } = setup({ recipients: lovelaceRecipients(10) });
+    expect((await run({ ttlSeconds: 60 })).errorCode).toBe("INVALID_INPUT");
+    expect((await run({ changeWaitMs: 60_000, changePollMs: 0 })).errorCode).toBe("INVALID_INPUT");
+    expect(ledger.signCalls).toHaveLength(0);
   });
 
   it("recipients at a Byron or script-payment address are listed as unpayable; the rest are paid and the run ends", async () => {

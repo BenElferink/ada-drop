@@ -156,9 +156,10 @@ export const attachWitnesses = (tx: PlannedTx, witnesses: TransactionWitnessSet.
     signed = `84${body}${TransactionWitnessSet.toCBORHex(witnesses)}${tx.cbor.slice(head.length)}`;
   }
   if (txHashOfCbor(signed) !== tx.txHash) throw new Error(`Signing changed the body of ${tx.txHash}`);
-  // Its fee pays for `tx.size` plus the margin: a bigger signed TX would be rejected.
+  // Its fee pays for `tx.size` plus the planner's margin: a bigger signed TX would be rejected.
   const size = signed.length / 2;
-  if (size > tx.size + SIZE_MARGIN_BYTES) throw new Error(`Signed ${tx.txHash} is ${size} bytes, more than the ${tx.size + SIZE_MARGIN_BYTES} its fee covers`);
+  const limit = tx.maxSignedSize ?? tx.size + SIZE_MARGIN_BYTES;
+  if (size > limit) throw new Error(`Signed ${tx.txHash} is ${size} bytes, more than the ${limit} its fee covers`);
   return signed;
 };
 
@@ -173,6 +174,8 @@ export type SignResult = {
   method: "bulk" | "sequential";
   /** Wallet signing requests made (one bulk call, or one per TX). */
   calls: number;
+  /** Most TXs one accepted request signed (1 when signing one at a time). */
+  largestCall: number;
 };
 
 /**
@@ -191,6 +194,7 @@ export const signPlannedTxs = async (
   const signed: string[] = [];
   let stoppedAt: SignResult["stoppedAt"];
   let calls = 0;
+  let largestCall = 0;
   const signTxs = opts.bulk ? bulkSignTxs(api) : undefined;
   const method: SignResult["method"] = signTxs ? "bulk" : "sequential";
   /**
@@ -244,7 +248,13 @@ export const signPlannedTxs = async (
       };
       return false;
     }
-    for (let i = from; i < to; i += 1) if (!accept(i, sets[i - from])) return false;
+    for (let i = from; i < to; i += 1) {
+      if (!accept(i, sets[i - from])) {
+        largestCall = Math.max(largestCall, i - from);
+        return false;
+      }
+    }
+    largestCall = Math.max(largestCall, to - from);
     return true;
   };
 
@@ -265,5 +275,6 @@ export const signPlannedTxs = async (
       if (!accept(i, witnessSetHex)) break;
     }
   }
-  return { signed, method, calls, ...(stoppedAt ? { stoppedAt } : {}) };
+  if (method === "sequential" && signed.length) largestCall = 1;
+  return { signed, method, calls, largestCall, ...(stoppedAt ? { stoppedAt } : {}) };
 };

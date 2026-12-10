@@ -75,6 +75,8 @@ export type PlannedTx = {
   txHash: string;
   /** Serialized size once signed (placeholder witnesses measured). */
   size: number;
+  /** Largest signed size its fee pays for (`size` plus the planner's size margin). */
+  maxSignedSize?: number;
   fee: bigint;
   recipients: PlannedRecipient[];
   devFee: { address: string; lovelace: bigint; outputIndex: number } | null;
