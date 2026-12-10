@@ -675,7 +675,6 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       // a second click before the first rendered: that run is this page's
       if (startedRef.current) return;
       setAllowPreFlightChecks(false);
-      setRanOnce(true);
       setStarted(true);
       startedRef.current = true;
       setStatus({ type: StatusType.Info, title: "", message: "" });
@@ -727,6 +726,8 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           return;
         }
         session.setPayer(stakeKey);
+        // the list is final from here on (a refusal above leaves it editable)
+        setRanOnce(true);
         await runLocked(walletPromise, session, withPaid(processedRecipients, session.paid));
       };
 
