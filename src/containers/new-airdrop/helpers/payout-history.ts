@@ -77,7 +77,7 @@ export const retryPendingHistory = async ({ create = createAirdropRecord, record
     const pending = loadPendingHistory()
     if (!pending.length) return
     const created = new Map<string, string>()
-    const groupOf = (b: PendingHistoryBatch) => b.payout ?? `${b.creator}:${b.tokenId}`
+    const groupOf = (b: PendingHistoryBatch) => `${b.payout ?? ''}:${b.creator}:${b.tokenId}`
     const tried = new Set(pending.map((b) => b.txHash))
     const done = new Set<string>()
     const toComplete = new Set<string>()

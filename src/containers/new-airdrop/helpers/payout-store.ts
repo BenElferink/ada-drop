@@ -30,8 +30,12 @@ export type PaidBatch = {
   method?: AirdropMethodCode | null
 }
 
-/** `change`: the paying wallet's change address, so a reload can tell change from a payment (#155). */
-export type InFlightTx = { txHash: string; cbor: string; at: number; change?: string }
+/**
+ * `change`: the paying wallet's change address, so a reload can tell change from a payment (#155).
+ * `fee`: whether its output 0 is the service fee (the first TX sent while the fee is unpaid): the
+ * service wallet may also be on the list, and the fee is never its payout (#155).
+ */
+export type InFlightTx = { txHash: string; cbor: string; at: number; change?: string; fee?: boolean }
 
 /** What a finished payout paid, kept in its tombstone: a later page of this token asks before paying them again. */
 export type ClosedPayout = {
@@ -176,7 +180,8 @@ export const findRecentlyPaid = (tokenId: string, recipients: readonly PayoutRec
   try {
     for (const key of keysOf(s, tokenPrefix(tokenId))) {
       const closed = loadSavedPayout(key, now)?.closed
-      if (closed?.reason !== 'finished' || now - closed.at > RECENTLY_PAID_MS) continue
+      // finished, or started over: what it paid was paid either way
+      if (!closed || now - closed.at > RECENTLY_PAID_MS) continue
       const overlap = (closed.paid ?? []).filter((p) => listed.has(p.stakeKey))
       if (!overlap.length) continue
       for (const p of overlap) if (!paid.has(p.stakeKey)) paid.set(p.stakeKey, p)
@@ -326,7 +331,9 @@ export const recipientMatcher = (recipients: readonly PayoutRecipient[]) => {
  * Change is an output to the wallet's change address, or to any address of its stake credential or
  * of the payer's (the wallet may hand out another change address; records saved before #155 have
  * no change address). A creator on their own list isn't counted as paid by it: at worst they pay
- * themselves twice.
+ * themselves twice. The fee is output 0 of a TX that carries it (`fee`; records saved before it
+ * was kept: output 0 to the fee address), and never counts as the service wallet's payout: that
+ * wallet, when on the list, is paid only by an output of its own.
  */
 export const readInFlight = (
   tx: InFlightTx,
@@ -341,7 +348,8 @@ export const readInFlight = (
   let devFee = false
   let listed = 0
   let unknownOutputs = 0
-  for (const output of decoded.body.outputs) {
+  const feeIndex = devFeeAddress && tx.fee !== false ? 0 : -1
+  for (const [index, output] of decoded.body.outputs.entries()) {
     let address: string
     try {
       address = Address.toBech32(output.address)
@@ -349,20 +357,22 @@ export const readInFlight = (
       unknownOutputs += 1
       continue
     }
+    if (index === feeIndex && address === devFeeAddress) {
+      devFee = true
+      continue
+    }
     const credential = stakeCredentialOfAddress(address)
     if (address === tx.change || (credential && changeCredentials.has(credential))) continue
     // ADA: what the output actually carries (the list may be rounded up later); tokens aren't rounded
     const carried = () => (tokenId === 'lovelace' ? Assets.lovelaceOf(output.assets) : Assets.getUnits(output.assets).includes(tokenId) ? Assets.getByUnit(output.assets, tokenId) : 0n)
     const r = match(address)
-    if (devFeeAddress && address === devFeeAddress) devFee = true
-    else if (!r) {
+    if (!r) {
       const stakeKey = decodeShelleyAddress(address)?.stakeAddress
       if (!stakeKey) unknownOutputs += 1
       else if (!paid.some((p) => p.stakeKey === stakeKey)) paid.push({ stakeKey: stakeKey as StakeKey, quantity: Number(carried()) })
       continue
     }
-    // the service wallet on the list at the fee address counts as paid too
-    if (r && !paid.some((p) => p.stakeKey === r.stakeKey)) {
+    if (!paid.some((p) => p.stakeKey === r.stakeKey)) {
       listed += 1
       paid.push({ stakeKey: r.stakeKey, quantity: tokenId === 'lovelace' ? Number(carried()) : r.payout })
     }

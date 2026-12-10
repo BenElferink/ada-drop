@@ -168,7 +168,7 @@ describe('a payout that just finished: asked before its wallets are paid again (
     for (const r of ctx.recipients) expect(ctx.ledger.paidTo(r.address)).toHaveLength(2)
   })
 
-  it('not after a week, nor after "Start over"', async () => {
+  it('not after 10 days; after "Start over" it still asks, for what that run paid', async () => {
     const ctx = setup()
     await run(ctx, open(ctx))
     expect(open(ctx, ctx.recipients, { now: () => Date.now() + RECENTLY_PAID_MS + 1 }).recentlyPaid).toBeNull()
@@ -177,8 +177,10 @@ describe('a payout that just finished: asked before its wallets are paid again (
     store.clear()
     const page = open(other)
     await run(other, page)
+    const paid = page.paid.map((p) => p.stakeKey).sort()
+    expect(paid.length).toBeGreaterThan(0)
     expect(page.discard()).toBe('discarded')
-    expect(open(other).recentlyPaid).toBeNull()
+    expect(open(other).recentlyPaid?.paid.map((p) => p.stakeKey).sort()).toEqual(paid)
   })
 })
 
@@ -219,7 +221,7 @@ describe('without run locks, a TX that pays a wallet another writer paid is refu
   })
 })
 
-describe('a page opened while another run holds the lock takes nothing from it (C1)', () => {
+describe('a page opened while another run holds the lock takes nothing from it (C1)', { timeout: 30_000 }, () => {
   it('related records stay where they are', async () => {
     const ctx = setup({ cip103: false, unknownInputs: 'throw', decline: (call) => call === 3 })
     await run(ctx, open(ctx))
@@ -256,6 +258,20 @@ describe('"Start over" (#155)', { timeout: 30_000 }, () => {
     expect(page.paid.length).toBeGreaterThan(0)
     // asked again, with that progress shown
     expect(page.discard()).toBe('discarded')
+  })
+
+  it('on another list that shares wallets with a stopped payout, leaves that payout to resume', async () => {
+    const ctx = setup({ cip103: false, unknownInputs: 'throw', decline: (call) => call === 3 })
+    const stopped = await run(ctx, open(ctx)) // airdrop 1 pays some, then stops
+    const paidBy1 = stopped.paidRecipients.length
+    expect(paidBy1).toBeGreaterThan(0)
+    const overlapping = [...ctx.recipients.slice(0, 10), ...withStakeKeys(makeRecipients(rng(78), 5, () => 2_000_000, { networkId: 0 }))]
+    const page2 = open(ctx, overlapping) // airdrop 2: shows airdrop 1's progress, the user starts over
+    expect(page2.resumedFrom?.listChanged).toBe(true)
+    expect(page2.discard()).toBe('discarded')
+    const reopened = open(ctx)
+    expect(reopened.paid).toHaveLength(paidBy1)
+    expect(reopened.devFeePaid).toBe(true)
   })
 
   it('refuses once another run finished it', async () => {

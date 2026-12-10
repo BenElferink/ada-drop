@@ -114,6 +114,11 @@ export const createPayoutSession = ({
   const own = loadSavedPayout(key, now())
   const related = runLockHeld ? [] : findRelatedPayouts(tokenId, key, recipients, devFeeAddress, now())
   let pendingRetire = related.map((r) => r.key)
+  /**
+   * Related records are retired only once this page sends (or records) something: until then each
+   * keeps its own copy, so a page that only looked, or started over, takes nothing from them.
+   */
+  let mayRetire = false
   /** Tombstones that were there when this page opened (earlier, finished airdrops). */
   const seenClosed = closedPayouts(tokenId, now())
   let closedElsewhere = false
@@ -160,8 +165,10 @@ export const createPayoutSession = ({
     const outcome = saveSavedPayout(key, state, now())
     if (outcome === 'saved') {
       base = clone(state)
-      for (const k of pendingRetire) clearSavedPayout(k)
-      pendingRetire = []
+      if (mayRetire) {
+        for (const k of pendingRetire) clearSavedPayout(k)
+        pendingRetire = []
+      }
       saveIssue = null
     } else {
       saveIssue = outcome
@@ -171,10 +178,10 @@ export const createPayoutSession = ({
   // in-flight TXs now count as unresolved, and related records are taken in: save that form
   if (resumedFrom) persist()
 
-  /** The list's wallets a TX about to be sent pays; throws if it can't be decoded. */
-  const stakeKeysOf = (cbor: string, change: string | undefined) => {
+  /** The wallets a TX about to be sent pays; throws if it can't be decoded. */
+  const stakeKeysOf = (cbor: string, change: string | undefined, fee: boolean) => {
     try {
-      return new Set(inFlightToUnresolved({ txHash: '', cbor, at: now(), change }, recipients, devFeeAddress, tokenId, { payer: state.payer })?.recipients.map((r) => r.stakeKey) ?? [])
+      return new Set(inFlightToUnresolved({ txHash: '', cbor, at: now(), change, fee }, recipients, devFeeAddress, tokenId, { payer: state.payer })?.recipients.map((r) => r.stakeKey) ?? [])
     } catch {
       throw new PayoutTxUnreadableError()
     }
@@ -342,8 +349,13 @@ export const createPayoutSession = ({
     onSubmit: (txHash: string, cbor: string, change?: string) => {
       if (checkClosedElsewhere()) throw new PayoutClosedElsewhereError()
       pruneInFlight()
-      checkNotPaidElsewhere(txHash, stakeKeysOf(cbor, change))
-      if (!state.inFlight.some((t) => t.txHash === txHash)) state.inFlight.push({ txHash, cbor, at: now(), ...(change ? { change } : {}) })
+      // the run plans the fee (output 0) only while it is unpaid, and only once: it starts from this
+      // page's devFeePaid, and a TX of it that lands reaches it here first (`onBatchSubmitted`)
+      const fee = !!devFeeAddress && !state.devFeePaid && !state.inFlight.some((t) => t.txHash !== txHash && t.fee !== false)
+      checkNotPaidElsewhere(txHash, stakeKeysOf(cbor, change, fee))
+      if (!state.inFlight.some((t) => t.txHash === txHash)) state.inFlight.push({ txHash, cbor, at: now(), fee, ...(change ? { change } : {}) })
+      // this page sends now: the related records it took in are retired once this is saved
+      mayRetire = true
       if (persist() === 'failed') {
         state.inFlight = state.inFlight.filter((t) => t.txHash !== txHash)
         throw new PayoutNotSavedError()
@@ -358,6 +370,7 @@ export const createPayoutSession = ({
       state.paid = [...state.paid, ...info.allPaidRecipients.filter((p) => !have.has(p.stakeKey)).map((p) => ({ ...p }))]
       state.inFlight = state.inFlight.filter((t) => t.txHash !== info.txHash)
       state.unresolvedTxs = state.unresolvedTxs.filter((u) => u.txHash !== info.txHash)
+      mayRetire = true
       persist()
     },
 
@@ -393,7 +406,7 @@ export const createPayoutSession = ({
       state = emptyPayoutState()
       base = emptyPayoutState()
       seenClosed.set(key, closeSavedPayout(key, 'finished', now(), paid))
-      for (const k of pendingRetire) clearSavedPayout(k)
+      if (mayRetire) for (const k of pendingRetire) clearSavedPayout(k)
       pendingRetire = []
     },
 
@@ -422,10 +435,13 @@ export const createPayoutSession = ({
       if (!canDiscard()) return 'busy'
       if (JSON.stringify([state.paid, state.devFeePaid, state.unresolvedTxs, state.inFlight].map((x) => (Array.isArray(x) ? x.length : x))) !== seen) return 'changed'
       keepPendingHistory(tokenId, state.unrecorded, false)
+      const paid = { paid: state.paid, devFeePaid: state.devFeePaid }
       state = emptyPayoutState()
       base = emptyPayoutState()
-      seenClosed.set(key, closeSavedPayout(key, 'discarded', now()))
-      for (const k of pendingRetire) clearSavedPayout(k)
+      // the tombstone keeps whom it paid (related records included): a page of any of those lists
+      // opened later asks before paying them again
+      seenClosed.set(key, closeSavedPayout(key, 'discarded', now(), paid))
+      if (mayRetire) for (const k of pendingRetire) clearSavedPayout(k)
       pendingRetire = []
       return 'discarded'
     },

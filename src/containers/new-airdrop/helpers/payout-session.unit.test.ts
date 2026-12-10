@@ -182,8 +182,9 @@ describe('payout session: reload safety (#147)', { timeout: 30_000 }, () => {
     const second = pageLoad(ctx, {}, changed)
     expect(second.session.resumedFrom?.listChanged).toBe(true)
     expect(second.session.devFeePaid).toBe(true)
-    expect(store.has(ctx.key)).toBe(false) // the old record is taken in, not left to be found twice
+    expect(store.has(ctx.key)).toBe(true) // the old record is kept until this page sends anything
     const result = await second.run()
+    expect(store.has(ctx.key)).toBe(false) // then it is retired: taken in, not left to be found twice
     expect(result.error).toBeUndefined()
     expect(result.ended).toBe(true)
     expectEachPaidOnce(ctx, changed)

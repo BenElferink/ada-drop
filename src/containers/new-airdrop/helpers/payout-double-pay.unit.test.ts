@@ -118,12 +118,13 @@ const signAll = (ctx: Ctx, page: Page, opts: SignAllOptions = {}) =>
 /** Outputs in a block paying this stake key, at any of its addresses. */
 const paidCount = (ctx: Ctx, addresses: readonly string[]) => addresses.reduce((n, a) => n + ctx.ledger.paidTo(a).length, 0)
 
-const expectNobodyPaidTwice = (ctx: Ctx, lists: PayoutRecipient[][]) => {
+/** `devOnList`: the service wallet is on the list too, so its address gets its payout as well (checked apart). */
+const expectNobodyPaidTwice = (ctx: Ctx, lists: PayoutRecipient[][], { devOnList = false } = {}) => {
   const addresses = new Map<string, Set<string>>()
   for (const r of lists.flat()) addresses.set(r.stakeKey, (addresses.get(r.stakeKey) ?? new Set()).add(r.address))
   const twice = [...addresses].filter(([, a]) => paidCount(ctx, [...a]) > 1).map(([k]) => k)
   expect(twice, `${twice.length} wallet(s) paid twice`).toEqual([])
-  expect(ctx.ledger.paidTo(ctx.devFee.address).length, 'service fee outputs').toBeLessThanOrEqual(1)
+  if (!devOnList) expect(ctx.ledger.paidTo(ctx.devFee.address).length, 'service fee outputs').toBeLessThanOrEqual(1)
 }
 
 /** Holds the run after its first TX is submitted (and saved) until `release()`. */
@@ -312,5 +313,44 @@ describe('a reload mid-submit never pays a wallet twice (#155, C2)', { timeout: 
     expect(reopened.session.unresolvedTxs).toHaveLength(1)
     expect(await signAll(ctx, reopened)).toMatchObject({ ended: true })
     expectNobodyPaidTwice(ctx, [ctx.recipients])
+  })
+})
+
+describe('the service wallet on the list gets its payout and the fee, each once (#155)', { timeout: 60_000 }, () => {
+  /** The service wallet as a snapshot lists it, at the fee address. */
+  const devOnList = (ctx: Ctx): PayoutRecipient => ({ stakeKey: ctx.devFee.stakeKey, address: ctx.devFee.address, payout: 3_000_000 } as PayoutRecipient)
+  const amounts = (ctx: Ctx) => ctx.ledger.paidTo(ctx.devFee.address).map((o) => Number(o.lovelace)).sort((a, b) => a - b)
+
+  const reloadMidSubmit = async (ctx: Ctx, list: PayoutRecipient[]) => {
+    void signAll(ctx, await openPage(ctx, list), { wallet: hanging(ctx) })
+    await vi.waitFor(() => expect(ctx.ledger.mempool.length).toBe(1))
+    held.clear()
+    return openPage(ctx, list)
+  }
+
+  it('paid in TX 0 next to the fee: the fee output is not its payout', async () => {
+    const ctx = setup()
+    const dev = devOnList(ctx)
+    const list = [dev, ...ctx.recipients]
+    const reloaded = await reloadMidSubmit(ctx, list)
+    const tx0 = reloaded.session.unresolvedTxs[0]
+    expect(tx0.devFee).toBe(true)
+    expect(tx0.recipients.filter((r) => r.stakeKey === dev.stakeKey)).toEqual([{ stakeKey: dev.stakeKey, quantity: dev.payout }])
+    expect(await signAll(ctx, reloaded)).toMatchObject({ ended: true })
+    expect(amounts(ctx)).toEqual([dev.payout, ctx.devFee.lovelace])
+    expectNobodyPaidTwice(ctx, [ctx.recipients], { devOnList: true })
+  })
+
+  it('paid in a later TX: TX 0 carrying the fee does not mark it paid', async () => {
+    const ctx = setup()
+    const dev = devOnList(ctx)
+    const list = [...ctx.recipients, dev]
+    const reloaded = await reloadMidSubmit(ctx, list)
+    const tx0 = reloaded.session.unresolvedTxs[0]
+    expect(tx0.devFee).toBe(true)
+    expect(tx0.recipients.some((r) => r.stakeKey === dev.stakeKey)).toBe(false)
+    expect(await signAll(ctx, reloaded)).toMatchObject({ ended: true })
+    expect(amounts(ctx)).toEqual([dev.payout, ctx.devFee.lovelace])
+    expectNobodyPaidTwice(ctx, [ctx.recipients], { devOnList: true })
   })
 })
