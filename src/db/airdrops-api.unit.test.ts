@@ -125,6 +125,11 @@ describe('migrations', () => {
       { id: 'p-1', status: 'pending', tx_count: 0 },
     ])
 
+    // Between the deploy and 0003, a pending row made by the older code becomes active with its first tx.
+    const old = { id: 'p-0', creatorStakeKey: 'stake1x', tokenId: 'lovelace', method: null }
+    expect(await recordVerifiedTx(freshDb, old, { txHash: 'b'.repeat(64), recipients: [{ stakeKey: BOB, qty: '7' }] }, '7', null)).toBe('recorded')
+    expect((await fresh.query('SELECT status, tx_count FROM airdrops WHERE id = $1', ['p-0'])).rows).toEqual([{ status: 'active', tx_count: 1 }])
+
     // 0003: pending rows go, listed and legacy rows stay, and no row can be pending again.
     await fresh.exec(`INSERT INTO airdrops (id, creator_stake_key, token_id, total_qty, status, legacy) VALUES ('l-1', 'stake1x', 'lovelace', 5, 'completed', true)`)
     await migrate(freshDb, { migrationsFolder: source })
@@ -133,6 +138,7 @@ describe('migrations', () => {
     expect(after.rows).toEqual([
       { id: 'l-1', status: 'completed' },
       { id: 'n-1', status: 'active' },
+      { id: 'p-0', status: 'active' },
     ])
     await expect(fresh.exec(`INSERT INTO airdrops (id, creator_stake_key, token_id) VALUES ('p-2', 'stake1x', 'lovelace')`)).rejects.toThrow()
     await expect(fresh.exec(`INSERT INTO airdrops (id, creator_stake_key, token_id, status) VALUES ('p-3', 'stake1x', 'lovelace', 'pending')`)).rejects.toThrow()
