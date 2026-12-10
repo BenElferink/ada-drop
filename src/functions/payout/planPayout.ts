@@ -400,6 +400,8 @@ export const feeProblem = (
   changeFixedBytes: number,
 ): string | null => {
   if (t.fee < t.minFee) return "is too low";
+  // its bytes, with its coin's encoding, and the outputs array's length header if it grows (at
+  // most one byte; else the bound is a byte loose)
   const changeOwnFee = BigInt(params.minFeeA) * BigInt(changeFixedBytes + cborHeadLen(t.dustToFee) + 1);
   if (t.dustToFee >= minLovelaceForBytes(changeFixedBytes, params) + changeOwnFee) return `burns ${t.dustToFee} lovelace that could be change`;
   if (t.fee > t.minFee + t.dustToFee + BigInt(params.minFeeA) * BigInt(FEE_SLACK_BYTES)) return `${t.fee} is above what it needs`;
@@ -875,6 +877,8 @@ const verifyPlan = (
     const witnessSet = placeholderWitnessSet(witnessNeeds(planned.inputs));
     const size = signedSize(tx.body, witnessSet, TX_CODEC);
     if (size !== planned.size || size > ctx.sizeLimit) fail(`TX ${planned.index} size ${size} exceeds ${ctx.sizeLimit}`);
+    // dust goes to the fee only when there is no change to fold it into
+    if (planned.dustToFee > 0n && planned.change.length) fail(`TX ${planned.index} folds dust into the fee but has change`);
     const feeIssue = feeProblem({ fee: tx.body.fee, minFee: minFeeForSize(size + ctx.sizeMargin, params), dustToFee: planned.dustToFee }, params, ctx.changeFixedBytes);
     if (feeIssue) fail(`TX ${planned.index} fee ${feeIssue}`);
     // Every output has exactly one role, checked by address and value: dev fee (TX 0, output 0),
