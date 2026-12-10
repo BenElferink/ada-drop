@@ -50,7 +50,6 @@
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.3",
-    "@eslint/eslintrc": "^3.3.7",
     "@tailwindcss/postcss": "^4.3.5",
     "@types/node": "^26.6.11",
     "@types/pg": "^8.23.1",
