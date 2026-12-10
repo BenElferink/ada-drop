@@ -405,7 +405,8 @@ export const readInFlight = (
       devFee,
       ...(ttl !== undefined ? { ttlSlot: Number(ttl) } : {}),
       expiresAt: tx.at + DEFAULT_TTL_SECONDS * 1000,
-      cbor: tx.cbor,
+      // no signed bytes: whom it pays is read back here, not known exactly, so it is never sent
+      // again (only a run's own saved entry is, #175)
     },
     listed,
     unknownOutputs,

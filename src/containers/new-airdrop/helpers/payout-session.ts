@@ -507,7 +507,8 @@ export const createPayoutSession = ({
       // another writer sent meanwhile (no run locks) stay, so their wallets aren't planned again
       const fromRun = new Set([...handedToRun, ...touchedByRun, ...result.unresolvedTxs.map((u) => u.txHash), ...result.paidRecipients.map((p) => p.txHash)])
       const savedCbor = new Map([
-        ...state.inFlight.flatMap((t) => (t.entry?.cbor ?? t.cbor ? [[t.txHash, (t.entry?.cbor ?? t.cbor)!] as const] : [])),
+        // only a run's own saved entry: a record read back from its bytes isn't known exactly
+        ...state.inFlight.flatMap((t) => (t.entry?.cbor ? [[t.txHash, t.entry.cbor] as const] : [])),
         ...state.unresolvedTxs.flatMap((u) => (u.cbor ? [[u.txHash, u.cbor] as const] : [])),
       ])
       state.unresolvedTxs = [
