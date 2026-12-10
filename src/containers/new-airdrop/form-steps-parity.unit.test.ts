@@ -307,7 +307,7 @@ describe('Upload File: the recipients and the problems are the old ones', () => 
   })
 
   it('#132: amounts the token cannot hold exactly are refused, the other rows are as before', async () => {
-    const tooPrecise = (row: number, origin: string) => ({ row, type: StatusType.Error, message: 'Amount has decimals, but this token has none', origin })
+    const tooPrecise = (row: number, origin: string) => ({ row, type: StatusType.Error, message: 'Amount has decimals, but this token has none: round it in the sheet', origin })
     const now = await parseRecipientRows(ROWS['messy amounts'], 0, { getWallet })
     const old = await oldParse(ROWS['messy amounts'], 0, getWallet)
     // '₳1,000.5', '1..2' and '1.2.3' were floored to 1000, 1 and 1
@@ -330,7 +330,7 @@ describe('Upload File: the recipients and the problems are the old ones', () => 
     ]
     expect((await oldParse(tiny, 6, getWallet)).recipients.map(({ payout }) => payout)).toEqual([17_000_000])
     for (const decimals of [0, 6]) {
-      const message = decimals ? "Amount has more than 6 decimals, this token's maximum" : 'Amount has decimals, but this token has none'
+      const message = decimals ? "Amount has more than 6 decimals, this token's maximum: round it in the sheet" : 'Amount has decimals, but this token has none: round it in the sheet'
       expect(await parseRecipientRows(tiny, decimals, { getWallet })).toEqual({
         recipients: [],
         errors: [

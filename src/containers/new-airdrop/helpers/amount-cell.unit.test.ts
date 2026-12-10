@@ -37,8 +37,10 @@ describe('readAmountCell', () => {
     expect(error(1e-7, 6)).toBe(AMOUNT_TOO_PRECISE(6))
     expect(error('1e-999999999', 6)).toBe(AMOUNT_TOO_PRECISE(6))
     expect(error('0.28999999999999999', 2)).toBe(AMOUNT_TOO_PRECISE(2))
-    expect(AMOUNT_TOO_PRECISE(0)).toBe('Amount has decimals, but this token has none')
-    expect(AMOUNT_TOO_PRECISE(6)).toBe("Amount has more than 6 decimals, this token's maximum")
+    expect(AMOUNT_TOO_PRECISE(0)).toBe('Amount has decimals, but this token has none: round it in the sheet')
+    // a formula result such as =0.1+0.2 is refused too, rather than floored
+    expect(error(0.1 + 0.2, 6)).toBe(AMOUNT_TOO_PRECISE(6))
+    expect(AMOUNT_TOO_PRECISE(6)).toBe("Amount has more than 6 decimals, this token's maximum: round it in the sheet")
   })
 
   it('refuses more base units than a safe integer', () => {
@@ -51,12 +53,12 @@ describe('readAmountCell', () => {
   })
 
   it('refuses zero, negative, non-finite and non-numbers', () => {
-    for (const cell of [0, -0, -5, NaN, Infinity, -Infinity, '', '0', '0.000', '0e5', 'abc', 'e5', '.', '.e5', null, undefined, true])
+    for (const cell of [0, -0, -5, NaN, Infinity, -Infinity, '', '0', '0.000', '0e5', 'abc', 'e5', '.', '.e5', null, undefined, true, new Date(2026, 0, 1), {}, [5]])
       expect(error(cell, 6), String(cell)).toBe(AMOUNT_INVALID)
   })
 
   it('refuses an exponent mixed with other text instead of dropping the e', () => {
-    for (const text of ['2e6 ADA', '₳1.5E+3', '1.5 E 3', '1,5e3']) expect(error(text, 0), text).toBe(AMOUNT_INVALID)
+    for (const text of ['2e6 ADA', '₳1.5E+3', '1.5 E 3', '1,5e3', '1E−7', '1e - 7', '1e+ 3', '1e –7']) expect(error(text, 0), text).toBe(AMOUNT_INVALID)
   })
 
   it('refuses decimals that are not a whole number', () => {

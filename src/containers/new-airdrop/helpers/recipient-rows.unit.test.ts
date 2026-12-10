@@ -195,7 +195,7 @@ describe('parseRecipientRows: amounts in exponent form or past the decimals are 
 
   it('1e-7 with 0 decimals is refused, never paid 17 tokens', async () => {
     for (const rows of [await xlsxRows([1e-7]), await xlsxRows(['1e-7']), await csvRows(['1e-7']), [{ Amount: 1e-7, Wallet: 'wallet1' }]])
-      expect(await parse(rows, 0)).toEqual({ paid: {}, errors: [[1, 'Amount has decimals, but this token has none', String(rows[0].Amount)]] })
+      expect(await parse(rows, 0)).toEqual({ paid: {}, errors: [[1, 'Amount has decimals, but this token has none: round it in the sheet', String(rows[0].Amount)]] })
   })
 
   it('decimals past the token decimals are refused, not floored', async () => {
@@ -203,14 +203,14 @@ describe('parseRecipientRows: amounts in exponent form or past the decimals are 
     expect(await parse(rows, 2)).toEqual({
       paid: { 4: 100, 5: 10 },
       errors: [
-        [1, 'Amount has more than 2 decimals, this token\'s maximum', '0.123'],
-        [2, 'Amount has more than 2 decimals, this token\'s maximum', '0.123'],
-        [3, 'Amount has more than 2 decimals, this token\'s maximum', '2.5e-7'],
+        [1, 'Amount has more than 2 decimals, this token\'s maximum: round it in the sheet', '0.123'],
+        [2, 'Amount has more than 2 decimals, this token\'s maximum: round it in the sheet', '0.123'],
+        [3, 'Amount has more than 2 decimals, this token\'s maximum: round it in the sheet', '2.5e-7'],
       ],
     })
     // a CSV number past what a double holds is read as the nearest double, whose digits are then too many
     expect((await parse(await csvRows(['0.1234567890123456789']), 6)).errors).toEqual([
-      [1, 'Amount has more than 6 decimals, this token\'s maximum', '0.12345678901234568'],
+      [1, 'Amount has more than 6 decimals, this token\'s maximum: round it in the sheet', '0.12345678901234568'],
     ])
   })
 

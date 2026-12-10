@@ -1,13 +1,16 @@
 /** Why a Custom List amount cell can't be paid, as the Upload File step lists it. */
 export const AMOUNT_INVALID = 'Amount is invalid'
 export const AMOUNT_TOO_PRECISE = (decimals: number) =>
-  decimals === 0 ? 'Amount has decimals, but this token has none' : `Amount has more than ${decimals} decimals, this token's maximum`
+  `${decimals === 0 ? 'Amount has decimals, but this token has none' : `Amount has more than ${decimals} decimals, this token's maximum`}: round it in the sheet`
 export const AMOUNT_TOO_LARGE = 'Amount is too large to pay exactly'
 
 /** A positive decimal, optionally in exponent form: `29`, `+0.29`, `.5`, `5.`, `1e6`, `1.5E+3`, `1e-7`. */
 const DECIMAL = /^\+?(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i
-/** An exponent written between digits (`1.5E+3`, `2e6 ADA`): the old cleaning would drop the `e` and keep the digits. */
-const HAS_EXPONENT = /[\d.]\s*e\s*[+-]?\d/i
+/**
+ * An exponent after a digit, with any one sign and spaces (`2e6 ADA`, `1E−7` with a Unicode minus, `1e - 7`): the old
+ * cleaning would drop the `e` and its sign and keep the digits.
+ */
+const HAS_EXPONENT = /[\d.]\s*e\s*[^\d\s]?\s*\d/i
 
 const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER)
 
@@ -27,8 +30,11 @@ export const readAmountCell = (cell: unknown, decimals: number): AmountCell => {
   if (typeof cell === 'number') {
     if (!Number.isFinite(cell) || cell <= 0) return { error: AMOUNT_INVALID }
     text = String(cell)
+  } else if (typeof cell !== 'string') {
+    // a date, a boolean or an empty cell: never an amount (the old cleaning read a Date's digits)
+    return { error: AMOUNT_INVALID }
   } else {
-    const raw = String(cell ?? '').trim()
+    const raw = cell.trim()
     if (DECIMAL.test(raw)) text = raw
     else if (HAS_EXPONENT.test(raw)) return { error: AMOUNT_INVALID }
     else
