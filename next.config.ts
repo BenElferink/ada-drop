@@ -12,6 +12,9 @@ const isPreview = process.env.VERCEL_ENV === "preview";
  *   wallets that inject a <script src> from their own bundle. No inline event handlers (`script-src-attr 'none'`).
  * - Framing: only Eternl, whose web and mobile dApp browsers embed dApps in an iframe and connect through Weld's
  *   Eternl DApp Connector Bridge (a postMessage from the parent frame). Anyone else framing the signing UI is refused.
+ * - Wallets: Weld 0.7.0 loads no remote scripts, frames, workers or APIs; every wallet, `nufiSnap` (MetaMask) included,
+ *   is a CIP-30 object an extension puts on `window.cardano`. Adding NuFi's dApp SDK (a nu.fi widget iframe) would need
+ *   its origins in frame-src and connect-src.
  * - Connections: our API, plus the third-party APIs the browser calls directly (ADA Handle lookups, cswap farmers).
  * - Images: token images in the pay flow come from token metadata (any https host); the history view limits itself
  *   to the IPFS gateway (src/containers/home/format.ts).
@@ -47,8 +50,9 @@ const csp = (() => {
 const securityHeaders = [
   { key: "Content-Security-Policy", value: csp },
   // No X-Frame-Options: it can't name Eternl's origins, and frame-ancestors above supersedes it in every current browser.
-  // A page that opens this one (window.open) gets no handle to it, so it can't post a fake wallet to the Eternl bridge.
-  { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
+  // A cross-origin page that opens this one (window.open) gets no handle to it, so it can't post a fake wallet to the
+  // Eternl bridge; popups this page opens (wallet sign-in or web-wallet flows) keep theirs.
+  { key: "Cross-Origin-Opener-Policy", value: "same-origin-allow-popups" },
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
   { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=(), payment=(), usb=(), browsing-topics=()" },
