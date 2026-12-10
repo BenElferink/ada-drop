@@ -25,7 +25,8 @@ const typhonWallet = (api: PayoutWallet): PayoutWallet => {
       signTx: (tx, partialSign) => api.signTx(tx, partialSign),
       submitTx: (tx) => api.submitTx(tx),
       cip103: {
-        // one flag for the call: partial signing if any TX asks for it (the planner's always do)
+        // One flag for the whole call: partial signing if any TX asks for it. The planner's always
+        // do; a mixed batch would let the wallet partial-sign every TX in it.
         signTxs: (requests: readonly TxSignatureRequest[]) =>
           signTxs.call(api, requests.map((r) => r.cbor), requests.some((r) => r.partialSign === true)),
       },
@@ -79,7 +80,10 @@ export const withBulkSigning = async (
     onLateAnswer,
   }: { timeoutMs?: number; account?: string; onLateAnswer?: () => void } = {},
 ): Promise<PayoutWallet> => {
-  if (walletKey === TYPHON_WALLET_KEY && typeof api.signTxs === "function" && !api.cip103 && !api.experimental) return typhonWallet(api);
+  // Typhon's own call only when it offers no CIP-103 one (an `experimental` object may hold other calls)
+  if (walletKey === TYPHON_WALLET_KEY && typeof api.signTxs === "function" && !api.cip103?.signTxs && !api.experimental?.signTxs) {
+    return typhonWallet(api);
+  }
   if (supportsBulkSigning(api) || !walletKey || typeof window === "undefined") return api;
   const injected = (window as unknown as { cardano?: Record<string, InjectedWallet | undefined> }).cardano?.[walletKey];
   if (typeof injected?.enable !== "function") return api;

@@ -153,6 +153,8 @@ describe("withBulkSigning", () => {
     const calls: unknown[][] = [];
     const typhon: PayoutWallet = {
       ...plainApi,
+      // other CIP-30 extras live here; no signTxs among them
+      experimental: { getCollateral: async () => [] } as PayoutWallet["experimental"],
       // Typhon's shape: strings and one flag. CIP-103 request objects would be refused.
       signTxs: (async (txs: unknown, partialSign: unknown) => {
         calls.push([txs, partialSign]);
