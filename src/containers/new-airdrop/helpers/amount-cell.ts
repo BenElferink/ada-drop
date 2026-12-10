@@ -65,6 +65,8 @@ export const readAmountCell = (cell: unknown, decimals: number): AmountCell => {
     // a sign or a decimal comma used to be cleaned away (`-5` → 5, `1,5` → 15): refuse it instead (#180)
     else if (MINUS.test(raw)) return { error: AMOUNT_NEGATIVE }
     else if (OTHER_DIGIT.test(raw)) return { error: AMOUNT_INVALID }
+    // a dot stuck to a word (`Rs.5`, `No.5`) is the word's, not a decimal point: refuse rather than read 0.5
+    else if (/\p{L}\.\d/u.test(raw)) return { error: AMOUNT_INVALID }
     else {
       // the number between the text around it: only digits, one dot and thousands separators may be left (`1/2`, `1٫5`,
       // `1，5` or `5+5` used to join into 12, 15 and 55)

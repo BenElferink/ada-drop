@@ -116,7 +116,7 @@ describe('readAmountCell', () => {
   })
 
   it('refuses any other character inside the number instead of joining the digits', () => {
-    for (const text of ['1，5', '1٫5', '1．5', '1·5', '1:5', '1/2', '1 5', '5+5', '1½', '½', '５', '1²', '١٥', '1_000', '1 000.5.', '12 34', "1'5", '1, 000', '5 ADA 5', 'approx. 5', '1 000,50 ADA'])
+    for (const text of ['1，5', '1٫5', '1．5', '1·5', '1:5', '1/2', '1 5', '5+5', '1½', '½', '５', '1²', '١٥', '1_000', '1 000.5.', '12 34', "1'5", '1, 000', '5 ADA 5', 'approx. 5', '1 000,50 ADA', 'Rs.5', 'No.5', 'ADA.5'])
       expect(units(text, 6), text).toBeUndefined()
     for (const text of ['1，5', '1٫5', '1．5', '1·5', '1:5', '1/2', '1 5', '5+5', '1½', '12 34', "1'5"]) expect(error(text, 6), text).toBe(AMOUNT_INVALID)
   })
