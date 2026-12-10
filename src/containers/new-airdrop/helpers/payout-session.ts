@@ -113,12 +113,33 @@ export const createPayoutSession = ({
 }) => {
   const own = loadSavedPayout(key, now())
   const related = runLockHeld ? [] : findRelatedPayouts(tokenId, key, recipients, devFeeAddress, now())
-  let pendingRetire = related.map((r) => r.key)
+  /** Related records taken in, with the `savedAt` this page took them in at. */
+  const pendingRetire = new Map(related.map((r) => [r.key, r.saved.savedAt]))
   /**
-   * Related records are retired only once this page sends (or records) something: until then each
-   * keeps its own copy, so a page that only looked, or started over, takes nothing from them.
+   * Related records are retired only once this page sends (or records) something, finishes or
+   * starts over (its tombstone then keeps whom they paid): a page that only looked takes nothing.
    */
   let mayRetire = false
+  /**
+   * Deletes the related records taken in, unless one changed since (another writer without run
+   * locks): that one stays, and with `takeIn` its news joins this page's state (saved next time).
+   */
+  const retire = (takeIn: boolean) => {
+    for (const [k, seenAt] of [...pendingRetire]) {
+      const current = loadSavedPayout(k, now())
+      if (current && !current.closed && hasProgress(current) && current.savedAt > seenAt) {
+        if (takeIn) {
+          const found = restorePayoutState(current, recipients, devFeeAddress, tokenId, now())
+          state = unionPayoutState(state, found.state)
+          blockedUntil = Math.max(blockedUntil, found.blockedUntil)
+          pendingRetire.set(k, current.savedAt)
+        } else pendingRetire.delete(k)
+        continue
+      }
+      clearSavedPayout(k)
+      pendingRetire.delete(k)
+    }
+  }
   /** Tombstones that were there when this page opened (earlier, finished airdrops). */
   const seenClosed = closedPayouts(tokenId, now())
   let closedElsewhere = false
@@ -165,10 +186,7 @@ export const createPayoutSession = ({
     const outcome = saveSavedPayout(key, state, now())
     if (outcome === 'saved') {
       base = clone(state)
-      if (mayRetire) {
-        for (const k of pendingRetire) clearSavedPayout(k)
-        pendingRetire = []
-      }
+      if (mayRetire) retire(true)
       saveIssue = null
     } else {
       saveIssue = outcome
@@ -310,7 +328,7 @@ export const createPayoutSession = ({
         const found = restorePayoutState(r.saved, recipients, devFeeAddress, tokenId, now())
         state = unionPayoutState(state, found.state)
         blockedUntil = Math.max(blockedUntil, found.blockedUntil)
-        if (!pendingRetire.includes(r.key)) pendingRetire.push(r.key)
+        pendingRetire.set(r.key, r.saved.savedAt)
       }
       persist()
     },
@@ -406,8 +424,7 @@ export const createPayoutSession = ({
       state = emptyPayoutState()
       base = emptyPayoutState()
       seenClosed.set(key, closeSavedPayout(key, 'finished', now(), paid))
-      if (mayRetire) for (const k of pendingRetire) clearSavedPayout(k)
-      pendingRetire = []
+      retire(false)
     },
 
     /**
@@ -429,7 +446,7 @@ export const createPayoutSession = ({
         const found = restorePayoutState(r.saved, recipients, devFeeAddress, tokenId, now())
         state = unionPayoutState(state, found.state)
         blockedUntil = Math.max(blockedUntil, found.blockedUntil)
-        if (!pendingRetire.includes(r.key)) pendingRetire.push(r.key)
+        pendingRetire.set(r.key, r.saved.savedAt)
       }
       persist()
       if (!canDiscard()) return 'busy'
@@ -441,8 +458,7 @@ export const createPayoutSession = ({
       // the tombstone keeps whom it paid (related records included): a page of any of those lists
       // opened later asks before paying them again
       seenClosed.set(key, closeSavedPayout(key, 'discarded', now(), paid))
-      if (mayRetire) for (const k of pendingRetire) clearSavedPayout(k)
-      pendingRetire = []
+      retire(false)
       return 'discarded'
     },
   }

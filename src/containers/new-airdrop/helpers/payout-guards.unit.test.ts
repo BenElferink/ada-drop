@@ -118,6 +118,23 @@ describe('in-flight TXs are matched by stake credential (C2)', { timeout: 30_000
     expect(() => readInFlight({ ...inFlight, cbor: 'not cbor' }, ctx.recipients, ctx.devFee.address, 'lovelace')).toThrow()
   })
 
+  it('the fee is output 0 of the TX that carries it, never the service wallet\'s payout', async () => {
+    const ctx = setup()
+    const tx = await firstTx(ctx) // TX 0: the fee is output 0
+    const inFlight = { txHash: '', cbor: tx.cbor, at: Date.now(), change: ctx.w.address }
+    const dev = { stakeKey: ctx.devFee.stakeKey, address: ctx.devFee.address, payout: 3_000_000 } as (typeof ctx.recipients)[number]
+    for (const fee of [true, undefined]) {
+      // flagged, or a record saved before the flag: output 0 to the fee address is the fee
+      const read = readInFlight({ ...inFlight, fee }, [dev, ...ctx.recipients], ctx.devFee.address, 'lovelace')
+      expect(read.unresolved?.devFee).toBe(true)
+      expect(read.unresolved?.recipients.some((r) => r.stakeKey === dev.stakeKey)).toBe(false)
+    }
+    // a TX that doesn't carry the fee: an output to the service wallet is its payout
+    const read = readInFlight({ ...inFlight, fee: false }, [dev, ...ctx.recipients], ctx.devFee.address, 'lovelace')
+    expect(read.unresolved?.devFee).toBe(false)
+    expect(read.unresolved?.recipients.find((r) => r.stakeKey === dev.stakeKey)).toBeDefined()
+  })
+
   it('one this page cannot read stays saved and holds every reload until it can no longer land', () => {
     const ctx = setup()
     const at = Date.now()
@@ -260,7 +277,7 @@ describe('"Start over" (#155)', { timeout: 30_000 }, () => {
     expect(page.discard()).toBe('discarded')
   })
 
-  it('on another list that shares wallets with a stopped payout, leaves that payout to resume', async () => {
+  it('on another list that shares wallets with a stopped payout: after it, both lists ask before paying them again', async () => {
     const ctx = setup({ cip103: false, unknownInputs: 'throw', decline: (call) => call === 3 })
     const stopped = await run(ctx, open(ctx)) // airdrop 1 pays some, then stops
     const paidBy1 = stopped.paidRecipients.length
@@ -269,9 +286,36 @@ describe('"Start over" (#155)', { timeout: 30_000 }, () => {
     const page2 = open(ctx, overlapping) // airdrop 2: shows airdrop 1's progress, the user starts over
     expect(page2.resumedFrom?.listChanged).toBe(true)
     expect(page2.discard()).toBe('discarded')
+    // the started-over list opens clean, and asks about the wallets airdrop 1 paid
+    const again2 = open(ctx, overlapping)
+    expect(again2.resumedFrom).toBeNull()
+    expect(again2.recentlyPaid?.paid.length).toBeGreaterThan(0)
+    // airdrop 1 reopened: whom it paid (and the fee) comes back with "Skip them"
     const reopened = open(ctx)
+    expect(reopened.recentlyPaid?.paid).toHaveLength(paidBy1)
+    reopened.skipRecentlyPaid()
     expect(reopened.paid).toHaveLength(paidBy1)
     expect(reopened.devFeePaid).toBe(true)
+  })
+
+  it('without run locks, a related record another tab changed since is taken in again, not deleted', async () => {
+    const ctx = setup({ cip103: false, unknownInputs: 'throw', decline: (call) => call === 3 })
+    await run(ctx, open(ctx)) // airdrop 1 pays some, then stops
+    const changed = ctx.recipients.slice(1)
+    const page = open(ctx, changed) // takes airdrop 1's record in
+    // meanwhile a tab on airdrop 1's list saves a TX it is sending
+    const txFor = async (seed: number) => {
+      const list = withStakeKeys(makeRecipients(rng(seed), 5, () => 2_000_000, { networkId: 0 }))
+      const preview = await previewPayout({ wallet: ctx.ledger.wallet, recipients: list, tokenId: 'lovelace', devFee: null, getProtocolParams: async () => PP, getTipSlot: async () => TIP })
+      return preview.plan!.txs[0]
+    }
+    const tabTx = await txFor(81)
+    open(ctx).onSubmit(tabTx.txHash, tabTx.cbor, ctx.w.address)
+    // this page sends: the record changed since it was taken in, so it stays, and its TX joins in
+    const own = await txFor(82)
+    page.onSubmit(own.txHash, own.cbor, ctx.w.address)
+    expect(store.has(ctx.key)).toBe(true)
+    expect(page.unresolvedTxs.map((u) => u.txHash)).toContain(tabTx.txHash)
   })
 
   it('refuses once another run finished it', async () => {
@@ -386,6 +430,17 @@ describe('airdrop history not recorded at finish (M4)', () => {
     await retryPendingHistory({ create, record: async () => undefined, completeRecord: async () => undefined })
     expect(create).toHaveBeenCalledTimes(1)
     expect(loadPendingHistory()).toEqual([])
+  })
+
+  it('a record created for one payer is never reused for another payer of the same payout', async () => {
+    keepPendingHistory('lovelace', [
+      { txHash: 'p1', recipients: [{ stakeKey: 'stake_test1x' as never, quantity: 1 }], airdropId: null, creator: 'stake_test1first' },
+      { txHash: 'p2', recipients: [{ stakeKey: 'stake_test1y' as never, quantity: 1 }], airdropId: null, creator: 'stake_test1second' },
+    ])
+    const create = vi.fn(async ({ creatorStakeKey }: { creatorStakeKey: string }) => `rec-${creatorStakeKey}`)
+    const record = vi.fn(async (_id: string) => undefined)
+    await retryPendingHistory({ create: create as never, record: record as never, completeRecord: async () => undefined })
+    expect(record.mock.calls.map((c) => c[0])).toEqual(['rec-stake_test1first', 'rec-stake_test1second'])
   })
 
   it('a rate limit keeps the batch; a record is never shared with another payout of the same wallet', async () => {
