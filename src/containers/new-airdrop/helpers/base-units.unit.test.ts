@@ -171,14 +171,15 @@ describe('Choose Token: toTokenAmount', () => {
     expect(toTokenAmount('-0.29', AmountType.Fixed, 2, BAL)?.onChain).toBe(0)
   })
 
-  it('Percent keeps its floors, unchanged', () => {
+  it('Percent keeps its floors, unchanged where the old float product was exact', () => {
     // the old rule: a whole percent, floored, then floored again as a share of the balance
     const old = (text: string, balance: number) => Math.floor(balance * (Math.min(100, Math.max(0, Math.floor(Number(text)))) / 100))
-    for (const [text, balance] of [['25', 100], ['0.29', 100], ['57.9', 1000], ['33', 10], ['29', 100], ['100', 5_000_000], ['-5', 100]] as const)
+    for (const [text, balance] of [['25', 100], ['0.29', 100], ['57.9', 1000], ['33', 10], ['100', 5_000_000], ['-5', 100]] as const)
       expect(toTokenAmount(text, AmountType.Percent, 2, balance)?.onChain, text).toBe(old(text, balance))
     expect(toTokenAmount('57.9', AmountType.Percent, 2, 1000)?.onChain).toBe(570)
-    // still the old float floor (29% of 100 → 28): out of #122's scope, which is amounts typed in tokens
-    expect(toTokenAmount('29', AmountType.Percent, 2, 100)?.onChain).toBe(28)
+    // #133: 29% of 100 was 28 (the float product is 28.999…); it is now exactly 29
+    expect(old('29', 100)).toBe(28)
+    expect(toTokenAmount('29', AmountType.Percent, 2, 100)?.onChain).toBe(29)
   })
 })
 

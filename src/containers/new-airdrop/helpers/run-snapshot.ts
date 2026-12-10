@@ -3,7 +3,8 @@ import api from '@/utils/api'
 import cswap from '@/utils/cswap'
 import { ADA, CHAIN_API_CONCURRENCY, POLICY_SCAN_UNAVAILABLE } from '@/constants'
 import knownWallets from '@/data/known-wallets.json'
-import { chunk, eachLimit, formatTokenAmountFromChain, formatTokenAmountToChain, isCip68ReferenceToken } from '@/functions'
+import { chunk, eachLimit, formatTokenAmountFromChain, isCip68ReferenceToken } from '@/functions'
+import { toBaseUnits } from './base-units'
 import type {
   AirdropSettings,
   Delegator,
@@ -428,7 +429,7 @@ export const runSnapshot = async (
                   if (attributes[category.toLowerCase()]?.toLowerCase() === trait.toLowerCase()) {
                     // calc here because it's not calculated at the time of input
                     // only token selection amount is calculated at the time of input
-                    const onChainAmountConvertedWithDecimals = formatTokenAmountToChain(amount, settings.tokenAmount.decimals)
+                    const onChainAmountConvertedWithDecimals = toBaseUnits(amount, settings.tokenAmount.decimals)
                     amountForTraits += onChainAmountConvertedWithDecimals
                   }
                 })
@@ -441,7 +442,7 @@ export const runSnapshot = async (
                   if (asset?.rarityRank && asset.rarityRank >= minRange && asset.rarityRank <= maxRange) {
                     // calc here because it's not calculated at the time of input
                     // only token selection amount is calculated at the time of input
-                    const onChainAmountConvertedWithDecimals = formatTokenAmountToChain(amount, settings.tokenAmount.decimals)
+                    const onChainAmountConvertedWithDecimals = toBaseUnits(amount, settings.tokenAmount.decimals)
                     amountForRanks += onChainAmountConvertedWithDecimals
                   }
                 })
@@ -456,7 +457,7 @@ export const runSnapshot = async (
                   if (!amountForWhale && totalHumanAmountHeld >= groupSize) {
                     // calc here because it's not calculated at the time of input
                     // only token selection amount is calculated at the time of input
-                    const onChainAmountConvertedWithDecimals = formatTokenAmountToChain(amount, settings.tokenAmount.decimals)
+                    const onChainAmountConvertedWithDecimals = toBaseUnits(amount, settings.tokenAmount.decimals)
                     amountForWhale += shouldStack
                       ? Math.floor(totalHumanAmountHeld / groupSize) * onChainAmountConvertedWithDecimals
                       : onChainAmountConvertedWithDecimals

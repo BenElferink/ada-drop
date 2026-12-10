@@ -18,8 +18,18 @@ export const hasDecimalComma = (text: string) => /,(?!\d{3}(?!\d))/.test(text)
 export const cleanAmountText = (text: string) => text.replace('%', '').replaceAll(',', '')
 
 /**
+ * `floor(balance × percent / 100)` in integers: the float product can land beside the whole number and floor a unit
+ * low (`100 * (29 / 100)` is `28.999…`). A balance that isn't a safe whole number keeps the old float rule.
+ */
+const percentOfBalance = (balanceOnChain: number, percent: number) =>
+  Number.isSafeInteger(balanceOnChain) && balanceOnChain >= 0
+    ? Number((BigInt(balanceOnChain) * BigInt(percent)) / 100n)
+    : Math.floor(balanceOnChain * (percent / 100))
+
+/**
  * The Choose Token step's amount rule, unchanged since the old build: Fixed is converted to chain units, floored and
- * held between 0 and the balance; Percent is floored to a whole percent between 0 and 100 and taken of the balance.
+ * held between 0 and the balance; Percent is floored to a whole percent between 0 and 100 and taken of the balance
+ * exactly (#133).
  * `null` when the text isn't a number (the old step then kept the previous amount).
  */
 export const toTokenAmount = (text: string, type: AmountType, decimals: number, balanceOnChain: number): TokenAmount | null => {
@@ -33,7 +43,7 @@ export const toTokenAmount = (text: string, type: AmountType, decimals: number, 
     v = v < 0 ? 0 : v > balanceOnChain ? balanceOnChain : v
   } else {
     v = v < 0 ? 0 : v > 100 ? 100 : v
-    v = Math.floor(balanceOnChain * (v / 100))
+    v = percentOfBalance(balanceOnChain, v)
   }
 
   return { onChain: v, display: formatTokenAmountFromChain(v, decimals), decimals }

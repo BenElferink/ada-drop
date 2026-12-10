@@ -183,3 +183,84 @@ describe('runSnapshot: one policy scan vs token by token', () => {
     expect(api.policy.getData).not.toHaveBeenCalled()
   })
 })
+
+describe('#133 snapshot point amounts are exact base units', () => {
+  beforeEach(() => {
+    Object.values(api).forEach((group) => Object.values(group).forEach((fn) => fn.mockReset()))
+    perTokenApi()
+    api.policy.getHolders.mockRejectedValue(POLICY_SCAN_UNAVAILABLE)
+    // every NFT has the trait and a rank; the token to send has 2 decimals and no share, so only points are paid
+    api.policy.getData.mockImplementation(async () => ({
+      policyId: POLICY,
+      tokens: [...NFTS, FUNGIBLE, REFERENCE].map((tokenId, i) => ({
+        tokenId,
+        isFungible: supply(tokenId) > 1,
+        rarityRank: i + 1,
+        tokenAmount: { onChain: supply(tokenId), decimals: decimals(tokenId), display: 0 },
+      })),
+    }))
+    api.token.getData.mockImplementation(async (tokenId: string) => ({
+      tokenId,
+      attributes: { eyes: 'laser' },
+      tokenAmount: { onChain: supply(tokenId), decimals: decimals(tokenId), display: 0 },
+    }))
+  })
+
+  const pointsOnly = (policy: Partial<AirdropSettings['policies'][number]>) => ({
+    ...settings(policy),
+    tokenAmount: { onChain: 0, display: 0, decimals: 2 },
+  })
+  const payouts = async (policy: Partial<AirdropSettings['policies'][number]>) =>
+    Object.fromEntries((await run(pointsOnly(policy))).map((r) => [r.stakeKey, r.payout]))
+
+  // 0.29 × 100 is 28.999999999999996 and 0.57 × 100 is 56.99999999999999: the old conversion floored both a unit low
+  it('a trait worth 0.29 pays 29 per matching NFT', async () => {
+    expect(await payouts({ withTraits: true, traitOptions: [{ category: 'eyes', trait: 'laser', amount: 0.29 }] })).toEqual({
+      [stakeOf(A1)]: 3 * 29,
+      [stakeOf(B)]: 29,
+    })
+  })
+
+  it('a rank range worth 0.57 pays 57 per ranked NFT', async () => {
+    expect(await payouts({ withRanks: true, rankOptions: [{ minRange: 1, maxRange: 100, amount: 0.57 }] })).toEqual({
+      [stakeOf(A1)]: 3 * 57,
+      [stakeOf(B)]: 57,
+    })
+  })
+
+  it('a whale group worth 0.29 pays 29, or 29 per group when stacked', async () => {
+    expect(await payouts({ withWhales: true, whaleOptions: [{ shouldStack: false, groupSize: 1, amount: 0.29 }] })).toEqual({
+      [stakeOf(A1)]: 29,
+      [stakeOf(B)]: 29,
+    })
+    expect(await payouts({ withWhales: true, whaleOptions: [{ shouldStack: true, groupSize: 1, amount: 0.29 }] })).toEqual({
+      [stakeOf(A1)]: 3 * 29,
+      [stakeOf(B)]: 29,
+    })
+  })
+
+  it('traits, ranks and whales together add up to the exact base-unit total', async () => {
+    const all = await payouts({
+      withTraits: true,
+      traitOptions: [{ category: 'eyes', trait: 'laser', amount: 0.29 }],
+      withRanks: true,
+      rankOptions: [{ minRange: 1, maxRange: 100, amount: 0.57 }],
+      withWhales: true,
+      whaleOptions: [{ shouldStack: false, groupSize: 1, amount: 0.29 }],
+    })
+    expect(all).toEqual({ [stakeOf(A1)]: 3 * 29 + 3 * 57 + 29, [stakeOf(B)]: 29 + 57 + 29 })
+    expect(Object.values(all).reduce((a, b) => a + b, 0)).toBe(402)
+  })
+
+  it('amounts that were already exact are unchanged (whole points, 0.5, 6 decimals)', async () => {
+    const run6 = async (amount: number) =>
+      Object.fromEntries(
+        (await run({ ...pointsOnly({ withTraits: true, traitOptions: [{ category: 'eyes', trait: 'laser', amount }] }), tokenAmount: { onChain: 0, display: 0, decimals: 6 } })).map((r) => [
+          r.stakeKey,
+          r.payout,
+        ]),
+      )
+    expect(await run6(5)).toEqual({ [stakeOf(A1)]: 15_000_000, [stakeOf(B)]: 5_000_000 })
+    expect(await run6(0.5)).toEqual({ [stakeOf(A1)]: 1_500_000, [stakeOf(B)]: 500_000 })
+  })
+})
