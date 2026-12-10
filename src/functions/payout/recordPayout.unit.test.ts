@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NextApiRequest, NextApiResponse } from "next";
 import type { AirdropDetailResponse, AirdropRecipientsResponse, PayoutRecipient } from "@/@types";
 import type { ChainTx } from "@/functions/backend/chainTx";
@@ -6,6 +6,7 @@ import { baseAddressOf, stakeKeyOf, TOKEN } from "@/db/testing/chainFixtures";
 import { callRoute, createTestDb } from "@/db/testing/routeHarness";
 import { baseAddressOfSigner, testSigner, writeTokenFor } from "@/db/testing/writeTokenWallet";
 import type { Db } from "@/db/types";
+import { writeRateLimits } from "@/db/schema";
 
 // Mocked end to end (#54, #135): the creator's write token (CIP-30 signData by a test key) →
 // runBatchedPayout → recordAirdropTx → /api/airdrops write routes → on-chain check against a fake
@@ -131,6 +132,10 @@ describe("payout → verified airdrop record (mocked chain)", () => {
     fake.creatorAddress = baseAddressOfSigner(CREATOR);
   });
   afterAll(async () => close?.());
+  // each test pays from one IP within a minute: start with fresh chain-call budgets (#135)
+  beforeEach(async () => {
+    await currentDb!.delete(writeRateLimits);
+  });
 
   it("records each batch as it is submitted and lists the completed airdrop", async () => {
     const { airdropId, writeOptions } = await proveCreator("holders");
