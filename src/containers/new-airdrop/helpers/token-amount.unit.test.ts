@@ -34,4 +34,10 @@ describe('#133 Percent amounts are exact base units', () => {
     // 57% of 100: 100 * 0.57 is 56.99999999999999 in floating point
     expect(toTokenAmount('57', AmountType.Percent, 2, 100)?.onChain).toBe(57)
   })
+
+  it('a balance that is not a safe whole number keeps the old float rule', () => {
+    const old = (balance: number, p: number) => Math.floor(balance * (p / 100))
+    for (const balance of [100.5, -100, 2 ** 53 + 2])
+      for (const p of [0, 29, 57, 100]) expect(toTokenAmount(String(p), AmountType.Percent, 0, balance)?.onChain, `${p}% of ${balance}`).toBe(old(balance, p))
+  })
 })
