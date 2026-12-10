@@ -6,6 +6,10 @@ on:
     - cron: "0 6 1 * *"
   workflow_dispatch:
 
+# Checkout only: the jobs read the repo and write nothing back to GitHub.
+permissions:
+  contents: read
+
 jobs:
   chained-payout:
     name: Chained batched payout on preprod

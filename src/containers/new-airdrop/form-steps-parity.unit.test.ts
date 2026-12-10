@@ -20,12 +20,19 @@ import { resolvePoolIds } from './steps/stake-pools'
 
 // ---------- Choose Token ----------
 
+/** The old input's `.replace('%', '').replaceAll(',', '')`: only the first `%` went, every comma did. */
+const oldCleanAmount = (raw: string) => {
+  const percent = raw.indexOf('%')
+  const withoutPercent = percent < 0 ? raw : raw.slice(0, percent) + raw.slice(percent + 1)
+  return withoutPercent.replaceAll(',', '')
+}
+
 /**
  * The old `handleAmountChange` (with the input's own `.replace('%', '').replaceAll(',', '')`), as a function of the
  * previous amount: it returns the amount the step held afterwards.
  */
 const oldAmountChange = (raw: string, amountType: AmountType, prev: TokenAmount, maxTokenAmount: TokenAmount | undefined): TokenAmount => {
-  const val = raw.replace('%', '').replaceAll(',', '')
+  const val = oldCleanAmount(raw)
   let result = prev
   let v = Number(val)
 
@@ -60,7 +67,7 @@ const oldAmountChange = (raw: string, amountType: AmountType, prev: TokenAmount,
 const INPUTS = ['', '0', '1', '7', '1.5', '0.5', '0.000001', '0.0000015', '12,345.67', '1,000,000', '50%', '100', '101', '-5', 'abc', '1e3', '  7 ', '99.99', '3.333333333', '%', '.', '1.']
 const BALANCES = [0, 1, 3, 999, 5_000_000, 123_456_789_012]
 const isFractional = (input: string) => {
-  const v = Number(input.replace('%', '').replaceAll(',', ''))
+  const v = Number(oldCleanAmount(input))
   return !isNaN(v) && v > 0 && v < 100 && !Number.isInteger(v)
 }
 const DECIMALS = [0, 2, 6]
