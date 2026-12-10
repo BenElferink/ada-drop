@@ -68,41 +68,18 @@ npm run dev
 After changing `src/db/schema.ts`, run `npm run db:generate` and commit the new migration.
 The route tests (`npm test`) run against an in-memory [PGlite](https://pglite.dev) database and need no server.
 
-### Copying airdrops from Firestore
+### Airdrops copied from Firestore
 
-`npm run db:migrate-firestore` copies the Firestore `airdrops` collection into `tokens`, `airdrops`,
-`airdrop_txs` and `airdrop_recipients`, then verifies every airdrop, tx and recipient against the source.
-The app itself no longer uses Firebase; only this one-off script does. It only reads Firestore (REST `GET`s with
-`NEXT_PUBLIC_FIREBASE_PROJECT_ID` / `NEXT_PUBLIC_FIREBASE_API_KEY`, set just for the run).
-Loading and verification run in one transaction: any verification diff rolls the whole run back.
-Re-running is safe and, with no new Firestore writes, changes nothing.
+Airdrop history lived in Firestore until the move to Postgres (#136). A one-off script copied it into `tokens`,
+`airdrops`, `airdrop_txs` and `airdrop_recipients`, verified every row against the source, and was removed in #58 after
+a final re-copy changed nothing. What the copied rows look like:
 
-```bash
-npm run db:migrate-firestore -- --export firestore.json             # optional: snapshot the source (keep it out of git)
-npm run db:migrate-firestore -- --from firestore.json --dry-run     # report what would change, then roll back
-npm run db:migrate-firestore -- --from firestore.json --report report.json
-npm run db:migrate-firestore -- --verify-only                       # compare Postgres to live Firestore
-```
-
-A `DATABASE_URL` that is not on localhost (Neon) also needs `--allow-remote`. Without `--from` it reads live Firestore.
-Run it only before the app writes airdrops to Postgres: each run rewrites the airdrops it copied, with their txs and
-recipients, to match Firestore exactly.
-
-Verification recomputes everything from the raw documents and re-checks every skip and dropped tx below. Two kinds of
-diff need `--accept <kind>[,<kind>]` after you have looked at them: `invalid` (a document that could not be parsed is
-left out) and `shared-diff` (a tx recorded by two documents with different recipients keeps only the earlier copy).
-If an airdrop already in Postgres later becomes skipped (its total edited to zero, say), runs fail until that airdrop
-is removed from Postgres by hand.
-What it does with irregular documents, all listed in the printed report and in `--report`:
-
-- Documents with no recipients become legacy, summary-only airdrops with their recorded `tokenAmount.onChain`
-  (a float rounded to a whole unit). Those whose total is 0 are skipped as write bugs (the old site hid them).
-- A document with recipients but a zero or missing total is migrated with the sum of its recipients.
-- Duplicate entries for one (tx, stake key) in a document are merged by summing their quantities.
-- A tx hash recorded by two documents stays with the earlier one; a document left with no txs is skipped as a duplicate.
-- `total_qty` is the sum of the migrated recipients. Older documents' `tokenAmount.onChain` can differ from it; the report lists those.
-- `method` is null (Firestore never stored it) and `status` is `completed`. Each token's name, ticker, decimals and thumb come
-  from its latest document, and never overwrite a newer `updated_at` already in Postgres.
+- Documents with no recipients became legacy, summary-only airdrops with their recorded `tokenAmount.onChain`
+  (a float rounded to a whole unit). Those whose total was 0 were skipped as write bugs (the old site hid them).
+- Duplicate entries for one (tx, stake key) in a document were merged by summing their quantities.
+- A tx hash recorded by two documents stayed with the earlier one; a document left with no txs was skipped as a duplicate.
+- `total_qty` is the sum of the copied recipients. Older documents' `tokenAmount.onChain` can differ from it.
+- `method` is null (Firestore never stored it) and `status` is `completed`.
 
 ## Read API
 
