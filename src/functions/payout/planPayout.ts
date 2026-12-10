@@ -391,7 +391,8 @@ export const isPayableAddress = (address: string): boolean => {
 /**
  * What's wrong with a TX's fee, or null: below the minimum for its size, above it by more than
  * the dust that had nowhere else to go (plus a few bytes' worth, as the fee converges while change
- * shrinks), or burning dust that could have been a change output.
+ * shrinks), or burning dust that could have been a change output: enough for the minimum UTxO and
+ * the fee that output's own bytes add (#179).
  */
 export const feeProblem = (
   t: { fee: bigint; minFee: bigint; dustToFee: bigint },
@@ -399,7 +400,8 @@ export const feeProblem = (
   changeFixedBytes: number,
 ): string | null => {
   if (t.fee < t.minFee) return "is too low";
-  if (t.dustToFee >= minLovelaceForBytes(changeFixedBytes, params)) return `burns ${t.dustToFee} lovelace that could be change`;
+  const changeOwnFee = BigInt(params.minFeeA) * BigInt(changeFixedBytes + cborHeadLen(t.dustToFee) + 1);
+  if (t.dustToFee >= minLovelaceForBytes(changeFixedBytes, params) + changeOwnFee) return `burns ${t.dustToFee} lovelace that could be change`;
   if (t.fee > t.minFee + t.dustToFee + BigInt(params.minFeeA) * BigInt(FEE_SLACK_BYTES)) return `${t.fee} is above what it needs`;
   return null;
 };
@@ -866,14 +868,6 @@ const verifyPlan = (
       if (Object.values(units).some((q) => q > MAX_U64) || outLovelace > MAX_U64) fail(`TX ${planned.index} output ${index} exceeds u64`);
       if (encodedValueSize(out.assets) > params.maxValueSize) fail(`TX ${planned.index} output ${index} exceeds maxValueSize`);
       if (outLovelace < minUtxoOf(out, params)) fail(`TX ${planned.index} output ${index} is below min UTxO`);
-      known.set(`${planned.txHash}#${index}`, {
-        txHash: planned.txHash,
-        outputIndex: index,
-        address: "",
-        lovelace: outLovelace,
-        assets: units,
-        hasScriptRef: false,
-      });
     });
     if (lovelace !== 0n) fail(`TX ${planned.index} lovelace is not conserved (${lovelace})`);
     balance = Object.fromEntries(Object.entries(balance).filter(([, q]) => q !== 0n));
@@ -908,6 +902,15 @@ const verifyPlan = (
       const role = roles.get(index);
       if (!role) {
         if (address !== changeBech32) fail(`TX ${planned.index} output ${index} is neither a payment nor change`);
+        // only change can be spent by a later TX (the chain), never a payment (#179)
+        known.set(`${planned.txHash}#${index}`, {
+          txHash: planned.txHash,
+          outputIndex: index,
+          address: "",
+          lovelace: out.assets.lovelace,
+          assets: units,
+          hasScriptRef: false,
+        });
         return;
       }
       if (address !== Address.toBech32(role.output.address)) fail(`TX ${planned.index} output ${index} goes to the wrong address`);
@@ -923,6 +926,12 @@ const verifyPlan = (
   if (devPayment && devCount !== 1) fail("dev fee not paid exactly once");
   if (!devPayment && devCount) fail("unexpected dev fee");
   if (paid.size !== recipients.length || [...paid.values()].some((n) => n !== 1)) fail("a recipient is not paid exactly once");
+};
+
+/** The same independent re-check `planPayout` runs on its plan, for a plan of these inputs. */
+export const verifyPayoutPlan = (plan: PayoutPlan, input: PlanPayoutParams): void => {
+  const prepared = preparePlan(input);
+  verifyPlan(plan, prepared, prepared.ctx, prepared.queue, prepared.devPayment);
 };
 
 /**

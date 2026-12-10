@@ -9,10 +9,16 @@ import * as TxOut from "@evolution-sdk/evolution/TxOut";
 import * as VKey from "@evolution-sdk/evolution/VKey";
 import type { PayoutRecipient, StakeKey } from "@/@types";
 import { MIN_LOVELACES_PER_WALLET } from "@/constants/common";
-import { buildPayoutTx, feeProblem, isPayableAddress, planPayout, preparePlan } from "./planPayout";
+import { buildPayoutTx, feeProblem, isPayableAddress, planPayout, preparePlan, verifyPayoutPlan } from "./planPayout";
 import { PayoutPlanError, type PayoutPlan, type PlanPayoutParams, type PlannerAssets, type PlannerUtxo } from "./planTypes";
+import * as TransactionBody from "@evolution-sdk/evolution/TransactionBody";
+import * as TransactionInput from "@evolution-sdk/evolution/TransactionInput";
 import {
   SIZE_MARGIN_BYTES,
+  TX_CODEC,
+  cborHeadLen,
+  minLovelaceForBytes,
+  txHashOfCbor,
   minLovelaceFor,
   multiAssetBytes,
   outputFixedBytes,
@@ -853,3 +859,71 @@ describe("planPayout: parameters, fees, recipients and input choice (#156)", { t
     expect(plan.txs[0].inputs.every((u) => !Object.keys(u.assets).length)).toBe(true);
   });
 });
+
+describe("plan self-check (#179)", { timeout: 120_000 }, () => {
+  it("a last TX whose leftover is too small to pay for its own change output passes, over a sweep of one-UTxO wallets", () => {
+    const r = rng(179);
+    const address = baseAddress(makeKey(r), makeKey(r));
+    const recipients = makeRecipients(r, 3, () => 2_000_000);
+    const internal: bigint[] = [];
+    let folded = 0;
+    // the band that failed was ~2.9k lovelace wide, around 7.15 ₳ for this list
+    for (let x = 7_100_000n; x <= 7_200_000n; x += 211n) {
+      try {
+        const plan = planPayout({ utxos: [utxo(r, address, x)], changeAddress: address, protocolParams: PP, recipients, tokenUnit: "lovelace" });
+        if (!plan.txs[0].change.length) folded += 1;
+      } catch (error) {
+        if (error instanceof PayoutPlanError && error.code === "INTERNAL") internal.push(x);
+      }
+    }
+    expect(internal).toEqual([]);
+    expect(folded).toBeGreaterThan(0);
+  });
+
+  it("dust only counts as burnt change when it could pay for its own output: the minimum UTxO plus the fee its bytes add", () => {
+    const changeBytes = 67;
+    const minFee = 200_000n;
+    const changeMin = minLovelaceForBytes(changeBytes, PP);
+    const ownFee = (dust: bigint) => BigInt(PP.minFeeA) * BigInt(changeBytes + cborHeadLen(dust) + 1);
+    const atBound = changeMin + ownFee(changeMin);
+    expect(feeProblem({ fee: minFee + changeMin, minFee, dustToFee: changeMin }, PP, changeBytes)).toBeNull();
+    expect(feeProblem({ fee: minFee + atBound - 1n, minFee, dustToFee: atBound - 1n }, PP, changeBytes)).toBeNull();
+    expect(feeProblem({ fee: minFee + atBound, minFee, dustToFee: atBound }, PP, changeBytes)).toMatch(/could be change/);
+  });
+
+  it("a later TX may spend only an earlier TX's change, never a recipient's output", () => {
+    const r = rng(1790);
+    const w = walletWithKeys(r, 1);
+    const input: PlanPayoutParams = {
+      utxos: [utxo(r, w.address(0), ada(4_000))],
+      changeAddress: w.address(0),
+      protocolParams: PP,
+      recipients: makeRecipients(r, 600, () => 2_000_000),
+      tokenUnit: "lovelace",
+    };
+    const plan = planPayout(input);
+    expect(plan.txs.length).toBeGreaterThan(1);
+    expect(() => verifyPayoutPlan(plan, input)).not.toThrow();
+
+    // TX 1 spends TX 0's first recipient output in place of TX 0's change
+    const [tx0, tx1] = plan.txs;
+    const decoded = Transaction.fromCBORHex(tx1.cbor);
+    const inputs = decoded.body.inputs.map((i) =>
+      TransactionHash.toHex(i.transactionId) === tx0.txHash ? new TransactionInput.TransactionInput({ transactionId: i.transactionId, index: BigInt(tx0.recipients[0].outputIndex) }) : i,
+    );
+    const body = new TransactionBody.TransactionBody({ ...decoded.body, inputs });
+    const cbor = Transaction.toCBORHex(new Transaction.Transaction({ ...decoded, body }), TX_CODEC);
+    const tampered: PayoutPlan = { ...plan, txs: [tx0, { ...tx1, cbor, txHash: txHashOfCbor(cbor) }, ...plan.txs.slice(2)] };
+    const error = (() => {
+      try {
+        verifyPayoutPlan(tampered, input);
+      } catch (e) {
+        return e as PayoutPlanError;
+      }
+      return null;
+    })();
+    expect(error?.code).toBe("INTERNAL");
+    expect(error?.message).toMatch(new RegExp(`TX 1 spends unknown ${tx0.txHash}#${tx0.recipients[0].outputIndex}`));
+  });
+});
+
