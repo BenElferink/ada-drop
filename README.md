@@ -4,7 +4,7 @@
 
 # ₳D₳ Drop
 
-**The source-available airdrop tool for Cardano.**
+**The airdrop tool for Cardano.**
 Snapshot holders or delegators, then pay ADA or any native token straight from your own wallet.
 
 [adadrop.app](https://adadrop.app) · [X](https://x.com/BadFoxMC) · [Discord](https://discord.gg/H72xVv7fHd)
