@@ -2,6 +2,7 @@
 // stake-credential matching, the recently-paid warning, the no-locks guard at submit, "Start over",
 // the run lock, the not-submitted marker and the airdrop-history retry.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { WRITE_TOKEN_TTL_MS } from '@/functions/airdropWriteProof'
 import * as Address from '@evolution-sdk/evolution/Address'
 import { MAINNET_PROTOCOL_PARAMS as PP } from '@/functions/payout/fixtures/mainnetProtocolParams'
 import { createMockLedger, testWallet, type MockWalletOptions } from '@/functions/payout/fixtures/mockCip30Ledger'
@@ -450,7 +451,7 @@ describe('airdrop history not recorded at finish (M4)', () => {
   })
 
   it('a batch without a usable token is kept without asking the server (#135)', async () => {
-    const old = Date.now() - 7 * 3600_000
+    const old = Date.now() - WRITE_TOKEN_TTL_MS - 3600_000
     keepPendingHistory('lovelace', [
       batch('n1', 'stake_test1x', { airdropId: null, creator: 'stake_test1me' }), // the wallet declined the proof
       batch('n2', 'stake_test1y', { airdropId: 'a1', creator: 'stake_test1me' }), // kept by the code before #135
@@ -471,7 +472,7 @@ describe('airdrop history not recorded at finish (M4)', () => {
   })
 
   it('its payer can prove waiting batches again: one prompt per airdrop (or per payout without one), then they are recorded (#135)', async () => {
-    const old = Date.now() - 7 * 3600_000
+    const old = Date.now() - WRITE_TOKEN_TTL_MS - 3600_000
     keepPendingHistory('lovelace', [
       batch('w1', 'stake_test1x', { airdropId: 'a1', creator: 'stake_test1me', writeToken: tok('a1', 'stake_test1me', old) }),
       batch('w2', 'stake_test1y', { airdropId: 'a1', creator: 'stake_test1me', writeToken: tok('a1', 'stake_test1me', old) }),
@@ -503,7 +504,7 @@ describe('airdrop history not recorded at finish (M4)', () => {
   })
 
   it('a batch proven again while a load-time retry runs keeps its new token (#135)', async () => {
-    const old = Date.now() - 7 * 3600_000
+    const old = Date.now() - WRITE_TOKEN_TTL_MS - 3600_000
     keepPendingHistory('lovelace', [
       batch('s1', 'stake_test1x', { airdropId: 'a1', creator: 'stake_test1me', writeToken: tok('a1', 'stake_test1me') }),
       batch('s2', 'stake_test1y', { airdropId: 'a2', creator: 'stake_test1me', writeToken: tok('a2', 'stake_test1me', old) }),

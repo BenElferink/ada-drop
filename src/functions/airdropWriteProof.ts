@@ -8,8 +8,8 @@ import type { AirdropMethodCode } from '@/@types'
 // on every write, and nothing is stored for it. It is short-lived (WRITE_TOKEN_TTL_MS) and only works
 // for its own airdrop, stake key and token, so it can't be reused anywhere else.
 
-/** How long a write token lasts: one payout run plus its recording retries. */
-export const WRITE_TOKEN_TTL_MS = 6 * 60 * 60_000
+/** How long a write token lasts: one payout run plus a day of recording retries. */
+export const WRITE_TOKEN_TTL_MS = 24 * 60 * 60_000
 /** How far ahead of the server's clock a token may be issued (the browser's clock can be off). */
 export const WRITE_TOKEN_MAX_FUTURE_MS = 10 * 60_000
 

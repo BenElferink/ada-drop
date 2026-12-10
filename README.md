@@ -134,7 +134,7 @@ Previews share the production database, so nothing is stored without proof (see 
 - **Write token.** Before the payout's signing, the creator's wallet signs one CIP-30 `signData` message from its
   reward address, naming the site, a new airdrop id, the stake key, the token, the method, a nonce and the time.
   That signed message is the airdrop's write token (`Authorization: Bearer`); the server re-checks it on every
-  write before any database read or chain lookup. It lasts 6 hours and only works for its own airdrop. Mainnet
+  write before any database read or chain lookup. It lasts 24 hours and only works for its own airdrop. Mainnet
   stake keys only. Helpers: [`src/functions/airdropWriteProof.ts`](./src/functions/airdropWriteProof.ts).
   As with any CIP-8 message, a wallet shows the requesting site's origin, not the `site` line: sign ADA Drop
   messages only on ADA Drop.

@@ -5,7 +5,8 @@ import type { ChainTx } from '@/functions/backend/chainTx'
 import { decodeAirdropWriteToken, encodeAirdropWriteToken, newAirdropId, WRITE_TOKEN_TTL_MS } from '@/functions/airdropWriteProof'
 import { baseAddressOf, lovelace, payoutTx, stakeKeyOf, token, TOKEN } from './testing/chainFixtures'
 import { callRoute, createTestDb } from './testing/routeHarness'
-import { baseAddressOfSigner, testSigner, writeTokenFor } from './testing/writeTokenWallet'
+import { baseAddressOfSigner, TEST_SITE, testSigner, writeTokenFor } from './testing/writeTokenWallet'
+import { verifyWriteToken } from './writeAuth'
 import { airdropRecipients, airdrops, airdropTxs, tokens, writeRateLimits } from './schema'
 import { dbRateLimitWait } from './queries/airdropWrites'
 import { CHAIN_WRITES_PER_MINUTE, ipBucket } from './handlers/airdropWrites'
@@ -93,6 +94,16 @@ const tampered = (writeToken: string, change: Record<string, string | null>) => 
   const decoded = decodeAirdropWriteToken(writeToken)!
   return encodeAirdropWriteToken({ ...decoded, claim: { ...decoded.claim, ...change } })
 }
+
+describe('write token lifetime (#135)', () => {
+  it('lasts 24 hours: accepted at 23h59m, refused at 24h', async () => {
+    const issued = Date.parse('2026-12-10T10:00:00.000Z')
+    const { token: t, airdropId } = await writeTokenFor(testSigner(1), { now: issued })
+    expect(WRITE_TOKEN_TTL_MS).toBe(24 * 3600_000)
+    expect(verifyWriteToken(t, { site: TEST_SITE, airdropId, now: issued + 23 * 3600_000 + 59 * 60_000 }).airdropId).toBe(airdropId)
+    expect(() => verifyWriteToken(t, { site: TEST_SITE, airdropId, now: issued + 24 * 3600_000 })).toThrow(/expired/)
+  })
+})
 
 describe('POST /api/airdrops (write token check)', () => {
   it('accepts a valid token and stores nothing', async () => {
