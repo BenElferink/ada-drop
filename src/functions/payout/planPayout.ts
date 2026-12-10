@@ -263,6 +263,7 @@ export const buildPayoutTx = (
   ctx: BuildContext,
   pool: readonly PlannerUtxo[],
   payments: readonly PreparedPayment[],
+  required: readonly PlannerUtxo[] = [],
 ): BuildResult => {
   const selected: PlannerUtxo[] = [];
   const used = new Set<string>();
@@ -270,6 +271,7 @@ export const buildPayoutTx = (
     selected.push(u);
     used.add(utxoRef(u));
   };
+  for (const u of required) if (!used.has(utxoRef(u))) select(u);
 
   const tokenNeeded = payments.reduce((s, p) => s + p.tokenQuantity, 0n);
   if (tokenNeeded > 0n) {
@@ -283,9 +285,10 @@ export const buildPayoutTx = (
           (b.lovelace > a.lovelace ? 1 : b.lovelace < a.lovelace ? -1 : 0) ||
           (utxoRef(a) < utxoRef(b) ? -1 : 1),
       );
-    let have = 0n;
+    let have = selected.reduce((s, u) => s + (u.assets[unit] ?? 0n), 0n);
     for (const u of candidates) {
       if (have >= tokenNeeded) break;
+      if (used.has(utxoRef(u))) continue;
       select(u);
       have += u.assets[unit];
     }
@@ -407,6 +410,8 @@ export type PreparedPlan = {
   devPayment: PreparedPayment | null;
   /** Spendable wallet UTxOs (script-locked and reference-script outputs removed). */
   pool: PlannerUtxo[];
+  /** UTxOs the first TX must spend (each also in `pool`). */
+  required: PlannerUtxo[];
   skipped: SkippedRecipient[];
 };
 
@@ -514,7 +519,17 @@ export const preparePlan = (input: PlanPayoutParams): PreparedPlan => {
     devPayment = makePayment(null, input.devFee.address, BigInt(input.devFee.lovelace), true);
   }
 
-  const pool = preparePool(input.utxos);
+  const requiredRefs = new Set<string>();
+  if (input.requiredInputs !== undefined) {
+    const required = preparePool(input.requiredInputs);
+    if (required.length !== input.requiredInputs.length) throw invalid("A required input can't be spent by this wallet (script-locked or with a reference script).");
+    for (const u of required) requiredRefs.add(utxoRef(u));
+  }
+  if (!Array.isArray(input.utxos)) throw invalid("Wallet UTxOs must be a list.");
+  const listed = input.utxos;
+  const listedRefs = new Set(listed.map((u) => (isRecord(u) ? utxoRef(u) : "")));
+  const pool = preparePool([...listed, ...(input.requiredInputs ?? []).filter((u) => !listedRefs.has(utxoRef(u)))]);
+  const required = pool.filter((u) => requiredRefs.has(utxoRef(u)));
 
   // Up-front totals, so a short wallet fails before any building.
   const poolLovelace = pool.reduce((s, u) => s + u.lovelace, 0n);
@@ -533,7 +548,7 @@ export const preparePlan = (input: PlanPayoutParams): PreparedPlan => {
     const shortfall = outLovelace + estimateFees(payments, ctx) + BigInt(params.minFeeA) * BigInt(TOP_UP_INPUT_BYTES) - poolLovelace;
     throw new PayoutPlanError("INSUFFICIENT_ADA", adaMessage(shortfall), { lovelaceShortfall: shortfall });
   }
-  return { ctx, queue, devPayment, pool, skipped };
+  return { ctx, queue, devPayment, pool, required, skipped };
 };
 
 /** Fees for paying `payments` in full TXs, estimated from their output bytes plus per-TX overhead. */
@@ -579,7 +594,7 @@ const insufficient = (
  */
 export const planPayout = (input: PlanPayoutParams): PayoutPlan => {
   const prepared = preparePlan(input);
-  const { ctx, queue, devPayment, skipped } = prepared;
+  const { ctx, queue, devPayment, skipped, required } = prepared;
   let pool = prepared.pool;
   const allRecipients = queue;
   const txs: PlannedTx[] = [];
@@ -602,7 +617,7 @@ export const planPayout = (input: PlanPayoutParams): PayoutPlan => {
     let hiFail = Math.min(N + 1, cap);
     const failures = new Map<number, Exclude<BuildResult, { ok: true }>>();
     const tryN = (n: number) => {
-      const result = buildPayoutTx(ctx, pool, paymentsFor(n));
+      const result = buildPayoutTx(ctx, pool, paymentsFor(n), txs.length === 0 ? required : []);
       if (result.ok) {
         if (n > lo) {
           lo = n;
@@ -715,7 +730,7 @@ export const planPayout = (input: PlanPayoutParams): PayoutPlan => {
     },
   };
   plan.totals.lovelaceNeeded = plan.totals.recipientLovelace + plan.totals.devFeeLovelace + plan.totals.fees;
-  verifyPlan(plan, input, ctx, allRecipients, devPayment);
+  verifyPlan(plan, prepared, ctx, allRecipients, devPayment);
   return plan;
 };
 
@@ -725,7 +740,7 @@ export const planPayout = (input: PlanPayoutParams): PayoutPlan => {
  */
 const verifyPlan = (
   plan: PayoutPlan,
-  input: PlanPayoutParams,
+  prepared: PreparedPlan,
   ctx: BuildContext,
   recipients: readonly PreparedPayment[],
   devPayment: PreparedPayment | null,
@@ -734,7 +749,13 @@ const verifyPlan = (
     throw new PayoutPlanError("INTERNAL", `Plan self-check failed: ${message}`);
   };
   const { params } = ctx;
-  const known = new Map<string, PlannerUtxo>(input.utxos.map((u) => [utxoRef(u), u]));
+  // Only what the planner may spend: a UTxO left out of the pool (script, reference script) must
+  // never show up as an input.
+  const known = new Map<string, PlannerUtxo>(prepared.pool.map((u) => [utxoRef(u), u]));
+  if (prepared.required.length) {
+    const first = new Set(plan.txs[0]?.inputs.map(utxoRef));
+    for (const u of prepared.required) if (!first.has(utxoRef(u))) fail(`TX 0 doesn't spend required input ${utxoRef(u)}`);
+  }
   const spent = new Set<string>();
   const paid = new Map<string, number>();
   const expectedBy = new Map(recipients.map((p) => [p.stakeKey, p]));

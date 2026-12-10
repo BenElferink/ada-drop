@@ -1,6 +1,6 @@
 import type { NextApiRequest, NextApiResponse } from 'next'
 import blockfrost from '@/utils/blockfrost'
-import { CHAIN_NOT_FOUND_MESSAGE, isChainNotFound, isChainRateLimited, CHAIN_BUSY_RETRY_AFTER_SECONDS, CHAIN_BUSY_MESSAGE } from '@/functions/backend/chainError'
+import { CHAIN_NOT_FOUND_HEADER, CHAIN_NOT_FOUND_MESSAGE, isChainNotFound, isChainRateLimited, CHAIN_BUSY_RETRY_AFTER_SECONDS, CHAIN_BUSY_MESSAGE } from '@/functions/backend/chainError'
 import type { Transaction, Utxo } from '@/@types'
 
 export const config = {
@@ -85,8 +85,10 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<Transaction>) =
   } catch (error: any) {
     console.error(error)
 
-    // The client's confirmation polling retries on exactly this 404 text
+    // Not in a block (yet). Payout code decides on the status and this header, never the text.
     if (isChainNotFound(error)) {
+      res.setHeader(CHAIN_NOT_FOUND_HEADER, '1')
+      res.setHeader('Cache-Control', 'no-store')
       return res.status(404).end(`${CHAIN_NOT_FOUND_MESSAGE} ${transactionId}`)
     }
 

@@ -17,12 +17,13 @@ import * as VKey from "@evolution-sdk/evolution/VKey";
 import { plannerUtxoToCip30Hex } from "../cip30Utxos";
 import type { PlannerAssets, PlannerUtxo } from "../planTypes";
 import { hexToBytes, parseAddress, txHashOfCbor, utxoRef } from "../txMeasure";
-import type { PayoutWallet, TxSignatureRequest } from "../types";
+import type { PayoutWallet, TxSignatureRequest, UtxoSpentState } from "../types";
 import { assetsOf, baseAddress, makeKey, rng, utxo, type TestKey } from "./plannerWallets";
 
 const toHex = (b: Uint8Array) => Buffer.from(b).toString("hex");
 
-export type SubmitBehaviour = "ok" | "reject" | "accept-then-throw";
+/** `not-submitted`: throws a `NotSubmittedError` without touching the ledger (the page refused to send). */
+export type SubmitBehaviour = "ok" | "reject" | "accept-then-throw" | "not-submitted";
 
 export type MockWalletOptions = {
   changeAddress: string;
@@ -51,6 +52,8 @@ export const createMockLedger = (opts: MockWalletOptions) => {
   const blocks: LedgerTx[] = [];
   /** UTxOs spent in blocks, for `staleView`. */
   const spentInBlocks = new Map<string, PlannerUtxo>();
+  /** Which block TX spent each UTxO. */
+  const spentBy = new Map<string, string>();
   const events: string[] = [];
   const signCalls: { kind: "bulk" | "single"; txs: number }[] = [];
   let submitAttempts = 0;
@@ -132,6 +135,7 @@ export const createMockLedger = (opts: MockWalletOptions) => {
       const t = decode(cbor);
       const behaviour = opts.submit?.(submitAttempts, t.hash) ?? "ok";
       if (behaviour === "reject") throw { code: 2, info: `Submit refused (attempt ${submitAttempts})` };
+      if (behaviour === "not-submitted") throw Object.assign(new Error("Progress could not be saved"), { notSubmitted: true });
       const inMempool = mempoolOutputs();
       const spent = mempoolSpent();
       if (mempool.some((m) => m.hash === t.hash) || blocks.some((b) => b.hash === t.hash)) {
@@ -196,6 +200,7 @@ export const createMockLedger = (opts: MockWalletOptions) => {
         const gone = utxoSet.get(ref);
         if (gone) spentInBlocks.set(ref, gone);
         utxoSet.delete(ref);
+        spentBy.set(ref, t.hash);
       }
       for (const o of t.outputs) utxoSet.set(utxoRef(o), o);
       blocks.push(t);
@@ -218,6 +223,29 @@ export const createMockLedger = (opts: MockWalletOptions) => {
     isTxOnChain: async (txHash: string) => {
       mine();
       return blocks.some((b) => b.hash === txHash);
+    },
+    /** `getUtxoSpentState` for runBatchedPayout: what the chain (blocks only) says about a UTxO. */
+    utxoSpentState: async (ref: string): Promise<UtxoSpentState> => {
+      if (utxoSet.has(ref)) return { status: "unspent" };
+      const by = spentBy.get(ref);
+      if (by) return { status: "spent", by };
+      return { status: "no-output" };
+    },
+    /** The node drops `txHash` from its mempool, and every mempool TX that spends its outputs. */
+    evict: (txHash: string) => {
+      const gone = new Set([txHash]);
+      for (let changed = true; changed; ) {
+        changed = false;
+        for (let i = mempool.length - 1; i >= 0; i -= 1) {
+          const t = mempool[i];
+          if (gone.has(t.hash) || t.inputs.some((ref) => gone.has(ref.split("#")[0]))) {
+            if (!gone.has(t.hash)) changed = true;
+            gone.add(t.hash);
+            mempool.splice(i, 1);
+          }
+        }
+      }
+      return [...gone];
     },
     /** Every output in a block paying `address`. */
     paidTo: (address: string) => blocks.flatMap((b) => b.outputs.filter((o) => o.address === address)),

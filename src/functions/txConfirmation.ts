@@ -1,4 +1,4 @@
-import api from '@/utils/api'
+import { ApiRequestError, requestWithRetry } from './getWithRetry'
 import { sleep } from './sleep'
 import type { Transaction } from '@/@types'
 
@@ -16,22 +16,14 @@ export type TxConfirmationOptions = {
 
 export const TX_CONFIRMATION_TIMEOUT_MS = 15 * 60 * 1000
 
-const messageOf = (error: any): string => {
-  const data = error?.response?.data
-  if (typeof data === 'string' && data) return data
-  if (data && typeof data === 'object') return typeof data.message === 'string' ? data.message : JSON.stringify(data)
-  return error?.message || error?.toString() || 'UNKNOWN ERROR'
-}
-
 /** A lookup that may work on the next try: no response (network), rate limited, or a server error. */
-const isTransient = (error: any) => {
-  const status = error?.response?.status
-  return status === undefined || status === 429 || status >= 500
-}
+const isTransient = (status: number | undefined) => status === undefined || status === 429 || status >= 500
 
 /**
- * Waits until the TX is in a block. Not indexed yet, network blips, rate limits and server errors
- * are retried until `timeoutMs`; any other lookup error stops at once.
+ * Waits until the TX is in a block. Decided by HTTP status, never by message text:
+ * - 404 marked by our route as the chain's "not found": not indexed yet, keep waiting;
+ * - network errors, 429 and 5xx: retried until `timeoutMs`;
+ * - anything else (400, an unmarked 404 from a misrouted request, …) stops at once.
  */
 export const txConfirmation = async (txHash: string, options: TxConfirmationOptions = {}): Promise<Transaction> => {
   const { timeoutMs = TX_CONFIRMATION_TIMEOUT_MS, pollMs = 1000, settleMs = 30_000, now = Date.now, wait = sleep } = options
@@ -40,18 +32,19 @@ export const txConfirmation = async (txHash: string, options: TxConfirmationOpti
 
   for (;;) {
     try {
-      const data = await api.transaction.getData(txHash)
+      const data = await requestWithRetry<Transaction>(`/api/transaction/${encodeURIComponent(txHash)}`)
       if (data.block) {
         // let the next TX of the chain see this one's change
         if (settleMs > 0) await wait(settleMs)
         return data
       }
-    } catch (error: any) {
-      const errMsg = messageOf(error)
-      // not indexed yet: keep waiting
-      if (errMsg !== `The requested component has not been found. ${txHash}`) {
-        if (!isTransient(error)) throw new Error(errMsg)
-        lastError = errMsg
+    } catch (error) {
+      const status = error instanceof ApiRequestError ? error.status : undefined
+      const text = error instanceof ApiRequestError ? error.text : (error as Error)?.message || String(error)
+      const notIndexedYet = error instanceof ApiRequestError && error.chainNotFound
+      if (!notIndexedYet) {
+        if (!isTransient(status)) throw new Error(text)
+        lastError = text
       }
     }
 
