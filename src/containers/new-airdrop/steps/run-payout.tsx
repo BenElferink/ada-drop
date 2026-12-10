@@ -12,7 +12,6 @@ import {
   useConnectedWalletKey,
   useCip30Api,
 } from "@/containers/connect-wallet/weld";
-import { utils, writeFileXLSX } from "xlsx";
 import { useConnectedWallet } from "@/hooks";
 import { StatusType } from "@/@types/status";
 import {
@@ -34,7 +33,17 @@ import { CLOSED_ELSEWHERE_MESSAGE, createPayoutSession, type PayoutSession } fro
 import { isPayoutRunLocked, withPayoutRunLock } from "../helpers/payout-lock";
 import { markPayoutRunning } from "../helpers/payout-running";
 import { isExpiredUnresolved, payoutStoreKey, type PaidBatch } from "../helpers/payout-store";
-import { observePayoutWallet } from "../helpers/payout-wallet";
+import { observePayoutWallet, walletSignsFor } from "../helpers/payout-wallet";
+import {
+  countOnList,
+  formatPayoutAmount,
+  isUnderMin,
+  onListOnly,
+  payoutTotals,
+  receiptRows,
+  sortPayoutRows,
+  walletsLabel as walletsLabelOf,
+} from "../helpers/payout-display";
 import { initialTxProgress, isSent, sentTxs, txProgressReducer } from "../helpers/tx-progress";
 import { verifyMinRequiredAda } from "../helpers/verify-min-required-ada";
 import { verifyMinRequiredBalance } from "../helpers/verify-min-required-balance";
@@ -161,6 +170,8 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       [defaultData.tokenId, payoutRecipients],
     );
     const [session, setSession] = useState<PayoutSession | null>(null);
+    /** The restored payout had already sent the service fee (shown as paid earlier, #158). */
+    const [devFeePaidAtOpen, setDevFeePaidAtOpen] = useState(false);
     const devFeePaid = !!session?.devFeePaid;
     /** This payout's TXs came from another wallet: only that wallet may continue it. */
     const otherPayer =
@@ -191,6 +202,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
         airdropIdRef.current = next.airdropId;
         unrecordedRef.current = [...next.unrecorded];
         setSession(next);
+        setDevFeePaidAtOpen(next.devFeePaid);
         setProcessedRecipients((prev) => withPaid(prev, next.paid));
       },
       [payoutRecipients, defaultData.tokenId],
@@ -222,17 +234,20 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
     const [, setSessionTick] = useState(0);
 
     /** The connected wallet, asked once for CIP-103 bulk signing (#146). */
-    const payoutWalletRef = useRef<{ api: unknown; wallet: Promise<PayoutWallet> } | null>(null);
+    // keyed by the account too: a switch inside the wallet can keep the same API object (M5, #158)
+    const payoutWalletRef = useRef<{ api: unknown; account: string; wallet: Promise<PayoutWallet> } | null>(null);
     const getPayoutWallet = useCallback((): Promise<PayoutWallet> | null => {
-      if (!cip30Api) return null;
-      if (payoutWalletRef.current?.api !== cip30Api) {
+      if (!cip30Api || !stakeKey) return null;
+      const account = `${walletKey}:${stakeKey}`;
+      if (payoutWalletRef.current?.api !== cip30Api || payoutWalletRef.current.account !== account) {
         payoutWalletRef.current = {
           api: cip30Api,
+          account,
           wallet: withBulkSigning(cip30Api as unknown as PayoutWallet, walletKey),
         };
       }
       return payoutWalletRef.current.wallet;
-    }, [cip30Api, walletKey]);
+    }, [cip30Api, walletKey, stakeKey]);
 
     const ticker = useMemo(
       () =>
@@ -249,6 +264,8 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
     useImperativeHandle(ref, () => ({
       getData: () => defaultData,
       validate: () => {
+        // the run ended (every wallet paid), also with an error after it: Finish works (M3, #158)
+        if (ended) return Promise.resolve(true);
         let isOk = status.type !== StatusType.Error;
 
         if (isOk && !started && !ended) {
@@ -284,8 +301,10 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
             : prev,
         );
 
-        if (!!lovelaces) {
-          setTimeout(() => {
+        // connected: Weld reads the balance on connect, so 0 means an empty wallet, not "loading"
+        if (stakeKey) {
+          const timer = setTimeout(() => {
+            if (startedRef.current) return;
             // a resumed payout: only what is left has to be covered
             const unpaid = processedRecipients.filter(({ txHash }) => !txHash);
             const { isError: balanceErr, missingBalance } =
@@ -369,10 +388,13 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
 
             setRanPreFlightChecks(true);
           }, 1000);
+          // a newer check (or Sign all) replaces this one: it can't overwrite a run's status
+          return () => clearTimeout(timer);
         }
       }
     }, [
       allowPreFlightChecks,
+      stakeKey,
       lovelaces,
       tokens,
       devFee,
@@ -413,7 +435,8 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
         if (seq !== previewSeq.current) return;
         setPlanning(false);
         if (result.plan) {
-          const sentBefore = sentTxs(params.paidRecipients ?? []);
+          // saved progress of an earlier list can name wallets that left it: counted on this list only
+          const sentBefore = sentTxs(onListOnly(params.paidRecipients ?? [], processedRecipients));
           setPreview({ plan: result.plan, bulkSigning: result.bulkSigning, partial: !!sentBefore.length });
           dispatchTx({
             type: "plan",
@@ -435,6 +458,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       ended,
       session,
       getPayoutWallet,
+      stakeKey,
       processedRecipients,
       defaultData,
       devFeeParams,
@@ -587,21 +611,16 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       setProcessedRecipients(result.recipients);
 
       if (result.error) {
-        const stillUnpaid = result.recipients.filter(({ txHash, payout }) => {
-          if (txHash) return false;
-          if (
-            defaultData.tokenId === "lovelace" &&
-            payout < MIN_LOVELACES_PER_WALLET
-          )
-            return false;
-          return true;
-        }).length;
-        const partial = result.paidRecipients;
+        const stillUnpaid = result.recipients.filter(
+          (r) => !r.txHash && !isUnderMin(r, defaultData.tokenId),
+        ).length;
+        // wallets on this list only, and not those in a TX that may not have landed
+        const paidSoFar = result.recipients.filter((r) => !!r.txHash).length;
         // the footer says how to continue
-        const partialNote = partial.length
+        const partialNote = paidSoFar
           ? stillUnpaid
-            ? ` (${partial.length} recipients paid, ${stillUnpaid} remaining)`
-            : ` (${partial.length} recipients paid — progress saved)`
+            ? ` (${paidSoFar} recipients paid, ${stillUnpaid} remaining)`
+            : ` (${paidSoFar} recipients paid — progress saved)`
           : "";
         const { title, message } = describePayoutError(
           { error: result.error, errorCode: result.errorCode, errorCause: result.errorCause },
@@ -695,6 +714,15 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           refuse(`An earlier transaction can't be checked. Continue after about ${timeOf(session.blockedUntil)}.`);
           return;
         }
+        // the wallet must sign for the account shown (and recorded as the payer): M5, #158
+        const signsForShown = await walletSignsFor(
+          cip30Api as unknown as { getRewardAddresses?: () => Promise<string[]> },
+          stakeKey,
+        ).catch(() => false);
+        if (!signsForShown) {
+          refuse("Your wallet is signing with another account than the one shown. Reconnect the wallet (or switch it back), then Sign all again.");
+          return;
+        }
         session.setPayer(stakeKey);
         await runLocked(walletPromise, session, withPaid(processedRecipients, session.paid));
       };
@@ -708,6 +736,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
         );
     }, [
       getPayoutWallet,
+      cip30Api,
       session,
       stakeKey,
       defaultData.tokenId,
@@ -750,21 +779,25 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       await openSession(storeKey);
     }, [session, defaultData.tokenId, payoutRecipients, openSession, storeKey]);
 
-    const downloadReceipt = useCallback(() => {
+    const downloadReceipt = useCallback(async () => {
       try {
+        // xlsx is loaded only for the receipt (#158)
+        const { utils, writeFileXLSX } = await import("xlsx");
         const wb = utils.book_new();
         const ws = utils.json_to_sheet(
-          processedRecipients.map((item) => ({
-            amount: formatTokenAmountFromChain(
-              item.payout,
-              defaultData.tokenAmount.decimals,
-            ),
-            tokenName: ticker,
-            address: item.address,
-            stakeKey: item.stakeKey,
-            txHash: item.txHash,
-          })),
-          { header: ["amount", "tokenName", "address", "stakeKey", "txHash"] },
+          receiptRows(
+            processedRecipients,
+            { tokenId: defaultData.tokenId, ticker, decimals: defaultData.tokenAmount.decimals },
+            {
+              // a payout that ended paid the fee; one resumed after it went out did too
+              paid: ended || !!session?.devFeePaid || devFeePaidAtOpen,
+              lovelace: devFee,
+              address: WALLETS["ADDRESSES"]["DEV"],
+              stakeKey: WALLETS["STAKE_KEYS"]["DEV"],
+              txHash: session?.feeTxHash,
+            },
+          ),
+          { header: ["amount", "tokenName", "address", "stakeKey", "txHash", "note"] },
         );
 
         ws["!cols"] = [
@@ -773,6 +806,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           { width: 100 },
           { width: 70 },
           { width: 70 },
+          { width: 28 },
         ];
         utils.book_append_sheet(wb, ws, "receipt");
 
@@ -793,121 +827,85 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           message: errMsg,
         });
       }
-    }, [processedRecipients, defaultData, ticker]);
+    }, [processedRecipients, defaultData, ticker, ended, session, devFeePaidAtOpen, devFee]);
 
     const [warn, setWarn] = useState({
       isOpen: false,
       stakeKey: "",
     });
 
+    const tokenFormat = useMemo(
+      () => ({ tokenId: defaultData.tokenId, ticker, decimals: defaultData.tokenAmount.decimals }),
+      [defaultData, ticker],
+    );
+    // Display only: what the payout sends (wallets under the minimum are skipped, #158).
+    const totals = useMemo(
+      () => payoutTotals(processedRecipients, defaultData.tokenId),
+      [processedRecipients, defaultData.tokenId],
+    );
+    /** The list is final once a run started: rounding up can't change what was (or is being) sent. */
+    const canRoundUp = !started && !ended;
+
     const rows = useMemo(
       () =>
-        processedRecipients
-          .sort((a, b) => {
-            const aHasTx = !!a.txHash;
-            const bHasTx = !!b.txHash;
+        sortPayoutRows(processedRecipients).map((item) => {
+          const isPayed = !!item.txHash;
+          const underMin = !isPayed && isUnderMin(item, defaultData.tokenId);
 
-            if (aHasTx && !bHasTx) return 1; // a goes after b
-            if (!aHasTx && bHasTx) return -1; // a goes before b
+          const status = underMin
+            ? StatusType.Error
+            : isPayed
+              ? StatusType.Success
+              : StatusType.Info;
+          const statusText = underMin
+            ? `Below minim required amount (of ${ADA["SYMBOL"]}${MIN_ADA_PER_WALLET})`
+            : isPayed
+              ? "Payment Success"
+              : "Pending Payment";
 
-            // If both have or both don't have txHash, sort by payout descending
-            return b.payout - a.payout;
-          })
-          .map((item) => {
-            const isUnderMin =
-              defaultData.tokenId === "lovelace" &&
-              item.payout < MIN_LOVELACES_PER_WALLET;
-            const isPayed = !!item.txHash;
-
-            const status = isUnderMin
-              ? StatusType.Error
-              : isPayed
-                ? StatusType.Success
-                : StatusType.Info;
-            const statusText = isUnderMin
-              ? `Below minim required amount (of ${ADA["SYMBOL"]}${MIN_ADA_PER_WALLET})`
-              : isPayed
-                ? "Payment Success"
-                : "Pending Payment";
-
-            return {
-              stakeKey: item.stakeKey,
-              status,
-              statusText,
-              amount: prettyNumber(
-                formatTokenAmountFromChain(
-                  item.payout,
-                  defaultData.tokenAmount.decimals,
-                  false,
-                ),
+          return {
+            stakeKey: item.stakeKey,
+            status,
+            statusText,
+            amount: prettyNumber(
+              formatTokenAmountFromChain(
+                item.payout,
+                defaultData.tokenAmount.decimals,
+                false,
               ),
-              stakeKeyShort: truncateStringInMiddle(item.stakeKey, 11),
-              txHash: item.txHash,
-              txHashShort: truncateStringInMiddle(item.txHash, 11) || "-",
-            };
-          }),
+            ),
+            stakeKeyShort: truncateStringInMiddle(item.stakeKey, 11),
+            txHash: item.txHash,
+            txHashShort: truncateStringInMiddle(item.txHash, 11) || "-",
+          };
+        }),
       [processedRecipients, defaultData],
     );
 
+    /**
+     * The service fee goes out once per airdrop: a payout resumed after it went out neither shows
+     * nor adds it again (#158).
+     */
+    const feePaidEarlier = !!session?.resumedFrom && devFeePaidAtOpen;
     const serviceFeeAda = useMemo(
       () =>
         `${ADA["SYMBOL"]}${prettyNumber(formatTokenAmountFromChain(devFee, ADA["DECIMALS"], false))}`,
       [devFee],
     );
+    const serviceFeeLabel = feePaidEarlier ? "paid earlier" : serviceFeeAda;
 
-    const totalAmount = useMemo(() => {
-      const count = prettyNumber(
-        formatTokenAmountFromChain(
-          processedRecipients.reduce((prev, curr) => prev + curr.payout, 0),
-          defaultData.tokenAmount.decimals,
-          false,
-        ),
-      );
-
-      if (ticker === "ADA") return `${ADA["SYMBOL"]}${count}`;
-      return `${count} ${ticker}`;
-    }, [processedRecipients, defaultData, ticker]);
-
-    const totalUnderMin = useMemo(() => {
-      if (defaultData.tokenId !== "lovelace") return { wallets: 0, amount: 0 };
-
-      const filtered = processedRecipients.filter(
-        (item) => item.payout < MIN_LOVELACES_PER_WALLET,
-      );
-      const reduced = filtered.reduce(
-        (prev, curr) => prev + (MIN_LOVELACES_PER_WALLET - curr.payout),
-        0,
-      );
-
-      return { wallets: filtered.length, amount: reduced };
-    }, [processedRecipients, defaultData]);
-
-    const walletsLabel = `${processedRecipients.length - totalUnderMin.wallets}${
-      !!totalUnderMin.wallets ? `/${processedRecipients.length}` : ""
-    }`;
+    const totalAmount = formatPayoutAmount(totals.amount, tokenFormat);
+    const totalUnderMin = { wallets: totals.underMin, amount: totals.underMinShortfall };
+    const walletsLabel = walletsLabelOf(totals);
 
     // Display only: the smallest and largest payout, from the same list the payout sends.
-    const perWallet = useMemo(() => {
-      if (!processedRecipients.length) return "-";
-      const fmt = (n: number) => {
-        const amount = prettyNumber(
-          formatTokenAmountFromChain(
-            n,
-            defaultData.tokenAmount.decimals,
-            false,
-          ),
-        );
-        return ticker === "ADA" ? `${ADA["SYMBOL"]}${amount}` : amount;
-      };
-      let min = processedRecipients[0].payout;
-      let max = min;
-      for (const { payout } of processedRecipients) {
-        if (payout < min) min = payout;
-        if (payout > max) max = payout;
-      }
-      const range = min === max ? fmt(min) : `${fmt(min)} – ${fmt(max)}`;
-      return ticker === "ADA" ? range : `${range} ${ticker}`;
-    }, [processedRecipients, defaultData, ticker]);
+    const perWallet = !totals.range
+      ? "-"
+      : totals.range.min === totals.range.max
+        ? formatPayoutAmount(totals.range.min, tokenFormat)
+        : tokenFormat.tokenId === "lovelace"
+          ? `${formatPayoutAmount(totals.range.min, tokenFormat)} – ${formatPayoutAmount(totals.range.max, tokenFormat)}`
+          : `${prettyNumber(formatTokenAmountFromChain(totals.range.min, tokenFormat.decimals, false))} – ${formatPayoutAmount(totals.range.max, tokenFormat)}`;
 
     // Display only: where the payout stands, read from its own state.
     const plan = preview?.plan ?? null;
@@ -916,7 +914,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
     const txSent = txRows.filter(isSent).length;
     const txConfirmed = txRows.filter((r) => r.state === "confirmed").length;
     const awaitingSignature = txRows.some((r) => r.state === "signing");
-    const paidCount = processedRecipients.filter(({ txHash }) => !!txHash).length;
+    const paidCount = totals.paid;
     const isError = status.type === StatusType.Error;
     const phase:
       | "checking"
@@ -1018,7 +1016,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
             <>
               <span className="font-mono text-fg">{totalAmount}</span> to
               airdrop ·{" "}
-              <span className="font-mono text-fg">{serviceFeeAda}</span> service
+              <span className="font-mono text-fg">{serviceFeeLabel}</span> service
               fee · <span className="font-mono text-fg">{walletsLabel}</span>{" "}
               wallets
             </>
@@ -1042,7 +1040,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
               size="lg"
               className="text-ok"
               leading={<DownloadIcon />}
-              onClick={downloadReceipt}
+              onClick={() => void downloadReceipt()}
             >
               Download Receipt
             </Button>
@@ -1106,7 +1104,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           >
             {`Saved ${new Date(resumed.savedAt).toLocaleString()}${
               resumed.listChanged ? ", for an earlier version of this list" : ""
-            }: ${resumed.paid} wallet(s) already paid${
+            }: ${countOnList(session?.paid ?? [], payoutRecipients)} wallet(s) on this list already paid${
               session?.devFeePaid ? ", service fee included" : ""
             }. They won't be paid again.${
               resumed.listChanged ? " If this is a new airdrop, Start over." : ""
@@ -1126,6 +1124,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
                   variant="ghost"
                   onClick={() => {
                     session.skipRecentlyPaid();
+                    setDevFeePaidAtOpen(session.devFeePaid);
                     setProcessedRecipients((prev) => withPaid(prev, session.paid));
                     setSessionTick((n) => n + 1);
                   }}
@@ -1215,7 +1214,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
             message={previewError.message}
           />
         )}
-        {status.title === "Insufficient recipients" && (
+        {status.title === "Insufficient recipients" && canRoundUp && (
           <Button
             size="lg"
             className="w-full"
@@ -1270,7 +1269,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
                   <TD className="w-14">
                     <span className="flex items-center gap-1">
                       <RowStatus status={row.status} text={row.statusText} />
-                      {row.status === StatusType.Error && (
+                      {row.status === StatusType.Error && canRoundUp && (
                         <IconButton
                           aria-label={`Round up to ${ADA["SYMBOL"]}${MIN_ADA_PER_WALLET} for this wallet`}
                           size="sm"
@@ -1305,7 +1304,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
               { label: "Token", value: ticker },
               { label: "Recipients", value: walletsLabel },
               { label: "Per wallet", value: perWallet },
-              { label: "Service fee", value: serviceFeeAda },
+              { label: "Service fee", value: serviceFeeLabel },
               {
                 label: "Network fees",
                 value: plan ? ada(plan.totals.fees) : "—",
@@ -1319,7 +1318,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
                 ),
               },
             ]}
-            total={`${totalAmount} + ${serviceFeeAda}`}
+            total={feePaidEarlier ? totalAmount : `${totalAmount} + ${serviceFeeAda}`}
             totalHint={
               plan
                 ? `+ ${ada(plan.totals.fees)} network fees`
@@ -1407,6 +1406,8 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           approveText="Yes"
           denyText="No"
           onApprove={() => {
+            // the list is final once a run started (#158)
+            if (startedRef.current || ended) return setWarn({ isOpen: false, stakeKey: "" });
             setProcessedRecipients((prev) =>
               prev.map((item) =>
                 (!!warn.stakeKey && item.stakeKey === warn.stakeKey) ||

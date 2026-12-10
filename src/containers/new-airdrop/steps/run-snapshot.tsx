@@ -1,5 +1,4 @@
 import { type Dispatch, forwardRef, type SetStateAction, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react'
-import { utils, writeFileXLSX } from 'xlsx'
 import { useConnectedWallet } from '@/hooks'
 import { StatusType } from '@/@types/status'
 import { runSnapshot } from '../helpers/run-snapshot'
@@ -82,8 +81,10 @@ export const RunSnapshot = forwardRef<FormRef<Data>, RunSnapshotProps>(({ defaul
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stakeKey, defaultData])
 
-  const downloadSnapshot = useCallback(() => {
+  const downloadSnapshot = useCallback(async () => {
     try {
+      // xlsx is loaded only for the download (#158)
+      const { utils, writeFileXLSX } = await import('xlsx')
       const wb = utils.book_new()
       const ws = utils.json_to_sheet(
         payoutRecipients.map((item) => ({
@@ -119,7 +120,7 @@ export const RunSnapshot = forwardRef<FormRef<Data>, RunSnapshotProps>(({ defaul
                 <span className='block w-60 whitespace-normal'>{`You can use this file with the "${AirdropMethodType.CustomList}" method, or just keep it for your records.`}</span>
               }
             >
-              <Button size='lg' className='text-ok' leading={<DownloadIcon />} onClick={downloadSnapshot}>
+              <Button size='lg' className='text-ok' leading={<DownloadIcon />} onClick={() => void downloadSnapshot()}>
                 Download Copy
               </Button>
             </Tooltip>

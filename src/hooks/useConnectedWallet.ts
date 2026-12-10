@@ -61,7 +61,9 @@ export const useConnectedWallet = (): UseConnectedWallet => {
   const cip30Api = useCip30Api()
   const apiRef = useRef(cip30Api)
   apiRef.current = cip30Api
-  const { tokens, addTokens, setAssets, resetForWallet, claimFetch, isFetching, setIsFetching } = useWalletStore()
+  const { tokens, addTokens, setTokens, setAssets, resetForWallet, claimFetch, isFetching, setIsFetching } = useWalletStore()
+  /** The wallet's whole balance (CBOR), refreshed by Weld every 30 s: a change means a top-up or a spend. */
+  const balanceEncoded = useWallet((s) => (s.isConnected ? s.balanceEncoded : '')) || ''
 
   const refetch = useCallback(
     async () => {
@@ -73,7 +75,11 @@ export const useConnectedWallet = (): UseConnectedWallet => {
         if (useWalletStore.getState().ownerKey !== ownerKey) return
         setAssets(assets)
         const fetched = await fetchTokens(assets)
-        if (useWalletStore.getState().ownerKey === ownerKey) addTokens(fetched)
+        if (useWalletStore.getState().ownerKey !== ownerKey) return
+        // tokens the wallet no longer holds are dropped; ADA comes from Weld's balance
+        const held = new Set(fetched.map((t) => t.tokenId))
+        setTokens(useWalletStore.getState().tokens.filter((t) => t.tokenId === 'lovelace' || held.has(t.tokenId)))
+        addTokens(fetched)
       } catch (error) {
         console.error(error)
       } finally {
@@ -93,6 +99,15 @@ export const useConnectedWallet = (): UseConnectedWallet => {
   useEffect(() => {
     if (claimFetch(ownerKey)) refetch()
   }, [ownerKey, claimFetch, refetch])
+
+  // the balance changed after the first read (a top-up, or a payout): token balances are read again (#158)
+  const seenBalance = useRef({ ownerKey: '', balance: '' })
+  useEffect(() => {
+    const seen = seenBalance.current
+    seenBalance.current = { ownerKey, balance: balanceEncoded }
+    if (!ownerKey || !balanceEncoded || seen.ownerKey !== ownerKey || !seen.balance || seen.balance === balanceEncoded) return
+    refetch()
+  }, [ownerKey, balanceEncoded, refetch])
 
   useEffect(() => {
     if (connected && !!lovelaces)

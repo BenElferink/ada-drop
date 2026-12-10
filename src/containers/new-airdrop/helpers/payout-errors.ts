@@ -17,10 +17,13 @@ export const describePayoutError = (
   const ada = (lovelace: bigint) => `${ADA['SYMBOL']}${prettyNumber(Math.ceil(formatTokenAmountFromChain(Number(lovelace), ADA['DECIMALS'], false) * 100) / 100)}`
   const tokens = (q: bigint) => prettyNumber(formatTokenAmountFromChain(Number(q), token.decimals, false), token.decimals)
 
-  // the page refused to send a TX it couldn't save first (see PayoutSession.onSubmit)
+  // the page refused to send a TX (see PayoutSession.onSubmit): its own message says why
+  let pageRefused = false
   for (let c: unknown = errorCause, depth = 0; c && typeof c === 'object' && depth < 5; c = (c as { cause?: unknown }).cause, depth += 1) {
-    if ((c as { name?: unknown }).name === 'PayoutNotSavedError') return { title: "Progress couldn't be saved", message: error }
-    if ((c as { name?: unknown }).name === 'PayoutClosedElsewhereError') return { title: 'Finished in another window', message: error }
+    const name = (c as { name?: unknown }).name
+    if (name === 'PayoutNotSavedError') return { title: "Progress couldn't be saved", message: error }
+    if (name === 'PayoutClosedElsewhereError') return { title: 'Finished in another window', message: error }
+    if (typeof name === 'string' && name.startsWith('Payout') && (c as { notSubmitted?: unknown }).notSubmitted === true) pageRefused = true
   }
 
   switch (errorCode) {
@@ -34,6 +37,13 @@ export const describePayoutError = (
       return { title: "Couldn't read your wallet", message: `${error}. Check the wallet is unlocked and connected, then try again.` }
     case 'CHAIN_ERROR':
       return { title: 'Network problem', message: error }
+    case 'NOT_SUBMITTED':
+      return {
+        title: 'Nothing was sent',
+        message: pageRefused
+          ? error
+          : `${error.replace(/[.\s]+$/, '')}. That transaction never left this page, so it can't land: fix the cause, then Sign all again.`,
+      }
     case 'INSUFFICIENT_ADA':
       return {
         title: 'Not enough ADA',

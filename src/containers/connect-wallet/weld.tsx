@@ -33,6 +33,14 @@ interface CatalogWallet {
 }
 
 /**
+ * Install pages the catalog gets wrong. Weld's `nufiSnap` (MetaMask with the NuFi snap) points at
+ * NuFi's store page; the install is MetaMask's own (#158).
+ */
+const WEBSITE_FIXES: Record<string, string> = {
+  nufiSnap: 'https://chromewebstore.google.com/detail/metamask/nkbihfbeogaeaoehlefnkodbefgpgknn',
+}
+
+/**
  * Every supported wallet plus every CIP-30 wallet found on `window.cardano` (also those outside the catalog).
  * Installed wallets come first, then the rest, each A-Z.
  */
@@ -47,7 +55,7 @@ export const mergeWallets = (catalog: CatalogWallet[], extensions: ExtensionLike
   const installedIds = new Set(installed.map((w) => w.id))
   const missing: WalletRow[] = catalog
     .filter((w) => !installedIds.has(w.key))
-    .map((w) => ({ id: w.key, name: w.displayName, icon: w.icon, website: w.website, installed: false }))
+    .map((w) => ({ id: w.key, name: w.displayName, icon: w.icon, website: WEBSITE_FIXES[w.key] ?? w.website, installed: false }))
 
   const byName = (a: WalletRow, b: WalletRow) => a.name.localeCompare(b.name)
   return [...installed.sort(byName), ...missing.sort(byName)]

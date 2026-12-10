@@ -284,7 +284,9 @@ describe('payout session: reload safety (#147)', { timeout: 30_000 }, () => {
     const result = await page.run()
     expect(result.error).toBeDefined()
     for (const r of ctx.recipients) expect(ctx.ledger.paidTo(r.address)).toHaveLength(0)
-    expect(result).toMatchObject({ errorCode: 'NOT_SUBMITTED', unresolvedTxs: [] })
+    // with #156 the refused TX isn't kept as unresolved: nothing is left to save, and the stop says why
+    expect(result.errorCode).toBe('NOT_SUBMITTED')
+    expect(page.session.unresolvedTxs).toEqual([])
     // the TX never left the page, and says so (#155)
     expect(result.errorCause).toBeInstanceOf(PayoutNotSavedError)
     expect(result.errorCause).toMatchObject({ notSubmitted: true })
@@ -295,5 +297,32 @@ describe('payout session: reload safety (#147)', { timeout: 30_000 }, () => {
     store.set(ctx.key, JSON.stringify({ v: 2, savedAt: Date.now(), payer: null, paid: [{ stakeKey: ctx.recipients[0].stakeKey, txHash: 'h', quantity: 1 }], devFeePaid: true, unresolvedTxs: [], inFlight: [], airdropId: null, unrecorded: [] }))
     const other = createPayoutSession({ key: payoutStoreKey('abc', ctx.recipients), tokenId: 'abc', recipients: ctx.recipients, devFeeAddress: null })
     expect(other.resumedFrom).toBeNull()
+  })
+})
+
+describe('payout session: a TX whose confirmation failed (#156 contract, #158)', { timeout: 30_000 }, () => {
+  it("its wallets are not kept as paid, and the next run pays nobody twice once it landed", async () => {
+    const ctx = setup()
+    let confirms = 0
+    const first = pageLoad(ctx, {
+      confirmTx: async (txHash) => {
+        confirms += 1
+        await ctx.ledger.confirmTx(txHash)
+        // TX 2 reached the chain, but its confirmation timed out here
+        if (confirms === 2) throw new Error('confirmation timed out')
+      },
+    })
+    const result = await first.run()
+    expect(result.unresolvedTxs.length).toBeGreaterThan(0)
+    const maybe = new Set(result.unresolvedTxs.map((u) => u.txHash))
+    // none of the session's paid entries name a TX that may not have landed
+    expect(first.session.paid.filter((p) => maybe.has(p.txHash))).toEqual([])
+    expect(first.session.unresolvedTxs.map((u) => u.txHash).sort()).toEqual([...maybe].sort())
+
+    // a reload: the unresolved TXs are checked on chain (they landed), so their wallets aren't paid again
+    const second = pageLoad(ctx)
+    const after = await second.run()
+    expect(after.ended).toBe(true)
+    expectEachPaidOnce(ctx, ctx.recipients)
   })
 })

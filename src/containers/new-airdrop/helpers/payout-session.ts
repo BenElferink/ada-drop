@@ -154,6 +154,8 @@ export const createPayoutSession = ({
   const restored = restorePayoutState(loaded, recipients, devFeeAddress, tokenId, now())
   let state: PayoutState = restored.state
   let blockedUntil = restored.blockedUntil
+  /** The TX that paid the service fee, when this page sent it (for the receipt; not saved). */
+  let feeTxHash: string | null = null
   /** Unresolved TXs handed to the run (`runParams`): `runBatchedPayout` settles those itself. */
   let handedToRun = new Set<string>()
 
@@ -269,6 +271,10 @@ export const createPayoutSession = ({
     get devFeePaid() {
       return state.devFeePaid
     },
+    /** The TX this page sent the service fee in; null when it went out earlier or not yet. */
+    get feeTxHash() {
+      return feeTxHash
+    },
     get unresolvedTxs(): readonly UnresolvedPayoutTx[] {
       return state.unresolvedTxs
     },
@@ -383,7 +389,9 @@ export const createPayoutSession = ({
     onBatchSubmitted: (info: BatchSubmittedInfo) => {
       const tx = unresolvedFor(info.txHash)
       // a TX we can't read is assumed to carry the fee: a resumed run never pays it twice
-      state.devFeePaid ||= tx ? tx.devFee : true
+      const carriesFee = tx ? tx.devFee : true
+      if (carriesFee && !state.devFeePaid) feeTxHash = info.txHash
+      state.devFeePaid ||= carriesFee
       const have = new Set(state.paid.map((p) => p.stakeKey))
       state.paid = [...state.paid, ...info.allPaidRecipients.filter((p) => !have.has(p.stakeKey)).map((p) => ({ ...p }))]
       state.inFlight = state.inFlight.filter((t) => t.txHash !== info.txHash)
@@ -394,9 +402,13 @@ export const createPayoutSession = ({
 
     /** The run's own account of what it sent and what may still land replaces the running one. */
     applyResult: (result: RunBatchedPayoutResult) => {
-      const have = new Set(result.paidRecipients.map((p) => p.stakeKey))
+      // a TX that may not land (its confirmation failed or timed out) paid nobody yet: its wallets
+      // are kept as unresolved instead, and paid again only if it never lands (#156, #158)
+      const maybe = new Set(result.unresolvedTxs.map((u) => u.txHash))
+      const sure = result.paidRecipients.filter((p) => !maybe.has(p.txHash))
+      const have = new Set(sure.map((p) => p.stakeKey))
       // paid entries for wallets not on this list (a list that changed) stay
-      state.paid = [...result.paidRecipients.map((p) => ({ ...p })), ...state.paid.filter((p) => !have.has(p.stakeKey))]
+      state.paid = [...sure.map((p) => ({ ...p })), ...state.paid.filter((p) => !have.has(p.stakeKey) && !maybe.has(p.txHash))]
       state.devFeePaid = state.devFeePaid || result.devFeePaid
       state.unresolvedTxs = result.unresolvedTxs.map((u) => ({ ...u, recipients: [...u.recipients] }))
       state.inFlight = []
