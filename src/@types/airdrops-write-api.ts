@@ -1,7 +1,7 @@
+import type { AirdropMethodCode } from './airdrops-api'
+
 // Request and response shapes of the /api/airdrops write routes (#54). Quantities are on-chain base
 // units as decimal strings. Errors are `ApiErrorResponse` (`{ error }`).
-
-import type { AirdropMethodCode } from './airdrops-api'
 
 /**
  * `code` on a write route's error body, for errors a retry can't fix.
@@ -16,31 +16,18 @@ export interface AirdropWriteErrorResponse {
 }
 
 /**
- * @deprecated The old unauthenticated create body. Since #135 `POST /api/airdrops` takes a write
- * token instead (see AirdropWriteTokenResponse); this stays only until the payout flow sends one.
- */
-export interface AirdropCreateRequest {
-  creatorStakeKey: string
-  tokenId: string // 'lovelace' or policy id + hex asset name
-  method: AirdropMethodCode | null
-}
-
-/** @deprecated See AirdropCreateRequest. */
-export interface AirdropCreatedResponse {
-  id: string
-}
-
-/**
  * POST /api/airdrops with `Authorization: Bearer <write token>` → 200: the token is valid for this
- * airdrop until `expiresAt` (ISO time). Nothing is stored until the airdrop's first tx is verified.
+ * stake key's airdrops until `expiresAt` (ISO time). Stores nothing.
  */
 export interface AirdropWriteTokenResponse {
-  id: string
+  creatorStakeKey: string
   expiresAt: string
 }
 
-/** POST /api/airdrops/:id/txs */
+/** POST /api/airdrops/:id/txs, with the creator's write token */
 export interface AirdropTxRecordRequest {
+  tokenId: string
+  method: AirdropMethodCode | null
   txHash: string
   recipients: { stakeKey: string; qty: string }[]
 }

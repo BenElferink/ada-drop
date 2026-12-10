@@ -396,69 +396,158 @@ describe('the wallet wrapper', () => {
 })
 
 describe('airdrop history not recorded at finish (M4)', () => {
-  it('survives finish and is retried on load under its own airdrop id', async () => {
+  /** Each payer's write token, signed when it connected (#135): only these wallets have one here. */
+  const TOKENS: Record<string, string> = { stake_test1old: 'tok-old', stake_test1me: 'tok-me' }
+  const tokenFor = (stakeKey: string) => TOKENS[stakeKey] ?? null
+  const batch = (txHash: string, stakeKey: string, extra: Record<string, unknown> = {}) => ({ txHash, recipients: [{ stakeKey: stakeKey as never, quantity: 1 }], ...extra })
+  type Target = { id: string; tokenId: string; method: string | null }
+
+  it("survives finish and is retried on load under its own airdrop id, with its payer's token (#135)", async () => {
     const ctx = setup()
     const page = open(ctx)
     await run(ctx, page, {}, ctx.recipients)
     // a finished page: what it couldn't record was kept apart
     keepPendingHistory('lovelace', [
-      { txHash: 'a1', recipients: [{ stakeKey: ctx.recipients[0].stakeKey, quantity: 1 }], airdropId: 'old-payer-airdrop', creator: 'stake_test1old' },
-      { txHash: 'a2', recipients: [{ stakeKey: ctx.recipients[1].stakeKey, quantity: 1 }], airdropId: null, creator: 'stake_test1old', method: 'holders' },
-      { txHash: 'a3', recipients: [{ stakeKey: ctx.recipients[2].stakeKey, quantity: 1 }], airdropId: 'refused' },
+      batch('a1', ctx.recipients[0].stakeKey, { airdropId: 'old-payer-airdrop', creator: 'stake_test1old', method: 'holders' }),
+      batch('a3', ctx.recipients[2].stakeKey, { airdropId: 'refused', creator: 'stake_test1old', method: 'holders' }),
     ])
-    const record = vi.fn(async (id: string, _txHash: string) => {
-      if (id === 'refused') throw new AirdropRecordError(422, 'no')
+    const record = vi.fn(async (target: Target, _txHash: string, _r: unknown, _o?: { writeToken?: string }) => {
+      if (target.id === 'refused') throw new AirdropRecordError(422, 'no')
     })
-    const create = vi.fn(async () => 'created')
-    const completeRecord = vi.fn(async (_id: string) => undefined)
-    await retryPendingHistory({ record, create, completeRecord })
-    expect(record.mock.calls.map((c) => [c[0], c[1]])).toEqual([
-      ['old-payer-airdrop', 'a1'],
-      ['created', 'a2'],
-      ['refused', 'a3'],
+    const completeRecord = vi.fn(async (_id: string, _o?: { writeToken?: string }) => undefined)
+    await retryPendingHistory({ record: record as never, completeRecord, tokenFor })
+    expect(record.mock.calls.map((c) => [c[0], c[1], c[3]?.writeToken])).toEqual([
+      [{ id: 'old-payer-airdrop', tokenId: 'lovelace', method: 'holders' }, 'a1', 'tok-old'],
+      [{ id: 'refused', tokenId: 'lovelace', method: 'holders' }, 'a3', 'tok-old'],
     ])
-    expect(create).toHaveBeenCalledWith({ creatorStakeKey: 'stake_test1old', tokenId: 'lovelace', method: 'holders' }, expect.anything())
-    expect(completeRecord.mock.calls.map((c) => c[0]).sort()).toEqual(['created', 'old-payer-airdrop', 'refused'])
+    expect(completeRecord.mock.calls.map((c) => [c[0], c[1]?.writeToken]).sort()).toEqual([
+      ['old-payer-airdrop', 'tok-old'],
+      ['refused', 'tok-old'],
+    ])
     expect(loadPendingHistory()).toEqual([])
   })
 
-  it('a server that is down keeps the batch, and the record created for it', async () => {
-    keepPendingHistory('lovelace', [{ txHash: 'd1', recipients: [{ stakeKey: 'stake_test1x' as never, quantity: 1 }], airdropId: null, creator: 'stake_test1me' }])
-    const create = vi.fn(async () => 'made-once')
-    await retryPendingHistory({ create, record: async () => Promise.reject(new AirdropRecordError(503, 'db_unavailable')) })
-    expect(loadPendingHistory()).toMatchObject([{ txHash: 'd1', airdropId: 'made-once' }])
-    await retryPendingHistory({ create, record: async () => undefined, completeRecord: async () => undefined })
-    expect(create).toHaveBeenCalledTimes(1)
-    expect(loadPendingHistory()).toEqual([])
-  })
-
-  it('a record created for one payer is never reused for another payer of the same payout', async () => {
+  it('a 401 or 403 (expired or refused token) keeps the batch pending until its wallet connects again, never dropped (#135)', async () => {
     keepPendingHistory('lovelace', [
-      { txHash: 'p1', recipients: [{ stakeKey: 'stake_test1x' as never, quantity: 1 }], airdropId: null, creator: 'stake_test1first' },
-      { txHash: 'p2', recipients: [{ stakeKey: 'stake_test1y' as never, quantity: 1 }], airdropId: null, creator: 'stake_test1second' },
+      batch('u1', 'stake_test1x', { airdropId: 'a1', creator: 'stake_test1me' }),
+      batch('u2', 'stake_test1y', { airdropId: 'a2', creator: 'stake_test1me' }),
     ])
-    const create = vi.fn(async ({ creatorStakeKey }: { creatorStakeKey: string }) => `rec-${creatorStakeKey}`)
-    const record = vi.fn(async (_id: string) => undefined)
-    await retryPendingHistory({ create: create as never, record: record as never, completeRecord: async () => undefined })
-    expect(record.mock.calls.map((c) => c[0])).toEqual(['rec-stake_test1first', 'rec-stake_test1second'])
+    const completeRecord = vi.fn(async () => undefined)
+    await retryPendingHistory({
+      record: async ({ id }) => Promise.reject(new AirdropRecordError(id === 'a1' ? 401 : 403, 'no token')),
+      completeRecord,
+      tokenFor,
+    })
+    expect(loadPendingHistory()).toMatchObject([
+      { txHash: 'u1', airdropId: 'a1' },
+      { txHash: 'u2', airdropId: 'a2' },
+    ])
+    expect(completeRecord).not.toHaveBeenCalled()
   })
 
-  it('a rate limit keeps the batch; a record is never shared with another payout of the same wallet', async () => {
-    keepPendingHistory('lovelace', [{ txHash: 'r1', recipients: [{ stakeKey: 'stake_test1x' as never, quantity: 1 }], airdropId: null, creator: 'stake_test1me' }])
-    keepPendingHistory('lovelace', [{ txHash: 'r2', recipients: [{ stakeKey: 'stake_test1y' as never, quantity: 1 }], airdropId: null, creator: 'stake_test1me' }])
-    let n = 0
-    const create = vi.fn(async () => `rec-${(n += 1)}`)
-    await retryPendingHistory({ create, record: async () => Promise.reject(new AirdropRecordError(429, 'slow down')) })
-    expect(loadPendingHistory().map((b) => [b.txHash, b.airdropId])).toEqual([
-      ['r1', 'rec-1'],
-      ['r2', 'rec-2'],
+  it('a batch whose payer has no token here waits without asking the server, and is recorded once it connects (#135)', async () => {
+    keepPendingHistory('lovelace', [
+      batch('n1', 'stake_test1x', { airdropId: 'a1', creator: 'stake_test1away' }),
+      batch('n2', 'stake_test1y', { airdropId: 'a2' }), // kept before #155: no payer, never guessed
     ])
+    const record = vi.fn(async () => undefined)
+    await retryPendingHistory({ record, completeRecord: async () => undefined, tokenFor })
+    expect(record).not.toHaveBeenCalled()
+    expect(loadPendingHistory().map((b) => b.txHash)).toEqual(['n1', 'n2'])
+    // that wallet connects (and signs) here
+    await retryPendingHistory({ record, completeRecord: async () => undefined, tokenFor: (k) => (k === 'stake_test1away' ? 'tok-away' : null) })
+    expect(record).toHaveBeenCalledTimes(1)
+    expect(loadPendingHistory().map((b) => b.txHash)).toEqual(['n2'])
+  })
+
+  it('batches kept without an airdrop id get one new id per payout, kept with them', async () => {
+    keepPendingHistory('lovelace', [batch('p1', 'stake_test1x', { airdropId: null, creator: 'stake_test1me' }), batch('p2', 'stake_test1y', { airdropId: null, creator: 'stake_test1me' })])
+    keepPendingHistory('lovelace', [batch('p3', 'stake_test1z', { airdropId: null, creator: 'stake_test1me' })])
+    const ids: string[] = []
+    await retryPendingHistory({
+      record: async ({ id }) => {
+        ids.push(id)
+        throw new Error('offline')
+      },
+      tokenFor,
+    })
+    expect(ids[0]).toMatch(/^[A-Za-z0-9_-]{20}$/)
+    expect(ids[1]).toBe(ids[0])
+    expect(ids[2]).not.toBe(ids[0])
+    expect(loadPendingHistory().map((b) => b.airdropId)).toEqual([ids[0], ids[0], ids[2]])
+  })
+
+  it('old batches of one payout from two payers (a takeover) get one new id per payer', async () => {
+    keepPendingHistory('lovelace', [
+      batch('t1', 'stake_test1x', { airdropId: null, creator: 'stake_test1me' }),
+      batch('t2', 'stake_test1y', { airdropId: null, creator: 'stake_test1old' }),
+      batch('t3', 'stake_test1z', { airdropId: null, creator: 'stake_test1me' }),
+    ])
+    const ids = new Map<string, string>()
+    await retryPendingHistory({ record: async ({ id }, txHash) => void ids.set(txHash, id), completeRecord: async () => undefined, tokenFor })
+    expect(ids.get('t1')).toBe(ids.get('t3'))
+    expect(ids.get('t2')).not.toBe(ids.get('t1'))
+  })
+
+  it('a retry asked for while another holds the lock runs once after it, not skipped', async () => {
+    const held = new Set<string>()
+    const waiters: (() => void)[] = []
+    vi.stubGlobal('navigator', {
+      locks: {
+        request: async (name: string, a: unknown, b?: unknown) => {
+          const opts = (typeof a === 'function' ? {} : a) as { ifAvailable?: boolean }
+          const cb = (typeof a === 'function' ? a : b) as (lock: unknown) => Promise<unknown>
+          if (held.has(name)) {
+            if (opts.ifAvailable) return cb(null)
+            await new Promise<void>((resolve) => waiters.push(resolve))
+          }
+          held.add(name)
+          try {
+            return await cb({ name })
+          } finally {
+            held.delete(name)
+            waiters.shift()?.()
+          }
+        },
+      },
+    })
+    try {
+      keepPendingHistory('lovelace', [batch('q1', 'stake_test1x', { airdropId: 'a1', creator: 'stake_test1away' })])
+      let release!: () => void
+      const first = retryPendingHistory({ record: () => new Promise<void>((r) => (release = r)), tokenFor: () => 'tok' })
+      await new Promise((r) => setTimeout(r, 0))
+      // the load-time retry is stuck on another batch; this wallet connects meanwhile
+      keepPendingHistory('lovelace', [batch('q2', 'stake_test1y', { airdropId: 'a2', creator: 'stake_test1away' })])
+      const recorded: string[] = []
+      const second = retryPendingHistory({ record: async (_t, txHash) => void recorded.push(txHash), completeRecord: async () => undefined, tokenFor: () => 'tok' })
+      const third = retryPendingHistory({ record: async (_t, txHash) => void recorded.push(txHash), tokenFor: () => 'tok' }) // not stacked
+      release()
+      await Promise.all([first, second, third])
+      expect(recorded).toEqual(['q2'])
+      expect(loadPendingHistory()).toEqual([])
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('a server that is down keeps the batch', async () => {
+    keepPendingHistory('lovelace', [batch('d1', 'stake_test1x', { airdropId: 'a1', creator: 'stake_test1me' })])
+    await retryPendingHistory({ record: async () => Promise.reject(new AirdropRecordError(503, 'db_unavailable')), tokenFor })
+    expect(loadPendingHistory()).toMatchObject([{ txHash: 'd1', airdropId: 'a1' }])
+    await retryPendingHistory({ record: async () => undefined, completeRecord: async () => undefined, tokenFor })
+    expect(loadPendingHistory()).toEqual([])
+  })
+
+  it('a rate limit keeps the batch', async () => {
+    keepPendingHistory('lovelace', [batch('r1', 'stake_test1x', { airdropId: 'a1', creator: 'stake_test1me' })])
+    await retryPendingHistory({ record: async () => Promise.reject(new AirdropRecordError(429, 'slow down')), tokenFor })
+    expect(loadPendingHistory()).toMatchObject([{ txHash: 'r1', airdropId: 'a1' }])
   })
 
   it('a batch that failed for now stays for the next load, and its airdrop is not completed yet', async () => {
-    keepPendingHistory('lovelace', [{ txHash: 'b1', recipients: [{ stakeKey: 'stake_test1x' as never, quantity: 1 }], airdropId: 'x' }])
+    keepPendingHistory('lovelace', [batch('b1', 'stake_test1x', { airdropId: 'x', creator: 'stake_test1me' })])
     const completeRecord = vi.fn(async () => undefined)
-    await retryPendingHistory({ record: async () => Promise.reject(new Error('offline')), completeRecord })
+    await retryPendingHistory({ record: async () => Promise.reject(new Error('offline')), completeRecord, tokenFor })
     expect(loadPendingHistory()).toHaveLength(1)
     expect(completeRecord).not.toHaveBeenCalled()
   })

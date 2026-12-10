@@ -2,7 +2,7 @@ import 'server-only'
 import { eq, sql } from 'drizzle-orm'
 import { bech32 } from 'bech32'
 import { BadRequestError } from '../cursor'
-import { airdropRecipients, airdrops, airdropTxs, tokens, writeRateLimits, type AirdropMethod, type AirdropRow, type NewToken } from '../schema'
+import { AIRDROP_METHODS, airdropRecipients, airdrops, airdropTxs, tokens, writeRateLimits, type AirdropMethod, type AirdropRow, type NewToken } from '../schema'
 import type { Db } from '../types'
 
 /** Most recipients one recorded tx may claim (the payout builds at most 200 outputs per tx). */
@@ -39,6 +39,17 @@ const parseQty = (value: unknown): string | null => {
   if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return String(value)
   if (typeof value === 'string' && QTY_RE.test(value)) return value
   return null
+}
+
+const AIRDROP_ID_RE = /^[A-Za-z0-9_-]{20}$/
+
+/** The airdrop a write is for: its id (from the URL) and its token and method (from the body). */
+export const parseAirdropScope = (airdropId: string, body: Record<string, unknown>): Omit<AirdropOwner, 'creatorStakeKey'> => {
+  if (!AIRDROP_ID_RE.test(airdropId)) throw new BadRequestError('The airdrop id must be 20 URL-safe characters')
+  if (!isTokenId(body.tokenId)) throw new BadRequestError('tokenId must be lovelace or a policy id and asset name in hex')
+  const method = body.method ?? null
+  if (method !== null && !AIRDROP_METHODS.includes(method as AirdropMethod)) throw new BadRequestError(`method must be one of ${AIRDROP_METHODS.join(', ')}, or null`)
+  return { id: airdropId, tokenId: body.tokenId, method: method as AirdropMethod | null }
 }
 
 export const parseTxClaim = (body: Record<string, unknown>): TxClaimInput => {
@@ -94,7 +105,7 @@ export interface AirdropOwner {
   method: AirdropMethod | null
 }
 
-/** True when a stored airdrop is the one the write token is for (same creator, token and method). */
+/** True when a stored airdrop is the one a write is for: the token's creator, and the same token and method. */
 export const ownedBy = (row: Pick<AirdropRow, 'creatorStakeKey' | 'tokenId' | 'method' | 'legacy'>, owner: AirdropOwner): boolean =>
   !row.legacy && row.creatorStakeKey === owner.creatorStakeKey && row.tokenId === owner.tokenId && (row.method ?? null) === owner.method
 
@@ -178,12 +189,12 @@ export const recordVerifiedTx = async (
  * Marks the creator's airdrop completed. False when there is no such row (it gets one with its first
  * tx), or only a 'pending' one made by the code before #135, which has no tx to complete.
  */
-export const completeAirdrop = async (db: Db, owner: AirdropOwner): Promise<boolean> => {
+export const completeAirdrop = async (db: Db, owner: Pick<AirdropOwner, 'id' | 'creatorStakeKey'>): Promise<boolean> => {
   const updated = await db
     .update(airdrops)
     .set({ status: 'completed' })
     .where(
-      sql`${airdrops.id} = ${owner.id} AND ${airdrops.creatorStakeKey} = ${owner.creatorStakeKey} AND ${airdrops.tokenId} = ${owner.tokenId} AND ${airdrops.method} IS NOT DISTINCT FROM ${owner.method} AND NOT ${airdrops.legacy} AND ${airdrops.txCount} > 0`,
+      sql`${airdrops.id} = ${owner.id} AND ${airdrops.creatorStakeKey} = ${owner.creatorStakeKey} AND NOT ${airdrops.legacy} AND ${airdrops.txCount} > 0`,
     )
     .returning({ id: airdrops.id })
   return updated.length > 0

@@ -1,26 +1,21 @@
-import type { AirdropMethodCode } from '@/@types'
 
 // The write token of an airdrop's history (#135), shared by the browser and the server.
 //
-// Before a payout's signing, the creator's wallet signs one CIP-30 `signData` message from its
-// reward (stake) address. The message names the site, the airdrop id, the stake key, the token, the
-// method, a nonce and the time. The signed message *is* the write token: the server re-checks it
-// on every write, and nothing is stored for it. It is short-lived (WRITE_TOKEN_TTL_MS) and only works
-// for its own airdrop, stake key and token, so it can't be reused anywhere else.
+// When a wallet connects, it signs one CIP-30 `signData` message from its reward (stake) address.
+// The message names the site, the stake key, a nonce and the time. The signed message *is* the write
+// token: the server re-checks it on every airdrop-history write, and nothing is stored for it. It
+// lasts WRITE_TOKEN_TTL_MS, works only on its own site, and only for airdrops this stake key paid
+// and created (the server checks each TX on chain and each airdrop row's creator).
 
-/** How long a write token lasts: one payout run plus its recording retries. */
-export const WRITE_TOKEN_TTL_MS = 6 * 60 * 60_000
+/** How long a write token lasts: a day of payouts and recording retries, then the wallet signs again. */
+export const WRITE_TOKEN_TTL_MS = 24 * 60 * 60_000
 /** How far ahead of the server's clock a token may be issued (the browser's clock can be off). */
 export const WRITE_TOKEN_MAX_FUTURE_MS = 10 * 60_000
 
 export interface AirdropWriteClaim {
   /** Host the proof is for (`location.host`), so a proof made for another site doesn't work here. */
   site: string
-  /** The airdrop's id, picked by the browser (see newAirdropId). */
-  airdropId: string
   creatorStakeKey: string
-  tokenId: string
-  method: AirdropMethodCode | null
   /** 16 random bytes, hex. */
   nonce: string
   /** ISO 8601 time the proof was made. */
@@ -37,20 +32,17 @@ export interface AirdropWriteToken extends WalletDataSignature {
   claim: AirdropWriteClaim
 }
 
-const CLAIM_FIELDS = ['site', 'airdropId', 'creatorStakeKey', 'tokenId', 'method', 'nonce', 'issuedAt'] as const
+const CLAIM_FIELDS = ['site', 'creatorStakeKey', 'nonce', 'issuedAt'] as const
 
 /** The text the wallet shows and signs. The server rebuilds it from the claim, byte for byte. */
 export const airdropWriteMessage = (c: AirdropWriteClaim): string =>
   [
-    'ADA Drop: confirm you are creating this airdrop, so its history can be saved.',
+    'ADA Drop: confirm this wallet, so the airdrops it pays can be saved to their history.',
     'This signature cannot move funds.',
     '',
-    'action: record-airdrop',
+    'action: save-airdrop-history',
     `site: ${c.site}`,
-    `airdrop: ${c.airdropId}`,
     `stake: ${c.creatorStakeKey}`,
-    `token: ${c.tokenId}`,
-    `method: ${c.method ?? 'none'}`,
     `nonce: ${c.nonce}`,
     `issued: ${c.issuedAt}`,
   ].join('\n')
@@ -91,7 +83,7 @@ export const decodeAirdropWriteToken = (raw: string): AirdropWriteToken | null =
     if (!claim || typeof claim !== 'object') return null
     if (typeof parsed.signature !== 'string' || typeof parsed.key !== 'string') return null
     for (const k of CLAIM_FIELDS) {
-      if (k === 'method' ? claim[k] !== null && typeof claim[k] !== 'string' : typeof claim[k] !== 'string') return null
+      if (typeof claim[k] !== 'string') return null
     }
     return { claim: claim as unknown as AirdropWriteClaim, signature: parsed.signature, key: parsed.key }
   } catch {
@@ -103,8 +95,8 @@ export const decodeAirdropWriteToken = (raw: string): AirdropWriteToken | null =
 export const airdropWriteTokenExpiry = (claim: Pick<AirdropWriteClaim, 'issuedAt'>): number => Date.parse(claim.issuedAt) + WRITE_TOKEN_TTL_MS
 
 /**
- * Asks the creator's wallet to sign the proof (CIP-30 `signData` from its reward address) and
- * returns the write token. Throws if the wallet declines or fails.
+ * Asks the wallet to sign the proof (CIP-30 `signData` from its reward address) and returns the
+ * write token. Throws if the wallet declines or fails.
  */
 export const makeAirdropWriteToken = async (
   input: Omit<AirdropWriteClaim, 'nonce' | 'issuedAt'>,

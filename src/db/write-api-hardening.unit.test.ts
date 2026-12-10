@@ -46,19 +46,20 @@ beforeEach(async () => {
 const rows = async () => (await db.select().from(airdrops)).length + (await db.select().from(airdropTxs)).length + (await db.select().from(airdropRecipients)).length
 const nextIp = () => `198.51.100.${++ip % 250}`
 
-/** An airdrop as the creator starts one: the id, and the token its writes carry. */
+/** An airdrop as the creator starts one: a new id, and the wallet's token its writes carry. */
 const start = async (tokenId = TOKEN, signer = CREATOR) => {
-  const { token: writeToken } = await writeTokenFor(signer, { tokenId })
-  const r = await callRoute<{ id: string }>(listRoute, {
-    method: 'POST',
-    body: { creatorStakeKey: signer.stakeKey, tokenId, method: 'holders' },
-    headers: { authorization: `Bearer ${writeToken}` },
-    ip: nextIp(),
-  })
-  return { id: r.body.id, writeToken, status: r.status }
+  const { token: writeToken, airdropId } = await writeTokenFor(signer, { tokenId })
+  const r = await callRoute(listRoute, { method: 'POST', body: {}, headers: { authorization: `Bearer ${writeToken}` }, ip: nextIp() })
+  return { id: airdropId, writeToken, status: r.status }
 }
 const postTx = (id: string, txHash: string, recipients: { stakeKey: string; qty: string }[], writeToken?: string) =>
-  callRoute(txsRoute, { method: 'POST', query: { airdrop_id: id }, body: { txHash, recipients }, headers: writeToken ? { authorization: `Bearer ${writeToken}` } : {}, ip: nextIp() })
+  callRoute(txsRoute, {
+    method: 'POST',
+    query: { airdrop_id: id },
+    body: { tokenId: TOKEN, method: 'holders', txHash, recipients },
+    headers: writeToken ? { authorization: `Bearer ${writeToken}` } : {},
+    ip: nextIp(),
+  })
 
 describe('write API hardening (#135)', () => {
   it('starting an airdrop stores nothing', async () => {
@@ -88,7 +89,8 @@ describe('write API hardening (#135)', () => {
     const mixed = bech32.encode('addr', bech32.toWords([0x01, ...OTHER.credential, ...CREATOR.credential]), 1023)
     chain.txs.set(hash(1), payoutTx(hash(1), mixed, TOKEN, [{ stake: A, qty: '100' }]))
     const { token: notTheCreators } = await writeTokenFor(OTHER, { tokenId: TOKEN })
-    expect([401, 409]).toContain((await postTx(a.id, hash(1), [{ stakeKey: stakeKeyOf(A), qty: '100' }], notTheCreators)).status)
+    // its token is valid, but the tx isn't its own payout
+    expect([401, 409, 422]).toContain((await postTx(a.id, hash(1), [{ stakeKey: stakeKeyOf(A), qty: '100' }], notTheCreators)).status)
     expect(await rows()).toBe(0)
   })
 
