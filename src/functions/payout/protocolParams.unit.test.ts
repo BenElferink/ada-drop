@@ -59,4 +59,20 @@ describe("chain lookups under a rate limit (#156)", () => {
     expect((await fetchChain(`/api/transaction/${HASH}`, async (ms) => void waited.push(ms))).status).toBe(503);
     expect(waited).toEqual([30_000, 30_000]);
   });
+
+  it("a 429 without Retry-After (or with 0) waits a few seconds each time and gives up at the budget, never spinning", async () => {
+    const bare = respond(429, "Too Many Requests");
+    vi.stubGlobal("fetch", bare);
+    const waits: number[] = [];
+    expect((await fetchChain(`/api/transaction/${HASH}`, async (ms) => void waits.push(ms))).status).toBe(429);
+    expect(waits.every((ms) => ms === 5_000)).toBe(true);
+    expect(waits.reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(60_000);
+    expect(bare.mock.calls.length).toBe(waits.length + 1);
+
+    vi.stubGlobal("fetch", respond(503, "busy", { "Retry-After": "0" }));
+    const zero: number[] = [];
+    await fetchChain(`/api/transaction/${HASH}`, async (ms) => void zero.push(ms));
+    expect(zero.length).toBeGreaterThan(0);
+    expect(zero.every((ms) => ms === 5_000)).toBe(true);
+  });
 });

@@ -210,8 +210,10 @@ export const runBatchedPayout = async (
   /**
    * Undoes `markSubmitted` (or a caller's record) for a TX whose fate is unknown: what is recorded
    * under its hash goes, and its recipients count as unpaid again unless another TX paid them.
+   * `fee`: also count the service fee as unpaid, for this run's own TXs only (the planner puts it
+   * in one TX). A caller's entry may be marked as carrying it while another TX paid it.
    */
-  const unmark = (tx: UnresolvedPayoutTx) => {
+  const unmark = (tx: UnresolvedPayoutTx, { fee = true } = {}) => {
     const recordedHere = new Set([
       ...paidRecipients.filter((p) => p.txHash === tx.txHash).map((p) => p.stakeKey),
       ...recipients.filter((r) => r.txHash === tx.txHash).map((r) => r.stakeKey),
@@ -225,7 +227,7 @@ export const runBatchedPayout = async (
       void _dropped;
       return rest;
     });
-    if (tx.devFee) devFeePaid = false;
+    if (fee && tx.devFee) devFeePaid = false;
   };
 
   /**
@@ -396,8 +398,10 @@ export const runBatchedPayout = async (
    */
   const resolveEarlier = async () => {
     // Whatever the caller recorded under an unresolved TX's hash isn't proven paid: it is recorded
-    // again only if the chain shows the TX.
-    for (const u of unresolved) unmark(u);
+    // again only if the chain shows the TX. Stake keys the caller passes without a TX (no
+    // `paidRecipients` entry, no row hash) are trusted as paid by another TX; `devFeePaid` too.
+    for (const u of unresolved) unmark(u, { fee: false });
+    batchIndex = txHashes.length;
     while (unresolved.length) {
       const u = unresolved[0];
       if (u.recipients.length && !u.devFee && u.recipients.every((r) => paidElsewhere(r.stakeKey, u.txHash))) {

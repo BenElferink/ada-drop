@@ -90,8 +90,9 @@ export const fetchChain = async (url: string, wait: (ms: number) => Promise<unkn
   for (;;) {
     const res = await fetch(url, { cache: "no-store" });
     if (res.status !== 503 && res.status !== 429) return res;
-    const retryAfter = Number(res.headers.get("Retry-After"));
-    const ms = Number.isFinite(retryAfter) && retryAfter >= 0 ? retryAfter * 1000 : 5_000;
+    // No (or a zero) Retry-After, as a CDN's 429 may send: wait a few seconds, never spin.
+    const retryAfter = Number(res.headers.get("Retry-After") ?? "");
+    const ms = Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 5_000;
     if (waited + ms > CHAIN_BUSY_BUDGET_MS) return res;
     await wait(ms);
     waited += ms;

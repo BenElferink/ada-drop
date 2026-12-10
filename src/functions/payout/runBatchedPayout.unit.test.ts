@@ -836,4 +836,26 @@ describe("runBatchedPayout: review fixes (#156)", { timeout: 60_000 }, () => {
     expect(after.ended).toBe(true);
     expectPaidExactlyOnce(ledger, recipients, "lovelace");
   });
+
+  it("a caller's entry marked as carrying the service fee, dropped as off chain, doesn't make the fee be paid again", async () => {
+    const recipients = lovelaceRecipients(30);
+    const dev = { stakeKey: "stake_test1dev" as StakeKey, address: lovelaceRecipients(1, 99)[0].address, lovelace: 5_000_000 };
+    const { ledger, run, w } = setup({ recipients: recipients.slice(0, 20), params: { devFee: dev } });
+    const first = await run();
+    expect(first.devFeePaid).toBe(true);
+    // An expired entry that never landed (its input is unspent), restored with `devFee: true`.
+    const spare = w.utxos.find((u) => ledger.blocks.every((b) => !b.inputs.includes(`${u.txHash}#${u.outputIndex}`)))!;
+    const entry = {
+      txHash: "ee".repeat(32),
+      recipients: [{ stakeKey: recipients[20].stakeKey, quantity: recipients[20].payout }],
+      devFee: true,
+      inputs: [`${spare.txHash}#${spare.outputIndex}`],
+      ttlSlot: 1,
+      expiresAt: 0,
+    };
+    const second = await run({ ...resume(first), recipients: [...first.recipients, ...recipients.slice(20)], devFeePaid: true, unresolvedTxs: [entry] });
+    expect(second.ended).toBe(true);
+    expect(ledger.paidTo(dev.address)).toHaveLength(1);
+    expectPaidExactlyOnce(ledger, recipients, "lovelace");
+  });
 });
