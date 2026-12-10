@@ -94,7 +94,7 @@ export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData,
       const rows: Record<string, any>[] = utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]])
 
       const { recipients, errors } = await parseRecipientRows(rows, defaultData.tokenAmount.decimals, {
-        getWallet: (id) => api.wallet.getData(id),
+        getWallet: (id) => api.wallet.request(id),
         onError: (e) => setFileErrors((prev) => [...prev, e]),
         onSkip: (e) => setSkippedRows((prev) => [...prev, e]),
         onRow: (current, max) => setProgress({ row: { current, max } }),

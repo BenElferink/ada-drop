@@ -2,6 +2,7 @@
 // stake key removes only its airdrop share; the fee is still planned to WALLETS.ADDRESSES.DEV,
 // exactly once. Not blacklisted, that wallet gets both its share and the fee (#155's rule).
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiRequestError } from '@/functions/getWithRetry'
 import * as Address from '@evolution-sdk/evolution/Address'
 import * as Assets from '@evolution-sdk/evolution/Assets'
 import * as Transaction from '@evolution-sdk/evolution/Transaction'
@@ -66,7 +67,7 @@ const scanApi = () =>
 
 /** Holders, token by token (no scan available): the same NFTs, one owner each. */
 const perTokenApi = () => {
-  api.policy.getHolders.mockRejectedValue(POLICY_SCAN_UNAVAILABLE)
+  api.policy.getHolders.mockRejectedValue(new ApiRequestError(POLICY_SCAN_UNAVAILABLE, 501, false))
   const amount = { onChain: 1, decimals: 0, display: 1 }
   api.policy.getData.mockResolvedValue({ policyId: POLICY, tokens: NFTS.map((tokenId) => ({ tokenId, isFungible: false, tokenAmount: amount })) })
   api.token.getData.mockImplementation(async (tokenId: string) => ({ tokenId, tokenAmount: amount }))

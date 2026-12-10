@@ -1,8 +1,8 @@
 import { type Dispatch, type SetStateAction } from 'react'
 import api from '@/utils/api'
 import cswap from '@/utils/cswap'
-import { ADA, CHAIN_API_CONCURRENCY, POLICY_SCAN_UNAVAILABLE } from '@/constants'
-import { chunk, eachLimit, formatTokenAmountFromChain, isCip68ReferenceToken } from '@/functions'
+import { ADA, CHAIN_API_CONCURRENCY } from '@/constants'
+import { ApiRequestError, chunk, eachLimit, formatTokenAmountFromChain, isCip68ReferenceToken } from '@/functions'
 import { toBaseUnits } from './base-units'
 import { includesLpFarmers } from './known-setup'
 import type {
@@ -108,7 +108,8 @@ export const runSnapshot = async (
       try {
         fetched = await api.policy.getHolders(policyId, { after, excludeTokens })
       } catch (error) {
-        if (after === undefined && error === POLICY_SCAN_UNAVAILABLE) return false
+        // 501: the server can't scan this policy (no Kupo key, or not worth a scan); decided by status, never the body
+        if (after === undefined && error instanceof ApiRequestError && error.status === 501) return false
         throw error
       }
       listed += fetched.holders.length

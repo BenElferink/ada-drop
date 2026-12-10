@@ -1,10 +1,11 @@
 // #121: a Custom List row whose wallet is a script address is never a recipient (it used to reach the payout with an
 // empty address and a positive amount). It is listed as skipped, with its row number. Every other row is unchanged.
 import { describe, expect, it } from 'vitest'
+import { ApiRequestError } from '@/functions/getWithRetry'
 import type { Wallet } from '@/@types'
 import { StatusType } from '@/@types/status'
 import { AMOUNT_DECIMAL_COMMA, AMOUNT_DOTS, AMOUNT_NEGATIVE } from './amount-cell'
-import { mergeByStakeKey, parseRecipientRows, SCRIPT_WALLET_SKIPPED, type RowError } from './recipient-rows'
+import { INVALID_WALLET_ID, mergeByStakeKey, parseRecipientRows, SCRIPT_WALLET_SKIPPED, type RowError } from './recipient-rows'
 
 const stake = (n: number) => `stake1u${String(n).padStart(52, '0')}`
 const addr = (n: number) => `addr1q${String(n).padStart(92, '0')}`
@@ -14,11 +15,11 @@ const scriptAddr = (n: number) => `addr1w${String(n).padStart(92, '0')}`
 const getWallet = async (id: string): Promise<Wallet> => {
   if (id === 'testnet') return { stakeKey: stake(90), addresses: [{ address: 'addr_test1qq', isScript: false }] } as Wallet
   if (id === 'enterprise') return { stakeKey: '', addresses: [{ address: addr(92), isScript: false }] } as Wallet
-  if (id === 'bad') throw { response: { data: 'Please provide a valid wallet identifier' } }
+  if (id === 'bad') throw new ApiRequestError('Please provide a valid wallet identifer: $handle / addr1... / stake1...', 400, false)
   let m = id.match(/^script(\d+)$/)
   if (m) return { stakeKey: stake(500 + Number(m[1])), addresses: [{ address: scriptAddr(Number(m[1])), isScript: true }] } as Wallet
   m = id.match(/^wallet(\d+)$/)
-  if (!m) throw { response: { data: 'Please provide a valid wallet identifier' } }
+  if (!m) throw new ApiRequestError('Please provide a valid wallet identifer: $handle / addr1... / stake1...', 400, false)
   return { stakeKey: stake(Number(m[1])), addresses: [{ address: addr(Number(m[1])), isScript: false }] } as Wallet
 }
 
@@ -269,5 +270,22 @@ describe('parseRecipientRows: amounts in exponent form or past the decimals are 
         [4, AMOUNT_DOTS, '0..29'],
       ],
     })
+  })
+})
+
+// #182: an invalid wallet id is told by the route's 400, never by the error's text
+describe('parseRecipientRows: wallet lookup failures', () => {
+  const failWith = (error: unknown) => async () => Promise.reject(error)
+  const rows = [{ Amount: 1, Wallet: 'x' }]
+  const message = async (error: unknown) => (await parseRecipientRows(rows, 0, { getWallet: failWith(error) })).errors[0].message
+
+  it('a 400 is an invalid wallet identifier, whatever its text', async () => {
+    expect(await message(new ApiRequestError('anything', 400, false))).toBe(INVALID_WALLET_ID)
+  })
+
+  it('any other failure shows its own text, even one that mentions a valid wallet', async () => {
+    expect(await message(new ApiRequestError('Please provide a valid wallet identifier', 404, true))).toBe('Please provide a valid wallet identifier')
+    expect(await message(new ApiRequestError('Chain API rate limit reached, retry shortly', 503, false))).toBe('Chain API rate limit reached, retry shortly')
+    expect(await message('Please provide a valid wallet identifier')).toBe('Please provide a valid wallet identifier')
   })
 })

@@ -648,6 +648,7 @@ export const runBatchedPayout = async (
       const batchCount = batchIndex + plan.txs.length;
       const recipientCount = toSign.reduce((n, t) => n + t.recipients.length, 0);
       onStatus?.({
+        phase: "signing",
         title: "Waiting for your wallet",
         message:
           toSign.length > 1
@@ -734,7 +735,8 @@ export const runBatchedPayout = async (
         unresolved.push(entry);
         const message = walletErrorInfo(sent.error).message;
         onStatus?.({
-          title: "Checking the network",
+          phase: "checking",
+        title: "Checking the network",
           message: `Sending ${failed.txHash} failed (${message}); checking whether it reached the chain`,
           batchSize: failed.recipients.length,
           batchCount,

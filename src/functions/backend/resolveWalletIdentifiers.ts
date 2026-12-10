@@ -4,13 +4,21 @@ import adaHandle from '@/utils/ada-handle'
 import blockfrost from '@/utils/blockfrost'
 import type { Address, StakeKey } from '@/@types'
 
+/** The id is not a $handle, an address or a stake key (or the handle has no holder): the route answers 400. */
+export class InvalidWalletIdentifierError extends Error {
+  constructor() {
+    super(ERROR_TYPES['INVALID_WALLET_IDENTIFIER'])
+    this.name = 'InvalidWalletIdentifierError'
+  }
+}
+
 const resolveWalletIdentifiers = async (
   walletIdentifier?: string
 ): Promise<{
   stakeKey: StakeKey
   addresses: Address['address'][]
 }> => {
-  if (!walletIdentifier) throw new Error(ERROR_TYPES['INVALID_WALLET_IDENTIFIER'])
+  if (!walletIdentifier) throw new InvalidWalletIdentifierError()
 
   let stakeKey = walletIdentifier.indexOf('stake1') === 0 ? walletIdentifier : ''
   let walletAddress = walletIdentifier.indexOf('addr1') === 0 ? walletIdentifier : ''
@@ -30,14 +38,14 @@ const resolveWalletIdentifiers = async (
     stakeKey = stringFromCbor.indexOf('stake1') === 0 ? stringFromCbor : ''
     walletAddress = stringFromCbor.indexOf('addr1') === 0 ? stringFromCbor : ''
 
-    if (!stakeKey && !walletAddress) throw new Error(ERROR_TYPES['INVALID_WALLET_IDENTIFIER'])
+    if (!stakeKey && !walletAddress) throw new InvalidWalletIdentifierError()
   }
 
   if (!stakeKey) {
     if (!walletAddress) {
       walletAddress = (await adaHandle.resolveHolderFromHandle(handle)).address
 
-      if (!walletAddress) throw new Error(ERROR_TYPES['INVALID_WALLET_IDENTIFIER'])
+      if (!walletAddress) throw new InvalidWalletIdentifierError()
     }
 
     const { stake_address } = await blockfrost.addresses(walletAddress)

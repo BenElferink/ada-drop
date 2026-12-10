@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { ApiRequestError } from '@/functions/getWithRetry'
 import { bech32 } from 'bech32'
 import type { KupoMatch } from '@/utils/kupo'
 import type { AirdropSettings, PolicyHolders } from '@/@types'
@@ -142,7 +143,7 @@ describe('runSnapshot: one policy scan vs token by token', () => {
     ['whale options', { withWhales: true, whaleOptions: [{ shouldStack: true, groupSize: 2, amount: 5 }] }],
   ])('pays the same stake keys, amounts and addresses (%s)', async (_label, policy) => {
     perTokenApi()
-    api.policy.getHolders.mockRejectedValue(POLICY_SCAN_UNAVAILABLE)
+    api.policy.getHolders.mockRejectedValue(new ApiRequestError(POLICY_SCAN_UNAVAILABLE, 501, false))
     const tokenByToken = await run(settings(policy))
     expect(api.token.getOwners).toHaveBeenCalled()
 
@@ -177,6 +178,23 @@ describe('runSnapshot: one policy scan vs token by token', () => {
     expect(api.policy.getData).toHaveBeenCalled()
   })
 
+  // #182: decided by the status, never the body text
+  it('falls back to token by token only on a 501, whatever its text', async () => {
+    perTokenApi()
+    api.policy.getHolders.mockRejectedValue(new ApiRequestError('scan not available here', 501, false))
+    await run(settings())
+    expect(api.policy.getData).toHaveBeenCalled()
+  })
+
+  it('surfaces an error with the scan-unavailable text but another status', async () => {
+    const error = new ApiRequestError(POLICY_SCAN_UNAVAILABLE, 500, false)
+    api.policy.getHolders.mockRejectedValue(error)
+    await expect(run(settings())).rejects.toBe(error)
+    api.policy.getHolders.mockRejectedValue(POLICY_SCAN_UNAVAILABLE)
+    await expect(run(settings())).rejects.toBe(POLICY_SCAN_UNAVAILABLE)
+    expect(api.policy.getData).not.toHaveBeenCalled()
+  })
+
   it('surfaces scan errors instead of silently falling back', async () => {
     api.policy.getHolders.mockRejectedValue(`Too many holders to list for policy ${POLICY}`)
     await expect(run(settings())).rejects.toBe(`Too many holders to list for policy ${POLICY}`)
@@ -188,7 +206,7 @@ describe('#133 snapshot point amounts are exact base units', () => {
   beforeEach(() => {
     Object.values(api).forEach((group) => Object.values(group).forEach((fn) => fn.mockReset()))
     perTokenApi()
-    api.policy.getHolders.mockRejectedValue(POLICY_SCAN_UNAVAILABLE)
+    api.policy.getHolders.mockRejectedValue(new ApiRequestError(POLICY_SCAN_UNAVAILABLE, 501, false))
     // every NFT has the trait and a rank; the token to send has 2 decimals and no share, so only points are paid
     api.policy.getData.mockImplementation(async () => ({
       policyId: POLICY,
