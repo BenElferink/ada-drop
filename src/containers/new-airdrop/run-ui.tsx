@@ -80,13 +80,15 @@ interface ConfirmPopupProps {
 /**
  * Small confirm popup that keeps the legacy WarningModal's keys: Enter approves and Escape denies
  * (window listeners), a click outside denies. A portal above the New Airdrop shell, like the shell itself.
+ * Its keys are taken first and go no further: the shell's Enter (Next / Finish) and Escape (Cancel)
+ * never see them (#155).
  */
 export const ConfirmPopup = ({ open, title, description, note, approveText, denyText, onApprove, onDeny }: ConfirmPopupProps) => {
   const id = useId()
   const { theme } = useTheme()
 
-  useKeyDown({ key: 'Enter', active: open }, () => onApprove())
-  useKeyDown({ key: 'Escape', active: open }, () => onDeny())
+  useKeyDown({ key: 'Enter', active: open, capture: true }, () => onApprove())
+  useKeyDown({ key: 'Escape', active: open, capture: true }, () => onDeny())
 
   if (!open) return null
 
