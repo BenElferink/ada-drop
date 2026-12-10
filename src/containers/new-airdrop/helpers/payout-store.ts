@@ -65,6 +65,11 @@ export type SavedPayout = {
   /** The TX that paid the service fee, for the receipt (records saved before #158 have none). */
   feeTxHash?: string | null
   /**
+   * The wallets the user rounded up to the minimum, set when a run started (the list is final from
+   * then on, #176): with the list, the payouts the run sends. A reload pays them the same.
+   */
+  roundedUp?: string[] | null
+  /**
    * Set when the payout finished or was started over: a tombstone, so a page opened before that
    * (another tab) can tell and won't pay it again. A page opened after it starts a new payout.
    */
@@ -125,7 +130,8 @@ export const loadSavedPayout = (key: string, now = Date.now()): SavedPayout | nu
       storage()?.removeItem(key)
       return null
     }
-    return { ...emptyPayoutState(), ...saved }
+    const roundedUp = Array.isArray(saved.roundedUp) && saved.roundedUp.every((k) => typeof k === 'string') ? saved.roundedUp : null
+    return { ...emptyPayoutState(), ...saved, roundedUp }
   } catch {
     return null
   }
@@ -279,6 +285,7 @@ export const mergePayoutState = (mine: PayoutState, stored: PayoutState, base: P
     inFlight: addForeign(mine.inFlight, stored.inFlight, base.inFlight, txId).filter((t) => !paidHashes.has(t.txHash) && !unresolvedHashes.has(t.txHash)),
     airdropId: pick(mine.airdropId, stored.airdropId, base.airdropId),
     feeTxHash: pick(mine.feeTxHash ?? null, stored.feeTxHash ?? null, base.feeTxHash ?? null),
+    roundedUp: pick(mine.roundedUp ?? null, stored.roundedUp ?? null, base.roundedUp ?? null),
     unrecorded: addForeign(mine.unrecorded, stored.unrecorded, base.unrecorded, txId),
   }
 }

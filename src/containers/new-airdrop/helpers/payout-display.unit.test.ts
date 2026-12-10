@@ -1,7 +1,7 @@
 // #158: the payout step's numbers are the numbers the payout sends.
 import { describe, expect, it } from 'vitest'
 import type { PayoutRecipient } from '@/@types'
-import { countOnList, formatPayoutAmount, onListOnly, payoutTotals, receiptRows, sortPayoutRows, statusAfterReceipt, walletsLabel } from './payout-display'
+import { countOnList, formatPayoutAmount, onListOnly, payoutTotals, receiptRows, sortPayoutRows, statusAfterReceipt, walletsLabel, withRoundUp } from './payout-display'
 
 const r = (n: number, payout: number, txHash?: string): PayoutRecipient => ({ stakeKey: `stake${n}`, address: `addr${n}`, payout, ...(txHash ? { txHash } : {}) })
 const ADA = { tokenId: 'lovelace', ticker: 'ADA', decimals: 6 }
@@ -76,6 +76,25 @@ describe('statusAfterReceipt', () => {
   })
   it("clears only the receipt's own earlier error", () => {
     expect(statusAfterReceipt({ type: 'error', title: 'Error downloading receipt', message: 'x' }, 'Error downloading receipt', cleared)).toBe(cleared)
+  })
+})
+
+describe('withRoundUp (#176)', () => {
+  it('raises the saved wallets under the minimum to it, and nothing else', () => {
+    const list = [r(1, 400_000), r(2, 5_000_000), r(3, 300_000)]
+    expect(withRoundUp(list, ['stake1', 'stake2', 'stake9'], 'lovelace')).toEqual([r(1, 1_000_000), r(2, 5_000_000), r(3, 300_000)])
+  })
+  it('nothing saved, or a token payout: the list as is', () => {
+    const list = [r(1, 400_000)]
+    expect(withRoundUp(list, null, 'lovelace')).toEqual(list)
+    expect(withRoundUp(list, ['stake1'], 'policy.token')).toEqual(list)
+  })
+})
+
+describe('receiptRows: the amounts paid (#176)', () => {
+  it('a paid wallet shows what its TX carried', () => {
+    const rows = receiptRows([r(1, 400_000, 'tx1'), r(2, 2_000_000)], ADA, { paid: false, lovelace: 0, address: '', stakeKey: '' }, [{ stakeKey: 'stake1', quantity: 1_000_000 }])
+    expect(rows.map((x) => x.amount)).toEqual([1, 2])
   })
 })
 

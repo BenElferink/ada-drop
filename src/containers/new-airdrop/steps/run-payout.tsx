@@ -55,6 +55,7 @@ import {
   sortPayoutRows,
   statusAfterReceipt,
   walletsLabel as walletsLabelOf,
+  withRoundUp,
 } from "../helpers/payout-display";
 
 const RECEIPT_ERROR_TITLE = "Error downloading receipt";
@@ -222,7 +223,10 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
         unrecordedRef.current = [...next.unrecorded];
         setSession(next);
         setDevFeePaidAtOpen(next.devFeePaid);
-        setProcessedRecipients((prev) => withPaid(prev, next.paid));
+        // a run already started: the wallets it rounded up are paid the same after a reload (#176)
+        setProcessedRecipients((prev) =>
+          withPaid(withRoundUp(prev, next.roundedUp, defaultData.tokenId), next.paid),
+        );
       },
       [payoutRecipients, defaultData.tokenId],
     );
@@ -752,7 +756,9 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           return;
         }
         session.setPayer(stakeKey);
-        // the list is final from here on (a refusal above leaves it editable)
+        // the list is final from here on (a refusal above leaves it editable); its round-ups are
+        // saved with what the run sends, for a reload (#176)
+        session.setRoundedUp(processedRecipients);
         setRanOnce(true);
         await runLocked(walletPromise, session, withPaid(processedRecipients, session.paid));
       };
@@ -826,6 +832,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
               stakeKey: WALLETS["STAKE_KEYS"]["DEV"],
               txHash: session?.feeTxHash,
             },
+            session?.paid ?? [],
           ),
           { header: ["amount", "tokenName", "address", "stakeKey", "txHash", "note"] },
         );
@@ -878,7 +885,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
      * The list is final once a run started, also after it stopped, and once a wallet on it was
      * paid: rounding up can't change what was (or is being) sent.
      */
-    const canRoundUp = !started && !ended && !ranOnce && !totals.paid;
+    const canRoundUp = !started && !ended && !ranOnce && !totals.paid && !session?.roundedUp;
 
     const rows = useMemo(
       () =>

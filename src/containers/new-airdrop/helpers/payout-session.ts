@@ -31,6 +31,7 @@ import {
   type SaveOutcome,
 } from './payout-store'
 import { keepPendingHistory } from './payout-history'
+import { isUnderMin } from './payout-display'
 
 export type PayoutSession = ReturnType<typeof createPayoutSession>
 
@@ -311,6 +312,13 @@ export const createPayoutSession = ({
     get unrecorded(): readonly PaidBatch[] {
       return state.unrecorded
     },
+    /**
+     * The wallets rounded up to the minimum when a run of this payout started (#176); null when no
+     * run sent anything yet (the list can still be rounded up).
+     */
+    get roundedUp(): readonly string[] | null {
+      return hasProgress(state) ? (state.roundedUp ?? []) : null
+    },
     /** The wallet (stake key) that sent this payout's TXs; null before anything was sent. */
     get payer() {
       return hasProgress(state) ? state.payer : null
@@ -367,6 +375,17 @@ export const createPayoutSession = ({
     },
 
     /** The wallet about to pay; kept with the first TX it sends. */
+    /** A run starts with these rows: the list is final, its rounded-up wallets are kept (#176). */
+    setRoundedUp: (rows: readonly PayoutRecipient[]) => {
+      const listed = new Map(recipients.map((r) => [r.stakeKey, r]))
+      state.roundedUp = rows
+        .filter((row) => {
+          const r = listed.get(row.stakeKey)
+          return !!r && isUnderMin(r, tokenId) && !isUnderMin(row, tokenId)
+        })
+        .map((row) => row.stakeKey)
+    },
+
     setPayer: (stakeKey: string) => {
       if (!hasProgress(state)) state.payer = stakeKey
     },
