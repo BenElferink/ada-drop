@@ -91,8 +91,8 @@ describe('migrations', () => {
     await fresh.close()
   })
 
-  it('0002 adds only the counter table: the code before #135 and the write routes both work on it (#135)', async () => {
-    // Apply 0000-0001 (as production is today), add a pending row the old way, then apply 0002.
+  it('0002 keeps the code before #135 working; 0003 then drops its pending rows and keeps every listed one (#135)', async () => {
+    // Apply 0000-0001, add a pending row the old way, then 0002 (as production is before 0003), then 0003.
     const dir = await mkdtemp(path.join(os.tmpdir(), 'ada-drop-migrations-'))
     const source = path.resolve(__dirname, 'migrations')
     await cp(source, dir, { recursive: true })
@@ -107,8 +107,8 @@ describe('migrations', () => {
       INSERT INTO tokens (token_id, name) VALUES ('lovelace', 'ADA');
       INSERT INTO airdrops (id, creator_stake_key, token_id) VALUES ('p-0', 'stake1x', 'lovelace');
     `)
-    await migrate(freshDb, { migrationsFolder: source })
-    expect(journal.entries).toHaveLength(3) // 0000-0002: nothing destructive ships here
+    await writeFile(journalPath, JSON.stringify({ ...journal, entries: journal.entries.slice(0, 3) }))
+    await migrate(freshDb, { migrationsFolder: dir })
 
     // The code before #135 still creates pending rows (no status given).
     await fresh.exec(`INSERT INTO airdrops (id, creator_stake_key, token_id) VALUES ('p-1', 'stake1x', 'lovelace')`)
@@ -124,6 +124,24 @@ describe('migrations', () => {
       { id: 'p-0', status: 'pending', tx_count: 0 },
       { id: 'p-1', status: 'pending', tx_count: 0 },
     ])
+
+    // Between the deploy and 0003, a pending row made by the older code becomes active with its first tx.
+    const old = { id: 'p-0', creatorStakeKey: 'stake1x', tokenId: 'lovelace', method: null }
+    expect(await recordVerifiedTx(freshDb, old, { txHash: 'b'.repeat(64), recipients: [{ stakeKey: BOB, qty: '7' }] }, '7', null)).toBe('recorded')
+    expect((await fresh.query('SELECT status, tx_count FROM airdrops WHERE id = $1', ['p-0'])).rows).toEqual([{ status: 'active', tx_count: 1 }])
+
+    // 0003: pending rows go, listed and legacy rows stay, and no row can be pending again.
+    await fresh.exec(`INSERT INTO airdrops (id, creator_stake_key, token_id, total_qty, status, legacy) VALUES ('l-1', 'stake1x', 'lovelace', 5, 'completed', true)`)
+    await migrate(freshDb, { migrationsFolder: source })
+    expect(journal.entries.map((e: { tag: string }) => e.tag).at(-1)).toBe('0003_no_pending_airdrops')
+    const after = await fresh.query<{ id: string; status: string }>('SELECT id, status FROM airdrops ORDER BY id')
+    expect(after.rows).toEqual([
+      { id: 'l-1', status: 'completed' },
+      { id: 'n-1', status: 'active' },
+      { id: 'p-0', status: 'active' },
+    ])
+    await expect(fresh.exec(`INSERT INTO airdrops (id, creator_stake_key, token_id) VALUES ('p-2', 'stake1x', 'lovelace')`)).rejects.toThrow()
+    await expect(fresh.exec(`INSERT INTO airdrops (id, creator_stake_key, token_id, status) VALUES ('p-3', 'stake1x', 'lovelace', 'pending')`)).rejects.toThrow()
     await fresh.close()
     await rm(dir, { recursive: true, force: true })
   })
@@ -141,16 +159,17 @@ describe('migrations', () => {
     }
   })
 
-  it("keeps status 'pending' exactly while an airdrop has no verified tx", async () => {
+  it('rejects a non-legacy airdrop without a verified tx, and the old pending status (#135)', async () => {
     const row = { createdAt: new Date(), creatorStakeKey: ALICE, tokenId: 'lovelace' }
-    await expect(db.insert(schema.airdrops).values({ ...row, id: 'x-1', status: 'pending', txCount: 1 })).rejects.toThrow()
+    await expect(db.insert(schema.airdrops).values({ ...row, id: 'x-0', status: 'pending' as never })).rejects.toThrow()
+    await expect(db.insert(schema.airdrops).values({ ...row, id: 'x-1', status: 'pending' as never, txCount: 1 })).rejects.toThrow()
     await expect(db.insert(schema.airdrops).values({ ...row, id: 'x-2', status: 'completed', txCount: 0 })).rejects.toThrow()
     await expect(db.insert(schema.airdrops).values({ ...row, id: 'x-2b', status: 'active', txCount: 0 })).rejects.toThrow()
   })
 
   it('keeps legacy airdrops completed, with no txs or recipients counted', async () => {
     const row = { createdAt: new Date(), creatorStakeKey: ALICE, tokenId: 'lovelace', legacy: true }
-    await expect(db.insert(schema.airdrops).values({ ...row, id: 'x-3', status: 'pending' })).rejects.toThrow()
+    await expect(db.insert(schema.airdrops).values({ ...row, id: 'x-3', status: 'active' })).rejects.toThrow()
     await expect(db.insert(schema.airdrops).values({ ...row, id: 'x-4', status: 'completed', txCount: 1 })).rejects.toThrow()
     await expect(db.insert(schema.airdrops).values({ ...row, id: 'x-5', status: 'completed', recipientCount: 2 })).rejects.toThrow()
   })
@@ -163,7 +182,6 @@ describe('GET /api/airdrops', () => {
     expect(r.headers['cache-control']).toBe(READ_CACHE_CONTROL)
     expect(r.body.nextCursor).toBeNull()
     expect(r.body.items.map((i) => i.id)).toEqual(expectedOrder)
-    expect(r.body.items.map((i) => i.id)).not.toContain('a-pending')
     expect(r.body.items.find((i) => i.id === 'a-oct-05')).toEqual({
       id: 'a-oct-05',
       createdAt: '2026-10-05T12:00:00.000Z',
@@ -266,11 +284,10 @@ describe('GET /api/airdrops/:id', () => {
     expect(r.body.txs.map((t) => t.txHash)).toEqual(['e', 'd', 'a', 'c', 'b'].map(hash))
   })
 
-  it('is 404 for unknown and not-yet-listed airdrops', async () => {
-    expect((await call(detailRoute, { airdrop_id: 'nope' })).status).toBe(404)
-    const pending = await call(detailRoute, { airdrop_id: 'a-pending' })
-    expect(pending.status).toBe(404)
-    expect(pending.headers['cache-control']).toBe('no-store')
+  it('is 404 for unknown airdrops', async () => {
+    const unknown = await call(detailRoute, { airdrop_id: 'nope' })
+    expect(unknown.status).toBe(404)
+    expect(unknown.headers['cache-control']).toBe('no-store')
   })
 })
 
@@ -373,9 +390,8 @@ describe('GET /api/airdrops/:id/recipients', () => {
     })
   })
 
-  it('is 404 for unknown and not-yet-listed airdrops, 400 for a bad limit', async () => {
+  it('is 404 for unknown airdrops, 400 for a bad limit', async () => {
     expect((await call(recipientsRoute, { airdrop_id: 'nope' })).status).toBe(404)
-    expect((await call(recipientsRoute, { airdrop_id: 'a-pending' })).status).toBe(404)
     expect((await call(recipientsRoute, { airdrop_id: 'a-nov-20', limit: '1001' })).status).toBe(400)
   })
 })
