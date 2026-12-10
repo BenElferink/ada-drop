@@ -27,7 +27,7 @@ import {
   recordAirdropTx,
 } from "@/functions/recordAirdropTx";
 import { newAirdropId } from "@/functions/airdropWriteProof";
-import { NO_TOKEN_NOTE, walletProofState, walletWriteToken } from "@/containers/connect-wallet/write-token";
+import { NO_SIGN_DATA_NOTE, NO_TOKEN_NOTE, walletHasNoSignData, walletProofState, walletWriteToken } from "@/containers/connect-wallet/write-token";
 import { deepClone } from "@/functions/deepClone";
 import { describePayoutError } from "../helpers/payout-errors";
 import { CLOSED_ELSEWHERE_MESSAGE, createPayoutSession, type PayoutSession } from "../helpers/payout-session";
@@ -208,6 +208,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           runLockHeld,
         });
         airdropIdRef.current = next.airdropId;
+        otherAirdropIdsRef.current.clear();
         unrecordedRef.current = [...next.unrecorded];
         setSession(next);
         setDevFeePaidAtOpen(next.devFeePaid);
@@ -1216,7 +1217,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
 
         {!!stakeKey && walletProofState(stakeKey) === "unsupported" && (
           <Callout className="w-full" tone="warn" title="Airdrop history">
-            {NO_TOKEN_NOTE}
+            {walletHasNoSignData(stakeKey) ? NO_SIGN_DATA_NOTE : NO_TOKEN_NOTE}
           </Callout>
         )}
 

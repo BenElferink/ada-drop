@@ -142,11 +142,13 @@ export const retryPendingHistory = async ({
   queuedRetry = true
   try {
     await locks.request('ada-drop:payout-history', async () => {
+      // from here a new caller queues again: this run may start before its batches were kept
       queuedRetry = false
       await run()
     })
-  } finally {
+  } catch (error) {
     queuedRetry = false
+    throw error
   }
 }
 

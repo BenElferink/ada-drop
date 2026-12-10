@@ -16,6 +16,8 @@ export const MIN_TOKEN_LIFE_MS = 60 * 60_000
 export const SIGN_DATA_TIMEOUT_MS = 2 * 60_000
 
 export const SIGN_DECLINED_MESSAGE = "The wallet didn't sign the confirmation message, so it isn't connected. Connect again and sign it to continue."
+export const NO_SIGN_DATA_NOTE =
+  "This payout isn't saved to the airdrop history: this wallet can't sign the confirmation message. It's kept in this browser in case the wallet connects with one later. The payout itself is not affected."
 export const NO_TOKEN_NOTE =
   "This payout isn't saved to the airdrop history yet: the wallet didn't sign the confirmation message when it connected. It's kept in this browser and saved once this wallet connects and signs it. The payout itself is not affected."
 
@@ -96,6 +98,12 @@ export const walletWriteToken = (stakeKey: string, now = Date.now(), site = curr
 export const saveWalletProof = (stakeKey: string, token: string) => {
   tokenlessThisPage.delete(stakeKey)
   save({ ...load(), [stakeKey]: { token } })
+}
+
+/** Whether `stakeKey` connected without signData at all (not just a failure on this page). */
+export const walletHasNoSignData = (stakeKey: string, now = Date.now()): boolean => {
+  const entry = load()[stakeKey]
+  return !tokenlessThisPage.has(stakeKey) && !!entry && 'unsupported' in entry && entry.until > now
 }
 
 /** The wallet has no signData at all: it stays connected without a token until one would have expired. */
