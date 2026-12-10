@@ -90,8 +90,8 @@
   --color-scrim: var(--c-scrim);
   --color-shadow: var(--c-shadow);
 
-  --font-sans: 'Geist', ui-sans-serif, system-ui, sans-serif;
-  --font-mono: 'Geist Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: var(--font-geist), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
 
   /* Console is dense: 13px body, 11px uppercase labels. */
   --text-2xs: 11px;

@@ -48,7 +48,8 @@ flowchart LR
 
 | Part | Where | Notes |
 |---|---|---|
-| Pages | `src/app` | App Router. The root layout renders the app in the browser only (`ssr: false`): wallets and the theme live on `window`. `/ui` is the component gallery (dev and Preview only). |
+| Pages | `src/app` | App Router. The root layout (a server component) sends the metadata, structured data and a splash; the app itself renders in the browser only (`ssr: false`), since wallets and the theme live on `window`. `/ui` is the component gallery (dev and Preview only). |
+| Search and sharing | `src/app/site.ts` | Title, description, canonical URL, Open Graph / X card, JSON-LD. File conventions next to the layout serve `robots.txt`, `sitemap.xml`, the manifest, the icons and the share image (rendered at build time). Previews are `noindex`. |
 | Home | `src/containers/home` | Airdrop table, month list, ⌘K search, "Mine" filter, inspector drawer with transactions and wallets. State lives in the URL (`?airdrop=`). |
 | New airdrop | `src/containers/new-airdrop` | The modal: one flow per method (`flows.ts`), the snapshot (`helpers/run-snapshot.ts`) and the payout step. |
 | Wallet | `src/containers/connect-wallet` | Weld wallet drawer, ADA Handle lookup, the signed write token. |
@@ -151,7 +152,8 @@ at once.
 
 ```text
 src/
-├── app/              App Router: root layout, home page, /ui gallery, globals.css (Tailwind tokens)
+├── app/              App Router: root layout, home page, /ui gallery, globals.css (Tailwind tokens),
+│                     SEO (site.ts, robots, sitemap, manifest, icons, share image)
 ├── pages/api/        API routes (chain reads, airdrop history, cron)
 ├── containers/
 │   ├── home/         History: table, months, search, inspector
