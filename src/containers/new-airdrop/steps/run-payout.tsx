@@ -23,27 +23,20 @@ import {
   type SigningStats,
 } from "@/functions/payout";
 import {
-  completeAirdropRecord,
-  recordAirdropTx,
-} from "@/functions/recordAirdropTx";
-import { newAirdropId } from "@/functions/airdropWriteProof";
-import {
-  isTokenRefusal,
   NO_SIGN_DATA_NOTE,
   NO_TOKEN_NOTE,
   PROOF_REFUSED_NOTE,
-  refuseWalletProof,
   walletHasNoSignData,
   walletProofRefusal,
   walletProofState,
-  walletWriteToken,
 } from "@/containers/connect-wallet/write-token";
 import { deepClone } from "@/functions/deepClone";
 import { describePayoutError } from "../helpers/payout-errors";
 import { CLOSED_ELSEWHERE_MESSAGE, createPayoutSession, type PayoutSession } from "../helpers/payout-session";
 import { isPayoutRunLocked, withPayoutRunLock } from "../helpers/payout-lock";
 import { markPayoutRunning } from "../helpers/payout-running";
-import { isExpiredUnresolved, payoutStoreKey, type PaidBatch } from "../helpers/payout-store";
+import { isExpiredUnresolved, payoutStoreKey } from "../helpers/payout-store";
+import { createHistoryQueue, type HistoryQueue } from "../helpers/payout-history";
 import { observePayoutWallet, walletSignsFor } from "../helpers/payout-wallet";
 import {
   countOnList,
@@ -203,12 +196,11 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
     const blockedUntil = session?.isBlocked() ? session.blockedUntil : 0;
     /** Server-side airdrop record for this run — created with the first paid batch. */
     const airdropIdRef = useRef<string | null>(null);
-    /** Airdrop ids of other payers' batches (before a takeover), one per payer, so a payout isn't split. */
-    const otherAirdropIdsRef = useRef(new Map<string, string>());
-    /** Batch recordings run one after another, in the background of the payout. */
-    const recordingRef = useRef<Promise<void>>(Promise.resolve());
-    /** Batches the server couldn't record yet; retried when the payout stops. */
-    const unrecordedRef = useRef<PaidBatch[]>([]);
+    /** This payout's airdrop-history writes: saved at submit, recorded once confirmed (#178). */
+    const historyRef = useRef<HistoryQueue | null>(null);
+    /** The connected wallet now, for the history queue (its batches go in this run's record). */
+    const stakeKeyRef = useRef<string | null>(null);
+    stakeKeyRef.current = stakeKey ?? null;
     const startedRef = useRef(false);
 
     const openSession = useCallback(
@@ -225,8 +217,19 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           runLockHeld,
         });
         airdropIdRef.current = next.airdropId;
-        otherAirdropIdsRef.current.clear();
-        unrecordedRef.current = [...next.unrecorded];
+        historyRef.current = createHistoryQueue({
+          tokenId: defaultData.tokenId,
+          method: METHOD_CODES[defaultData.airdropMethod] ?? null,
+          batches: next.unrecorded,
+          save: (batches) => next.setUnrecorded(batches),
+          // the payout's payer (kept with its first TX), not whichever account is connected now
+          payer: () => next.payer ?? stakeKeyRef.current,
+          airdropId: () => airdropIdRef.current,
+          setAirdropId: (id) => {
+            airdropIdRef.current = id;
+            next.setAirdropId(id);
+          },
+        });
         setSession(next);
         setDevFeePaidAtOpen(next.devFeePaid);
         // a run already started: the wallets it rounded up are paid the same after a reload (#176)
@@ -234,7 +237,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           withPaid(withRoundUp(prev, next.roundedUp, defaultData.tokenId), next.paid),
         );
       },
-      [payoutRecipients, defaultData.tokenId],
+      [payoutRecipients, defaultData.tokenId, defaultData.airdropMethod],
     );
 
     useEffect(() => {
@@ -501,54 +504,6 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
 
     // The server verifies each tx on-chain before storing it (#54), with its creator's write token,
     // signed when that wallet connected (#135). The airdrop is created with its first verified tx.
-    const recordBatch = useCallback(
-      async (batch: PaidBatch, timeoutMs?: number) => {
-        const { txHash, recipients } = batch;
-        // a retried batch goes in the record of the wallet that paid it, not this one's (#155)
-        const creator = batch.creator ?? stakeKey;
-        const own = creator === stakeKey;
-        let airdropId = batch.airdropId ?? (own ? airdropIdRef.current : null);
-        // A payout to the creator's own wallet can't be told apart from change, so it isn't claimed.
-        const claimed = recipients.filter((r) => r.stakeKey !== creator);
-        if (!claimed.length) return;
-
-        if (!airdropId) {
-          airdropId = (!own && creator ? otherAirdropIdsRef.current.get(creator) : null) ?? newAirdropId();
-          if (own) {
-            airdropIdRef.current = airdropId;
-            session?.setAirdropId(airdropId);
-          } else if (creator) otherAirdropIdsRef.current.set(creator, airdropId);
-        }
-        const method = batch.method ?? METHOD_CODES[defaultData.airdropMethod] ?? null;
-        // only its creator's token, and only while that wallet's is live in this browser
-        const writeToken = creator ? walletWriteToken(creator) : null;
-        try {
-          if (!writeToken) throw new Error("No write token for this wallet: kept until it connects again");
-          await recordAirdropTx({ id: airdropId, tokenId: defaultData.tokenId, method }, txHash, claimed, {
-            timeoutMs,
-            writeToken,
-          });
-          console.log("Airdrop tx recorded", airdropId, txHash);
-        } catch (error) {
-          console.error("Error recording airdrop tx:", txHash, error);
-          // a refused token is forgotten: kept until that wallet connects and signs again (#177)
-          if (creator && writeToken && isTokenRefusal(error)) refuseWalletProof(creator, writeToken, error.message);
-          unrecordedRef.current.push({ txHash, recipients, airdropId, creator, method });
-          session?.setUnrecorded(unrecordedRef.current);
-        }
-      },
-      [defaultData, stakeKey, session],
-    );
-
-    const queueRecordBatch = useCallback(
-      (batch: PaidBatch) => {
-        recordingRef.current = recordingRef.current.then(() =>
-          recordBatch(batch),
-        );
-      },
-      [recordBatch],
-    );
-
     /** Waits for queued recordings, retries failed ones once, then optionally completes the airdrop. */
     const finishRecording = useCallback(
       async (complete: boolean): Promise<number> => {
@@ -561,29 +516,9 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
                 message: "Saving airdrop history...",
               },
         );
-        await recordingRef.current;
-
-        for (const batch of unrecordedRef.current.splice(0)) {
-          await recordBatch(batch, 2 * 60_000);
-        }
-        session?.setUnrecorded(unrecordedRef.current);
-
-        const writeToken = stakeKey ? walletWriteToken(stakeKey) : null;
-        if (
-          complete &&
-          airdropIdRef.current &&
-          writeToken &&
-          !unrecordedRef.current.length
-        ) {
-          await completeAirdropRecord(airdropIdRef.current, { writeToken }).catch((error) => {
-            console.error("Error completing airdrop record:", error);
-            if (stakeKey && isTokenRefusal(error)) refuseWalletProof(stakeKey, writeToken, error.message);
-          });
-        }
-
-        return unrecordedRef.current.length;
+        return (await historyRef.current?.finish(complete)) ?? 0;
       },
-      [recordBatch, session, stakeKey],
+      [],
     );
 
     const runLocked = useCallback(async (
@@ -629,12 +564,17 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           // a new signing round (the first, or a replan after a refused chain)
           if (phase === "signing") dispatchTx({ type: "round", batchCount });
         },
-        // a sent TX counts as paid in the saved payout only once it is in a block (#175)
-        onTxConfirmed: session.onTxConfirmed,
+        // a sent TX counts as paid in the saved payout only once it is in a block (#175), and is
+        // recorded in the airdrop history only then (#178)
+        onTxConfirmed: (txHash) => {
+          session.onTxConfirmed(txHash);
+          historyRef.current?.confirmed(txHash);
+        },
         onBatchSubmitted: async (info) => {
           session.onBatchSubmitted(info);
           setProcessedRecipients((prev) => withPaid(prev, info.allPaidRecipients));
-          queueRecordBatch({ txHash: info.txHash, recipients: info.batchRecipients });
+          // saved with the payout now, so a reload can't lose it (#178)
+          historyRef.current?.submitted(info.txHash, info.batchRecipients);
           dispatchTx({
             type: "submitted",
             index: info.batchIndex,
@@ -645,6 +585,11 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       });
 
       session.applyResult(result);
+      // history batches whose TX landed are recorded; those the run proved off chain are dropped
+      historyRef.current?.settle({
+        landed: new Set(session.paid.map((p) => p.txHash)),
+        mayLand: new Set(session.unresolvedTxs.map((u) => u.txHash)),
+      });
       dispatchTx({ type: "stopped" });
       setSigningStats(result.signing);
       setProcessedRecipients(result.recipients);
@@ -706,7 +651,6 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       defaultData,
       devFeeParams,
       tokenInfo,
-      queueRecordBatch,
       finishRecording,
       stakeKey,
     ]);
