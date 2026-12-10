@@ -2,6 +2,8 @@ import type { NextApiRequest, NextApiResponse } from 'next'
 import blockfrost from '@/utils/blockfrost'
 import { isChainNotFoundOrInvalid, isChainRateLimited, CHAIN_BUSY_RETRY_AFTER_SECONDS, CHAIN_BUSY_MESSAGE } from '@/functions/backend/chainError'
 import type { PoolDelegators } from '@/@types'
+import { isPoolId } from '@/functions/backend/routeIds'
+import { allowChainRead } from '@/db/readLimit'
 
 export const config = {
   maxDuration: 300,
@@ -22,11 +24,13 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<PoolDelegators>
   const page = Number(query.page || 1)
 
   if (!poolId) return res.status(400).end()
-  if (poolId.indexOf('pool1') !== 0) return res.status(400).end(`Please use a BECH 32 stake pool ID (starts with "pool1"...) ${poolId}`)
+  if (!Number.isInteger(page) || page < 1) return res.status(400).end('Invalid page')
+  if (!isPoolId(poolId)) return res.status(400).end(`Please use a BECH 32 stake pool ID (starts with "pool1"...) ${poolId}`)
 
   try {
     switch (method) {
       case 'GET': {
+        if (!(await allowChainRead(req, res, 'pool-delegators'))) return
         const delegators = await blockfrost.poolsByIdDelegators(poolId, {
           count: 100,
           page,

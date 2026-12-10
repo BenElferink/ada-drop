@@ -3,6 +3,7 @@ import { ERROR_TYPES } from '@/constants'
 import adaHandle from '@/utils/ada-handle'
 import blockfrost from '@/utils/blockfrost'
 import type { Address, StakeKey } from '@/@types'
+import { isAdaHandle, isAddressHex, isMainnetAddress, isMainnetStakeAddress } from './routeIds'
 
 /** The id is not a $handle, an address or a stake key (or the handle has no holder): the route answers 400. */
 export class InvalidWalletIdentifierError extends Error {
@@ -20,23 +21,21 @@ const resolveWalletIdentifiers = async (
 }> => {
   if (!walletIdentifier) throw new InvalidWalletIdentifierError()
 
-  let stakeKey = walletIdentifier.indexOf('stake1') === 0 ? walletIdentifier : ''
-  let walletAddress = walletIdentifier.indexOf('addr1') === 0 ? walletIdentifier : ''
-  const handle = walletIdentifier.indexOf('$') === 0 ? walletIdentifier : ''
+  // only well-formed ids reach the chain API's paths (#181)
+  let stakeKey = isMainnetStakeAddress(walletIdentifier) ? walletIdentifier : ''
+  let walletAddress = isMainnetAddress(walletIdentifier) ? walletIdentifier : ''
+  const handle = isAdaHandle(walletIdentifier) ? walletIdentifier : ''
 
   if (!stakeKey && !walletAddress && !handle) {
+    if (!isAddressHex(walletIdentifier)) throw new InvalidWalletIdentifierError()
     let stringFromCbor = ''
 
     try {
-      stringFromCbor = cardanoSerialization.Address.from_bytes(
-        walletIdentifier.length % 2 === 0 && /^[0-9A-F]*$/i.test(walletIdentifier)
-          ? Buffer.from(walletIdentifier, 'hex')
-          : Buffer.from(walletIdentifier, 'utf-8')
-      ).to_bech32()
+      stringFromCbor = cardanoSerialization.Address.from_bytes(Buffer.from(walletIdentifier, 'hex')).to_bech32()
     } catch (_) {}
 
-    stakeKey = stringFromCbor.indexOf('stake1') === 0 ? stringFromCbor : ''
-    walletAddress = stringFromCbor.indexOf('addr1') === 0 ? stringFromCbor : ''
+    stakeKey = isMainnetStakeAddress(stringFromCbor) ? stringFromCbor : ''
+    walletAddress = isMainnetAddress(stringFromCbor) ? stringFromCbor : ''
 
     if (!stakeKey && !walletAddress) throw new InvalidWalletIdentifierError()
   }

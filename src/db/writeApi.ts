@@ -31,6 +31,19 @@ export const clientIp = (req: NextApiRequest): string => {
   return first || req.socket?.remoteAddress || 'unknown'
 }
 
+/** An IPv4 address as is; an IPv6 address by its /64, which one client usually holds whole. */
+export const ipBucket = (ip: string): string => {
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip)
+  if (mapped) return mapped[1]
+  if (!ip.includes(':')) return ip
+  const addr = ip.toLowerCase().split('%')[0]
+  const [head, tail] = addr.split('::')
+  const left = head ? head.split(':') : []
+  const right = tail ? tail.split(':') : []
+  const groups = addr.includes('::') ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right] : left
+  return `${groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, '')).join(':')}::/64`
+}
+
 /** Seconds until the client may try again, or 0 when this request is within the limit. */
 export const rateLimitWait = (key: string, limitPerMinute: number, now = Date.now()): number => {
   const entry = hits.get(key)

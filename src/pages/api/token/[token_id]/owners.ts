@@ -5,6 +5,8 @@ import type { Owner, TokenOwners } from '@/@types'
 import { decodeShelleyAddress, type DecodedShelleyAddress } from '@/functions/backend/decodeShelleyAddress'
 import { getAssetHolders, kupoAsset, type AssetHolder } from '@/functions/backend/assetHolders'
 import { isKupoEnabled, KupoError } from '@/utils/kupo'
+import { isTokenId } from '@/functions/backend/routeIds'
+import { allowChainRead } from '@/db/readLimit'
 
 /** Holders per page; the browser stops paging at the first page with fewer. */
 const OWNERS_PAGE_SIZE = 100
@@ -57,12 +59,13 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<TokenOwners>) =
   const tokenId = query.token_id?.toString()
   const page = Number(query.page || 1)
 
-  if (!tokenId) return res.status(400).end()
+  if (!tokenId || !isTokenId(tokenId)) return res.status(400).end('Invalid token id')
   if (!Number.isInteger(page) || page < 1) return res.status(400).end('Invalid page')
 
   try {
     switch (method) {
       case 'GET': {
+        if (!(await allowChainRead(req, res, 'token-owners'))) return
         const assetAddresses = await listHolders(tokenId, page, res)
 
         const payload: Owner[] = []

@@ -73,3 +73,35 @@ describe('api (through the real wrappers)', () => {
     expect(get).toHaveBeenCalledTimes(MAX_REQUEST_ATTEMPTS)
   })
 })
+
+describe('every id in a path is URL-encoded (#181)', () => {
+  it.each(['a/b', '../epochs/latest', 'a?b=1', 'a#b'])('%j stays one path segment on every route', async (id) => {
+    get.mockReset()
+    get.mockImplementation(() => ok({}))
+
+    await api.wallet.getData(id)
+    await api.policy.getData(id)
+    await api.policy.getHolders(id, {})
+    await api.token.getData(id)
+    await api.token.getOwners(id)
+    await api.stakePool.getData(id)
+    await api.stakePool.getDelegators(id)
+    await api.drep.getData(id)
+    await api.drep.getDelegators(id)
+    await api.transaction.getData(id)
+
+    const e = encodeURIComponent(id)
+    expect(get.mock.calls.map(([uri]) => uri)).toEqual([
+      `/api/wallet/${e}`,
+      `/api/policy/${e}`,
+      `/api/policy/${e}/holders`,
+      `/api/token/${e}`,
+      `/api/token/${e}/owners`,
+      `/api/pool/${e}`,
+      `/api/pool/${e}/delegators`,
+      `/api/drep/${e}`,
+      `/api/drep/${e}/delegators`,
+      `/api/transaction/${e}`,
+    ])
+  })
+})
