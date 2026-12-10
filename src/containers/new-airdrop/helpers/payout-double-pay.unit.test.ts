@@ -10,6 +10,7 @@ import { MAINNET_PROTOCOL_PARAMS as PP } from '@/functions/payout/fixtures/mainn
 import { createMockLedger, testWallet } from '@/functions/payout/fixtures/mockCip30Ledger'
 import { ada, makeKey, makeRecipients, rng } from '@/functions/payout/fixtures/plannerWallets'
 import { runBatchedPayout, type BatchSubmittedInfo, type PayoutWallet, type RunBatchedPayoutResult } from '@/functions/payout'
+import { decodeShelleyAddress } from '@/functions/backend/decodeShelleyAddress'
 import { createPayoutSession } from './payout-session'
 import { observePayoutWallet } from './payout-wallet'
 import { payoutStoreKey } from './payout-store'
@@ -50,10 +51,14 @@ beforeEach(() => {
 })
 afterEach(() => vi.unstubAllGlobals())
 
+const withStakeKeys = <R extends { address: string; stakeKey: string }>(list: R[]): R[] =>
+  list.map((r) => ({ ...r, stakeKey: (decodeShelleyAddress(r.address)?.stakeAddress || r.stakeKey) as R['stakeKey'] }))
+
 const setup = () => {
   const w = testWallet(21, [...Array.from({ length: 30 }, () => ({ lovelace: ada(1.5) })), { lovelace: ada(4_000) }])
   const ledger = createMockLedger({ changeAddress: w.address, keys: [w.key], utxos: w.utxos })
-  const all = makeRecipients(rng(5), 502, () => 2_000_000, { networkId: 0 })
+  // stake keys as a real list has them (reward addresses), so a TX's outputs name them too
+  const all = withStakeKeys(makeRecipients(rng(5), 502, () => 2_000_000, { networkId: 0 }))
   const dev = all[0]
   const recipients = all.slice(1, -1)
   const devFee = { address: dev.address, stakeKey: dev.stakeKey, lovelace: 250_000_000 }
@@ -198,6 +203,19 @@ describe('a payout reopened mid-run never pays a wallet twice (#155, C1)', { tim
   })
 })
 
+/** The first wallet with a stake key (TX 1 pays it); one without can't be named (snapshots leave those out). */
+const firstStaked = (list: PayoutRecipient[]) => list.find((r) => r.stakeKey.startsWith('stake_test'))!
+const withoutFirstStaked = (list: PayoutRecipient[]) => list.filter((r) => r !== firstStaked(list))
+
+/** A wallet whose submit reaches the node but never answers: the page reloads meanwhile. */
+const hanging = (ctx: Ctx): PayoutWallet => ({
+  ...ctx.ledger.wallet,
+  submitTx: async (cbor) => {
+    await ctx.ledger.wallet.submitTx(cbor)
+    return new Promise<string>(() => undefined)
+  },
+})
+
 /** The same wallets (stake keys), each base address rebuilt with another payment key. */
 const otherAddresses = (recipients: PayoutRecipient[]): PayoutRecipient[] => {
   const r = rng(99)
@@ -259,5 +277,40 @@ describe('a reload mid-submit never pays a wallet twice (#155, C2)', { timeout: 
     expectNobodyPaidTwice(ctx, [ctx.recipients])
     expect(ctx.ledger.paidTo(ctx.devFee.address)).toHaveLength(1)
   })
-})
 
+  it('a wallet the in-flight TX paid leaves the list, then comes back: it is not paid again', async () => {
+    const ctx = setup()
+    void signAll(ctx, await openPage(ctx, ctx.recipients), { wallet: hanging(ctx) })
+    await vi.waitFor(() => expect(ctx.ledger.mempool.length).toBe(1))
+    held.clear()
+    await openPage(ctx, withoutFirstStaked(ctx.recipients)) // reloaded with a wallet TX 1 paid gone; nothing run
+    const back = await openPage(ctx, ctx.recipients) // and with it back
+    expect(await signAll(ctx, back)).toMatchObject({ ended: true })
+    expectNobodyPaidTwice(ctx, [ctx.recipients])
+  })
+
+  it('a wallet the in-flight TX paid comes back after the shorter list finished, and is skipped', async () => {
+    const ctx = setup()
+    void signAll(ctx, await openPage(ctx, ctx.recipients), { wallet: hanging(ctx) })
+    await vi.waitFor(() => expect(ctx.ledger.mempool.length).toBe(1))
+    held.clear()
+    expect(await signAll(ctx, await openPage(ctx, withoutFirstStaked(ctx.recipients)))).toMatchObject({ ended: true })
+    const back = await openPage(ctx, ctx.recipients)
+    expect(back.session.recentlyPaid?.paid.map((p) => p.stakeKey)).toContain(firstStaked(ctx.recipients).stakeKey)
+    back.session.skipRecentlyPaid()
+    await signAll(ctx, back)
+    expectNobodyPaidTwice(ctx, [ctx.recipients])
+  })
+
+  it('opening another airdrop of the token mid-submit leaves this one to resume', async () => {
+    const ctx = setup()
+    void signAll(ctx, await openPage(ctx, ctx.recipients), { wallet: hanging(ctx) })
+    await vi.waitFor(() => expect(ctx.ledger.mempool.length).toBe(1))
+    held.clear()
+    await openPage(ctx, withStakeKeys(makeRecipients(rng(77), 40, () => 2_000_000, { networkId: 0 }))) // airdrop Y, opened only
+    const reopened = await openPage(ctx, ctx.recipients) // airdrop X again
+    expect(reopened.session.unresolvedTxs).toHaveLength(1)
+    expect(await signAll(ctx, reopened)).toMatchObject({ ended: true })
+    expectNobodyPaidTwice(ctx, [ctx.recipients])
+  })
+})

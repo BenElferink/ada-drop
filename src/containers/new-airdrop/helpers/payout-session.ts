@@ -174,7 +174,7 @@ export const createPayoutSession = ({
   /** The list's wallets a TX about to be sent pays; throws if it can't be decoded. */
   const stakeKeysOf = (cbor: string, change: string | undefined) => {
     try {
-      return new Set(inFlightToUnresolved({ txHash: '', cbor, at: now(), change }, recipients, devFeeAddress, tokenId)?.recipients.map((r) => r.stakeKey) ?? [])
+      return new Set(inFlightToUnresolved({ txHash: '', cbor, at: now(), change }, recipients, devFeeAddress, tokenId, { payer: state.payer })?.recipients.map((r) => r.stakeKey) ?? [])
     } catch {
       throw new PayoutTxUnreadableError()
     }
@@ -198,7 +198,7 @@ export const createPayoutSession = ({
     for (const t of state.inFlight) {
       if (t.txHash === txHash) continue
       try {
-        inFlightToUnresolved(t, recipients, devFeeAddress, tokenId)?.recipients.forEach((r) => touched.add(r.stakeKey))
+        inFlightToUnresolved(t, recipients, devFeeAddress, tokenId, { payer: state.payer })?.recipients.forEach((r) => touched.add(r.stakeKey))
       } catch {
         throw new PayoutConflictError()
       }
@@ -216,7 +216,7 @@ export const createPayoutSession = ({
     const inFlight = state.inFlight.find((t) => t.txHash === txHash)
     if (!inFlight) return null
     try {
-      return inFlightToUnresolved(inFlight, recipients, devFeeAddress, tokenId)
+      return inFlightToUnresolved(inFlight, recipients, devFeeAddress, tokenId, { payer: state.payer })
     } catch {
       return null
     }
