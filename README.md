@@ -145,6 +145,14 @@ Previews share the production database, so nothing is stored without proof (see 
   the creator (change) and, on ADA airdrops, the service fee wallet (which may also be a claimed recipient).
   The creator can't be claimed.
 
+In the app, Sign all asks the wallet for this message once, before the payout's first signature, and keeps the
+token with the payout's saved progress, so a reload can still record; a resumed payout reuses it while it has an
+hour left. If the wallet declines, the payout still runs, with a note that it isn't saved to the history. Batches
+that couldn't be recorded are kept in the browser with their token and retried on every load; one whose token is
+missing or expired waits for the payer to prove that airdrop again and is never dropped for that
+([`payout-proof.ts`](./src/containers/new-airdrop/helpers/payout-proof.ts),
+[`payout-history.ts`](./src/containers/new-airdrop/helpers/payout-history.ts)).
+
 The client helper is [`src/functions/recordAirdropTx.ts`](./src/functions/recordAirdropTx.ts); types are
 in [`src/@types/airdrops-write-api.ts`](./src/@types/airdrops-write-api.ts). Every route answers `401` without a
 valid write token for the airdrop.

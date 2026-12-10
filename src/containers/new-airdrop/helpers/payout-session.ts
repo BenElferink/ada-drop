@@ -288,6 +288,10 @@ export const createPayoutSession = ({
     get airdropId() {
       return state.airdropId
     },
+    /** The paying wallet's write token for `airdropId` (#135). */
+    get writeToken() {
+      return state.writeToken
+    },
     get unrecorded(): readonly PaidBatch[] {
       return state.unrecorded
     },
@@ -358,6 +362,7 @@ export const createPayoutSession = ({
       state.payer = stakeKey
       // the airdrop record belongs to the first wallet: the new one starts its own
       state.airdropId = null
+      state.writeToken = null
       persist()
     },
 
@@ -450,8 +455,10 @@ export const createPayoutSession = ({
       persist()
     },
 
-    setAirdropId: (id: string | null) => {
+    /** The airdrop the paid TXs are recorded in, and the creator's write token for it (#135). */
+    setAirdropId: (id: string | null, writeToken: string | null = null) => {
       state.airdropId = id
+      state.writeToken = writeToken
       if (!checkClosedElsewhere()) persist()
     },
 

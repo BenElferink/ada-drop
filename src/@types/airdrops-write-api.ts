@@ -1,8 +1,6 @@
 // Request and response shapes of the /api/airdrops write routes (#54). Quantities are on-chain base
 // units as decimal strings. Errors are `ApiErrorResponse` (`{ error }`).
 
-import type { AirdropMethodCode } from './airdrops-api'
-
 /**
  * `code` on a write route's error body, for errors a retry can't fix.
  * `db_unavailable`: 503 because the server has no database configured, or its database lacks a
@@ -13,21 +11,6 @@ export type AirdropWriteErrorCode = 'db_unavailable'
 export interface AirdropWriteErrorResponse {
   error: string
   code?: AirdropWriteErrorCode
-}
-
-/**
- * @deprecated The old unauthenticated create body. Since #135 `POST /api/airdrops` takes a write
- * token instead (see AirdropWriteTokenResponse); this stays only until the payout flow sends one.
- */
-export interface AirdropCreateRequest {
-  creatorStakeKey: string
-  tokenId: string // 'lovelace' or policy id + hex asset name
-  method: AirdropMethodCode | null
-}
-
-/** @deprecated See AirdropCreateRequest. */
-export interface AirdropCreatedResponse {
-  id: string
 }
 
 /**

@@ -28,6 +28,8 @@ export type PaidBatch = {
   airdropId?: string | null
   creator?: string
   method?: AirdropMethodCode | null
+  /** The creator's write token for `airdropId` (#135): the server records the TX only with it. */
+  writeToken?: string | null
 }
 
 /**
@@ -60,6 +62,8 @@ export type SavedPayout = {
   inFlight: InFlightTx[]
   /** The server-side airdrop record the paid TXs are recorded in. */
   airdropId: string | null
+  /** The paying wallet's write token for `airdropId` (#135), so a reload can still record. */
+  writeToken: string | null
   /** Paid TXs the server couldn't record yet. */
   unrecorded: PaidBatch[]
   /** The TX that paid the service fee, for the receipt (records saved before #158 have none). */
@@ -101,6 +105,7 @@ export const emptyPayoutState = (): PayoutState => ({
   unresolvedTxs: [],
   inFlight: [],
   airdropId: null,
+  writeToken: null,
   unrecorded: [],
 })
 
@@ -277,7 +282,12 @@ export const mergePayoutState = (mine: PayoutState, stored: PayoutState, base: P
     devFeePaid: mine.devFeePaid || (stored.devFeePaid && !base.devFeePaid),
     unresolvedTxs,
     inFlight: addForeign(mine.inFlight, stored.inFlight, base.inFlight, txId).filter((t) => !paidHashes.has(t.txHash) && !unresolvedHashes.has(t.txHash)),
-    airdropId: pick(mine.airdropId, stored.airdropId, base.airdropId),
+    // the airdrop id and its write token go together: both from the side that set them
+    ...(() => {
+      const fromMine = mine.airdropId !== base.airdropId || mine.writeToken !== base.writeToken || stored.airdropId == null
+      const from = fromMine ? mine : stored
+      return { airdropId: from.airdropId, writeToken: from.writeToken ?? null }
+    })(),
     feeTxHash: pick(mine.feeTxHash ?? null, stored.feeTxHash ?? null, base.feeTxHash ?? null),
     unrecorded: addForeign(mine.unrecorded, stored.unrecorded, base.unrecorded, txId),
   }

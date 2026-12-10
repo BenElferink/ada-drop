@@ -1,7 +1,5 @@
 import type {
   AirdropCompleteResponse,
-  AirdropCreateRequest,
-  AirdropCreatedResponse,
   AirdropTxRecordResponse,
   AirdropWriteErrorResponse,
   AirdropWriteTokenResponse,
@@ -86,13 +84,6 @@ const postUntilDone = async <T>(url: string, payload: unknown, options: RecordOp
  */
 export const checkAirdropWriteToken = async (writeToken: string, options?: Omit<RecordOptions, 'writeToken'>): Promise<AirdropWriteTokenResponse> =>
   postUntilDone<AirdropWriteTokenResponse>('/api/airdrops', {}, { ...options, writeToken })
-
-/**
- * @deprecated The server refuses this since #135 (401): use a write token (checkAirdropWriteToken,
- * then `writeToken` on recordAirdropTx and completeAirdropRecord). Kept until the payout flow sends one.
- */
-export const createAirdropRecord = async (input: AirdropCreateRequest, options?: RecordOptions): Promise<string> =>
-  (await postUntilDone<AirdropCreatedResponse>('/api/airdrops', input, options)).id
 
 /**
  * Records one submitted payout tx and the recipients it paid, with `options.writeToken`. Resolves once

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { AirdropRecordError, checkAirdropWriteToken, completeAirdropRecord, createAirdropRecord, recordAirdropTx } from './recordAirdropTx'
+import { AirdropRecordError, checkAirdropWriteToken, completeAirdropRecord, recordAirdropTx } from './recordAirdropTx'
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers })
@@ -59,15 +59,6 @@ describe('recordAirdropTx', () => {
     const s = scripted(...Array.from({ length: 5 }, () => json(202, { status: 'pending', retryAfter: 10 })))
     const p = recordAirdropTx('abc', 'f'.repeat(64), [{ stakeKey: 'stake1x', quantity: 5 }], { ...s.options, timeoutMs: 25_000 })
     await expect(p).rejects.toThrow('Could not record airdrop: transaction not on-chain yet')
-  })
-})
-
-describe('createAirdropRecord / completeAirdropRecord', () => {
-  it('creates and completes', async () => {
-    const s = scripted(json(201, { id: 'new-id' }), json(200, { id: 'new-id', status: 'completed' }))
-    expect(await createAirdropRecord({ creatorStakeKey: 'stake1c', tokenId: 'lovelace', method: 'custom' }, s.options)).toBe('new-id')
-    await completeAirdropRecord('new-id', s.options)
-    expect(s.calls.map((c) => c.url)).toEqual(['/api/airdrops', '/api/airdrops/new-id/complete'])
   })
 })
 
