@@ -6,7 +6,6 @@ export * from "./formatHex";
 export * from "./formatIpfsReference";
 export * from "./formatTokenAmount";
 export * from "./getExplorerUrl";
-export * from "./getTimestampLabel";
 export * from "./getTokenName";
 export * from "./getQueryStringFromQueryOptions";
 export * from "./numbersFromString";

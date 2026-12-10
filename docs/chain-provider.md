@@ -27,6 +27,20 @@ port** (TxPipe, served by the open-source [Dolos](https://docs.txpipe.io/dolos/a
 The Free tier allows 5 requests/second and about 430,000/day. Over the limit Demeter answers `429`
 with an empty body; the client paces itself to `BLOCKFROST_RATE_LIMIT_RPS` and backs off on `429`.
 
+## Where holder lists come from
+
+```mermaid
+flowchart TD
+    A["Holder snapshot of a policy"] --> B{"Trait or rank<br/>options?"}
+    B -- yes --> T["Token by token"]
+    B -- no --> C{"KUPO_API_KEY set,<br/>20+ tokens,<br/>≤ 25 fungible?"}
+    C -- yes --> P["One Kupo policy scan<br/>/api/policy/:id/holders"]
+    C -- no --> T
+    T --> D{"KUPO_API_KEY set and<br/>a non-empty asset name?"}
+    D -- yes --> K["One Kupo scan per token<br/>/api/token/:id/owners"]
+    D -- no --> F["Blockfrost API pages<br/>/assets/:asset/addresses"]
+```
+
 ## Token holders via Kupo
 
 With `KUPO_API_KEY` set, `/api/token/{id}/owners` reads all of a token's unspent outputs from

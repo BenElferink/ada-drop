@@ -16,9 +16,6 @@ export class HttpError extends Error {
   }
 }
 
-// Request bodies of the write routes stay small: a payout tx carries at most MAX_TX_RECIPIENTS claims.
-export const WRITE_BODY_LIMIT = '64kb'
-
 // Fixed one-minute windows per client IP and route, kept in this server instance's memory. Serverless
 // instances don't share it, so this only slows a single client down; it is not a global quota.
 const WINDOW_MS = 60_000

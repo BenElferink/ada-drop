@@ -1,4 +1,3 @@
-export * from './airdrop'
 export * from './airdrops-api'
 export * from './airdrops-write-api'
 export * from './common'

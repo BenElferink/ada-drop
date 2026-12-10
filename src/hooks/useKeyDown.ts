@@ -1,7 +1,7 @@
 // Copied verbatim from the vendored UI kit removed in #69: same window listener, same effect deps.
 import { useEffect } from 'react';
 
-// Chat GPT scraped keys from: https://developer.mozilla.org/en-US/docs/Web/API/UI_Events/Keyboard_event_key_values
+// Key names from https://developer.mozilla.org/en-US/docs/Web/API/UI_Events/Keyboard_event_key_values
 type Key =
   | 'Backspace'
   | 'Tab'

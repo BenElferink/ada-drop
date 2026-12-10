@@ -61,7 +61,7 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
-  // `next dev` (16.5+) otherwise writes AGENTS.md (agent rules, upgrade reminders); the repo keeps none.
+  // `next dev` (16.5+) otherwise writes its own agent rules and upgrade reminders into AGENTS.md, which holds this repo's rules.
   agentRules: false,
   experimental: { agentUpgrade: false },
   // `server-only` (src/db) is bundled rather than loaded from node_modules at runtime: bundled, server
