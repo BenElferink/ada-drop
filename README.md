@@ -136,6 +136,8 @@ Previews share the production database, so nothing is stored without proof (see 
   That signed message is the airdrop's write token (`Authorization: Bearer`); the server re-checks it on every
   write before any database read or chain lookup. It lasts 6 hours and only works for its own airdrop. Mainnet
   stake keys only. Helpers: [`src/functions/airdropWriteProof.ts`](./src/functions/airdropWriteProof.ts).
+  As with any CIP-8 message, a wallet shows the requesting site's origin, not the `site` line: sign ADA Drop
+  messages only on ADA Drop.
 - **No row without a verified tx.** The airdrop row is created in the same database transaction as its first tx,
   once that tx is read from the mainnet chain and checked: every input and output is a mainnet address, every
   input belongs to the creator's stake key, the outputs to each claimed recipient's stake key sum to exactly the
@@ -154,6 +156,6 @@ valid write token for the airdrop.
 | `POST /api/airdrops/:id/complete` | `{}` | `200` status `completed` · `409` no verified tx yet (no airdrop exists). Later txs are still recorded. |
 
 Writes are never cached. Bodies are capped (64 kB for txs) and each IP is limited per minute (10 token checks,
-30 tx posts, 30 completes) in each server instance's memory. Chain lookups are also limited globally, across
-instances, in the database (`write_rate_limits`). `429` and `503` carry `Retry-After`, except a `503 { code: 'db_unavailable' }` (no database
+30 tx posts, 30 completes) in each server instance's memory. Chain lookups are also limited in the database
+(`write_rate_limits`), across instances: per IP, per creator stake key and in total. `429` and `503` carry `Retry-After`, except a `503 { code: 'db_unavailable' }` (no database
 configured), which a retry can't fix: the client gives up at once.

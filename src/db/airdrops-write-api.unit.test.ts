@@ -7,8 +7,8 @@ import { baseAddressOf, lovelace, payoutTx, stakeKeyOf, token, TOKEN } from './t
 import { callRoute, createTestDb } from './testing/routeHarness'
 import { baseAddressOfSigner, testSigner, writeTokenFor } from './testing/writeTokenWallet'
 import { airdropRecipients, airdrops, airdropTxs, tokens, writeRateLimits } from './schema'
-import { globalRateLimitWait } from './queries/airdropWrites'
-import { GLOBAL_CHAIN_WRITES_PER_MINUTE } from './handlers/airdropWrites'
+import { dbRateLimitWait } from './queries/airdropWrites'
+import { CHAIN_WRITES_PER_MINUTE } from './handlers/airdropWrites'
 import { resetRateLimits } from './writeApi'
 import { WALLETS } from '@/constants'
 import type { Db } from './types'
@@ -453,25 +453,44 @@ describe('write auth on /txs and /complete (#135)', () => {
     expect(chain.getTxOutputs).not.toHaveBeenCalled()
   })
 
-  it('answers 429 once the global chain budget is spent, across IPs, before any lookup', async () => {
+  it('answers 429 once the total chain budget is spent, across IPs, before any lookup', async () => {
     const a = await newAirdrop()
-    await db.insert(writeRateLimits).values({ bucket: 'chain-writes', windowStart: new Date(), count: GLOBAL_CHAIN_WRITES_PER_MINUTE })
+    await db.insert(writeRateLimits).values({ bucket: 'chain-writes', windowStart: new Date(), count: CHAIN_WRITES_PER_MINUTE.total })
     const r = await postTx(a, hash(1), claim([A, '100']), '192.0.2.99')
     expect(r.status).toBe(429)
     expect(Number(r.headers['retry-after'])).toBeGreaterThan(0)
     expect(chain.getTxOutputs).not.toHaveBeenCalled()
   })
+
+  it('keeps one caller from spending the total budget: per IP, then per creator key', async () => {
+    const a = await newAirdrop()
+    for (let i = 0; i < CHAIN_WRITES_PER_MINUTE.ip; i++) expect((await postTx(a, hash(100 + i), claim([A, '1']), '192.0.2.10')).status).toBe(202)
+    expect((await postTx(a, hash(200), claim([A, '1']), '192.0.2.10')).status).toBe(429)
+    // the same key from other IPs runs into its own per-key budget
+    const used = CHAIN_WRITES_PER_MINUTE.ip
+    for (let i = 0; i < CHAIN_WRITES_PER_MINUTE.creator - used; i++) expect((await postTx(a, hash(300 + i), claim([A, '1']), `192.0.2.${20 + i}`)).status).toBe(202)
+    expect((await postTx(a, hash(400), claim([A, '1']), '192.0.2.200')).status).toBe(429)
+    // another creator is unaffected
+    const other = await newAirdrop(TOKEN, OTHER)
+    expect((await postTx(other, hash(500), claim([A, '1']), '192.0.2.201')).status).toBe(202)
+  })
 })
 
-describe('globalRateLimitWait', () => {
+describe('dbRateLimitWait', () => {
   it('counts per bucket in one-minute windows', async () => {
-    for (let i = 0; i < 3; i++) expect(await globalRateLimitWait(db, 'b1', 3)).toBe(0)
-    const wait = await globalRateLimitWait(db, 'b1', 3)
+    for (let i = 0; i < 3; i++) expect(await dbRateLimitWait(db, 'b1', 3)).toBe(0)
+    const wait = await dbRateLimitWait(db, 'b1', 3)
     expect(wait).toBeGreaterThan(0)
     expect(wait).toBeLessThanOrEqual(60)
-    expect(await globalRateLimitWait(db, 'b2', 3)).toBe(0)
+    expect(await dbRateLimitWait(db, 'b2', 3)).toBe(0)
     await db.update(writeRateLimits).set({ windowStart: sql`now() - interval '61 seconds'` }).where(eq(writeRateLimits.bucket, 'b1'))
-    expect(await globalRateLimitWait(db, 'b1', 3)).toBe(0) // a new window
+    expect(await dbRateLimitWait(db, 'b1', 3)).toBe(0) // a new window
+  })
+
+  it('drops buckets idle for an hour when a window starts', async () => {
+    await db.insert(writeRateLimits).values({ bucket: 'old', windowStart: new Date(Date.now() - 2 * 3600_000), count: 5 })
+    expect(await dbRateLimitWait(db, 'fresh', 3)).toBe(0)
+    expect((await db.select().from(writeRateLimits)).map((r) => r.bucket)).toEqual(['fresh'])
   })
 })
 

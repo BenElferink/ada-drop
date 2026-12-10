@@ -7,13 +7,14 @@ import { airdropTokenRow } from '@/functions/backend/airdropTokenRow'
 import { verifyAirdropTx } from '@/functions/backend/verifyAirdropTx'
 import { sleep } from '@/functions/sleep'
 import { WALLETS } from '@/constants'
-import { HttpError, jsonBody, writeRoute } from '../writeApi'
+import { clientIp, HttpError, jsonBody, writeRoute } from '../writeApi'
+import type { Db } from '../types'
 import { requireWriteToken, type VerifiedWriteClaim } from '../writeAuth'
 import {
   AirdropOwnerMismatch,
   completeAirdrop,
   getAirdropRow,
-  globalRateLimitWait,
+  dbRateLimitWait,
   ownedBy,
   parseTxClaim,
   recordedTxAirdropId,
@@ -53,8 +54,24 @@ const lookUpTx = async (txHash: string): Promise<ChainTx | null> => {
   return null
 }
 
-/** Chain-backed write calls (tx lookups, token metadata) allowed per minute across all instances. */
-export const GLOBAL_CHAIN_WRITES_PER_MINUTE = 60
+/**
+ * Chain-backed write calls (tx lookups, token metadata) allowed per minute, counted in the database
+ * across all instances (#135): per client IP, per creator stake key, and in total. A write token is
+ * free to make, so the per-IP and per-key budgets keep one caller from spending the total.
+ */
+export const CHAIN_WRITES_PER_MINUTE = { ip: 20, creator: 30, total: 300 }
+
+const chainBudgetWait = async (db: Db, req: NextApiRequest, creatorStakeKey: string): Promise<number> => {
+  for (const [bucket, limit] of [
+    [`chain-writes:ip:${clientIp(req)}`, CHAIN_WRITES_PER_MINUTE.ip],
+    [`chain-writes:creator:${creatorStakeKey}`, CHAIN_WRITES_PER_MINUTE.creator],
+    ['chain-writes', CHAIN_WRITES_PER_MINUTE.total],
+  ] as const) {
+    const wait = await dbRateLimitWait(db, bucket, limit)
+    if (wait) return wait
+  }
+  return 0
+}
 
 const ownerOf = (claim: VerifiedWriteClaim): AirdropOwner => ({
   id: claim.airdropId,
@@ -105,7 +122,7 @@ export const recordAirdropTxRoute = writeRoute<AirdropTxRecordResponse>('record-
 
   if (await alreadyRecorded()) return answerRecorded()
 
-  const wait = await globalRateLimitWait(db, 'chain-writes', GLOBAL_CHAIN_WRITES_PER_MINUTE)
+  const wait = await chainBudgetWait(db, req, owner.creatorStakeKey)
   if (wait) throw new HttpError(429, 'Too many requests, retry shortly', wait)
 
   const tx = await lookUpTx(claim.txHash)

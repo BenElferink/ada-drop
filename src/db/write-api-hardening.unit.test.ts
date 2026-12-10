@@ -7,8 +7,8 @@ import { airdropRecipients, airdrops, airdropTxs } from './schema'
 import { WALLETS } from '@/constants'
 import type { Db } from './types'
 
-// Regression tests for the write API hardening (#135), one per audited item. They speak both the
-// old API (create body) and the new one (write token), so they show each check failing before the fix.
+// Regression tests for the write API hardening (#135). They speak both the old API (create body) and
+// the new one (write token), so they also show each check failing on the code before it.
 
 const chain = vi.hoisted(() => ({ txs: new Map<string, unknown>(), getTxOutputs: undefined as unknown as Mock<(hash: string) => Promise<unknown>> }))
 chain.getTxOutputs = vi.fn(async (hash: string) => chain.txs.get(hash) ?? null)
@@ -67,14 +67,14 @@ describe('write API hardening (#135)', () => {
     expect(await rows()).toBe(0)
   })
 
-  it('1: a tx post without the write token is refused and stores nothing', async () => {
+  it('1: a tx post needs the write token and stores nothing without it', async () => {
     const a = await start()
     chain.txs.set(hash(1), payoutTx(hash(1), FROM, TOKEN, [{ stake: A, qty: '100' }]))
     expect((await postTx(a.id, hash(1), [{ stakeKey: stakeKeyOf(A), qty: '100' }])).status).toBe(401)
     expect(await rows()).toBe(0)
   })
 
-  it('1: completing without the write token is refused', async () => {
+  it('1: completing needs the write token', async () => {
     const a = await start()
     chain.txs.set(hash(1), payoutTx(hash(1), FROM, TOKEN, [{ stake: A, qty: '100' }]))
     expect((await postTx(a.id, hash(1), [{ stakeKey: stakeKeyOf(A), qty: '100' }], a.writeToken)).status).toBe(201)
@@ -83,7 +83,7 @@ describe('write API hardening (#135)', () => {
     expect((await db.select().from(airdrops))[0].status).toBe('active')
   })
 
-  it("1: a tx paid with another payment key on the creator's stake credential needs the creator's token", async () => {
+  it("1: another wallet's token can't record into the creator's airdrop", async () => {
     const a = await start()
     const mixed = bech32.encode('addr', bech32.toWords([0x01, ...OTHER.credential, ...CREATOR.credential]), 1023)
     chain.txs.set(hash(1), payoutTx(hash(1), mixed, TOKEN, [{ stake: A, qty: '100' }]))
@@ -92,13 +92,13 @@ describe('write API hardening (#135)', () => {
     expect(await rows()).toBe(0)
   })
 
-  it('2: an unauthenticated tx post spends no chain lookups', async () => {
+  it('2: a tx post without a token spends no chain lookups', async () => {
     const a = await start()
     await postTx(a.id, hash(1), [{ stakeKey: stakeKeyOf(A), qty: '100' }])
     expect(chain.getTxOutputs).not.toHaveBeenCalled()
   })
 
-  it('3: the outputs to a recipient must sum to the claim', async () => {
+  it('3: recipient totals must equal the claim', async () => {
     const a = await start()
     const tx = payoutTx(hash(1), FROM, TOKEN, [{ stake: A, qty: '100' }])
     tx.outputs.push({ address: baseAddressOf(A, 211), amount: [lovelace(1_200_000), token('900')] })
@@ -107,7 +107,7 @@ describe('write API hardening (#135)', () => {
     expect(await rows()).toBe(0)
   })
 
-  it('3: the fee wallet takes unclaimed outputs on ADA airdrops only', async () => {
+  it('3: on token airdrops every token output must be claimed', async () => {
     const a = await start()
     const tx = payoutTx(hash(1), FROM, TOKEN, [{ stake: A, qty: '100' }])
     tx.outputs.push({ address: WALLETS['ADDRESSES']['DEV'], amount: [lovelace(1_200_000), token('5000')] })
@@ -116,7 +116,7 @@ describe('write API hardening (#135)', () => {
     expect(await rows()).toBe(0)
   })
 
-  it('3: testnet stake keys and addresses are refused', async () => {
+  it('3: mainnet only', async () => {
     const testnet = testSigner(3, 0)
     const a = await start(TOKEN, testnet)
     const toTestnet = (address: string) => {

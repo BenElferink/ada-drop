@@ -23,7 +23,7 @@ export const WRITE_BODY_LIMIT = '64kb'
 const WINDOW_MS = 60_000
 const hits = new Map<string, { windowStart: number; count: number }>()
 
-const clientIp = (req: NextApiRequest): string => {
+export const clientIp = (req: NextApiRequest): string => {
   // Vercel sets x-forwarded-for to the client's IP (overwriting what the client sent).
   const forwarded = req.headers?.['x-forwarded-for']
   const first = (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.split(',')[0]?.trim()

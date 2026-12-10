@@ -1,5 +1,5 @@
 {
-  "id": "ea202b30-2598-47fc-8bdf-bd722d7bb6a9",
+  "id": "261c894d-9b35-4c6c-b506-7d714a459e46",
   "prevId": "f7ed9db6-378f-4c54-bb31-0bd2cb8631a5",
   "version": "7",
   "dialect": "postgresql",
@@ -277,7 +277,8 @@
           "name": "status",
           "type": "text",
           "primaryKey": false,
-          "notNull": true
+          "notNull": true,
+          "default": "'pending'"
         },
         "legacy": {
           "name": "legacy",
@@ -365,7 +366,7 @@
         },
         "airdrops_status_check": {
           "name": "airdrops_status_check",
-          "value": "status IN ('active', 'completed')"
+          "value": "status IN ('pending', 'active', 'completed')"
         },
         "airdrops_total_qty_check": {
           "name": "airdrops_total_qty_check",
@@ -377,7 +378,7 @@
         },
         "airdrops_status_tx_count_check": {
           "name": "airdrops_status_tx_count_check",
-          "value": "\"airdrops\".\"legacy\" OR \"airdrops\".\"tx_count\" > 0"
+          "value": "(\"airdrops\".\"status\" = 'pending') = (\"airdrops\".\"tx_count\" = 0 AND NOT \"airdrops\".\"legacy\")"
         },
         "airdrops_legacy_check": {
           "name": "airdrops_legacy_check",

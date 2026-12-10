@@ -19,7 +19,7 @@ import { HttpError } from './writeApi'
 const AIRDROP_ID_RE = /^[A-Za-z0-9_-]{20}$/
 const NONCE_RE = /^[0-9a-f]{32}$/
 const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
-const SITE_RE = /^[a-z0-9.-]{1,253}(?::\d{1,5})?$/
+const SITE_RE = /^(?:[a-z0-9.-]{1,253}|\[[0-9a-f:.]{2,45}\])(?::\d{1,5})?$/
 const HEX_RE = /^(?:[0-9a-f]{2})+$/
 
 export interface VerifiedWriteClaim extends Omit<AirdropWriteClaim, 'method'> {
@@ -82,7 +82,7 @@ export const verifyWriteToken = (raw: string, { site, airdropId, now = Date.now(
   const issued = Date.parse(claim.issuedAt)
   const expiresAt = airdropWriteTokenExpiry(claim)
   if (!Number.isFinite(issued) || issued - now > WRITE_TOKEN_MAX_FUTURE_MS) fail('The write token is not valid yet; check the device clock')
-  if (now >= expiresAt) fail('The write token has expired')
+  if (now >= expiresAt) fail('The write token has expired; sign a new one (if this keeps happening, check the device clock)')
 
   // The reward address's bytes; its stake credential (28 bytes after the header) is the key hash.
   const rewardAddress = bech32.fromWords(bech32.decode(claim.creatorStakeKey, 120).words)

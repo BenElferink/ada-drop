@@ -90,8 +90,8 @@ describe('migrations', () => {
     await fresh.close()
   })
 
-  it('0002 drops pending rows and keeps every listed one (#135)', async () => {
-    // Apply 0000-0001 (as production is today), add rows, then apply the rest.
+  it('0002 keeps older code working; 0003 drops pending rows and keeps every listed one (#135)', async () => {
+    // Apply 0000-0001 (as production is today), then 0002, add rows, then the rest.
     const dir = await mkdtemp(path.join(os.tmpdir(), 'ada-drop-migrations-'))
     const source = path.resolve(__dirname, 'migrations')
     await cp(source, dir, { recursive: true })
@@ -102,8 +102,12 @@ describe('migrations', () => {
     const fresh = new PGlite()
     const freshDb = drizzle({ client: fresh, schema })
     await migrate(freshDb, { migrationsFolder: dir })
+    // 0002 alone: the code before #135 still creates pending rows (no status given).
+    await writeFile(journalPath, JSON.stringify({ ...journal, entries: journal.entries.slice(0, 3) }))
+    await migrate(freshDb, { migrationsFolder: dir })
     await fresh.exec(`
       INSERT INTO tokens (token_id, name) VALUES ('lovelace', 'ADA');
+      INSERT INTO airdrops (id, creator_stake_key, token_id) VALUES ('p-0', 'stake1x', 'lovelace');
       INSERT INTO airdrops (id, creator_stake_key, token_id, status) VALUES ('p-1', 'stake1x', 'lovelace', 'pending');
       INSERT INTO airdrops (id, creator_stake_key, token_id, status, tx_count, recipient_count, total_qty) VALUES ('a-1', 'stake1x', 'lovelace', 'active', 1, 1, 5);
       INSERT INTO airdrop_txs (tx_hash, airdrop_id, recipient_count, total_qty) VALUES ('t1', 'a-1', 1, 5);

@@ -178,17 +178,17 @@ export const completeAirdrop = async (db: Db, owner: AirdropOwner): Promise<bool
     .update(airdrops)
     .set({ status: 'completed' })
     .where(
-      sql`${airdrops.id} = ${owner.id} AND ${airdrops.creatorStakeKey} = ${owner.creatorStakeKey} AND ${airdrops.tokenId} = ${owner.tokenId} AND NOT ${airdrops.legacy}`,
+      sql`${airdrops.id} = ${owner.id} AND ${airdrops.creatorStakeKey} = ${owner.creatorStakeKey} AND ${airdrops.tokenId} = ${owner.tokenId} AND ${airdrops.method} IS NOT DISTINCT FROM ${owner.method} AND NOT ${airdrops.legacy}`,
     )
     .returning({ id: airdrops.id })
   return updated.length > 0
 }
 
 /**
- * Counts one call in a global one-minute window shared by every server instance (#135), and
- * returns the seconds to wait when the bucket is over `limitPerMinute`, else 0.
+ * Counts one call in a one-minute window kept in the database, so it holds across every server
+ * instance (#135), and returns the seconds to wait when `bucket` is over `limitPerMinute`, else 0.
  */
-export const globalRateLimitWait = async (db: Db, bucket: string, limitPerMinute: number): Promise<number> => {
+export const dbRateLimitWait = async (db: Db, bucket: string, limitPerMinute: number): Promise<number> => {
   const result = await db.execute<{ count: number; wait: number | string }>(sql`
     INSERT INTO ${writeRateLimits} (bucket, window_start, count) VALUES (${bucket}, now(), 1)
     ON CONFLICT (bucket) DO UPDATE SET
@@ -197,5 +197,7 @@ export const globalRateLimitWait = async (db: Db, bucket: string, limitPerMinute
     RETURNING count, ceil(extract(epoch FROM (window_start + interval '1 minute' - now())))::int AS wait`)
   const rows = (Array.isArray(result) ? result : (result as { rows: { count: number; wait: number | string }[] }).rows) ?? []
   const row = rows[0]
+  // A new window: drop buckets idle for an hour, so per-IP and per-key buckets don't pile up.
+  if (row && Number(row.count) === 1) await db.delete(writeRateLimits).where(sql`${writeRateLimits.windowStart} < now() - interval '1 hour'`)
   return row && Number(row.count) > limitPerMinute ? Math.max(1, Number(row.wait)) : 0
 }
