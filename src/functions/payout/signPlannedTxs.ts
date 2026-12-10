@@ -19,7 +19,7 @@ import * as Transaction from "@evolution-sdk/evolution/Transaction";
 import * as TransactionWitnessSet from "@evolution-sdk/evolution/TransactionWitnessSet";
 import * as VKey from "@evolution-sdk/evolution/VKey";
 import type { PlannedTx } from "./planTypes";
-import { SIZE_MARGIN_BYTES, bootstrapWitnessRoot, byronAddressRoot, hexToBytes, txHashOfCbor, witnessNeeds } from "./txMeasure";
+import { SIZE_MARGIN_BYTES, auxiliaryDataHexOfCbor, bootstrapWitnessRoot, byronAddressRoot, hexToBytes, txHashOfCbor, witnessNeeds } from "./txMeasure";
 import type { PayoutWallet, TxSignatureRequest } from "./types";
 
 const toHex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -148,14 +148,16 @@ export const attachWitnesses = (tx: PlannedTx, witnesses: TransactionWitnessSet.
     signed = Transaction.addVKeyWitnessesHex(tx.cbor, TransactionWitnessSet.toCBORHex(witnesses));
   } else {
     // addVKeyWitnesses* drops bootstrap witnesses, and the format-preserving re-encode keeps only
-    // the witness keys the unsigned TX had. The planned TX is `[body, {}, true, null]`, so splice:
-    // same body bytes, the wallet's witness set in place of the empty one, same tail.
+    // the witness keys the unsigned TX had. The planned TX is `[body, {}, true, auxiliaryData]`,
+    // so splice: same body bytes, the wallet's witness set in place of the empty one, same tail.
     const body = toHex(Transaction.extractBodyBytes(hexToBytes(tx.cbor)));
     const head = `84${body}a0`;
     if (!tx.cbor.startsWith(head)) throw new Error(`Planned TX ${tx.txHash} is not [body, {}, …]`);
     signed = `84${body}${TransactionWitnessSet.toCBORHex(witnesses)}${tx.cbor.slice(head.length)}`;
   }
   if (txHashOfCbor(signed) !== tx.txHash) throw new Error(`Signing changed the body of ${tx.txHash}`);
+  // The body commits to the CIP-20 message's hash (#167): changed bytes would be refused at submit.
+  if (auxiliaryDataHexOfCbor(signed) !== auxiliaryDataHexOfCbor(tx.cbor)) throw new Error(`Signing changed the auxiliary data of ${tx.txHash}`);
   // Its fee pays for `tx.size` plus the planner's margin: a bigger signed TX would be rejected.
   const size = signed.length / 2;
   const limit = tx.maxSignedSize ?? tx.size + SIZE_MARGIN_BYTES;

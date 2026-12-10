@@ -10,7 +10,8 @@ import { MAINNET_PROTOCOL_PARAMS as PP } from "./fixtures/mainnetProtocolParams"
 import { ada, baseAddress, byronAddressFor, byronLikeAddress, enterpriseAddress, makeKey, makeRecipients, nftUnit, policy, rng, utxo } from "./fixtures/plannerWallets";
 import { planPayout } from "./planPayout";
 import { attachWitnesses, isSignStop, pickWitnesses, supportsBulkSigning, walletErrorInfo } from "./signPlannedTxs";
-import { SIZE_MARGIN_BYTES, hexToBytes, txHashOfCbor } from "./txMeasure";
+import { SIZE_MARGIN_BYTES, auxiliaryDataHexOfCbor, hexToBytes, txHashOfCbor } from "./txMeasure";
+import { AIRDROP_AUXILIARY_DATA_HEX } from "./txMessage";
 
 describe("CIP-30 UTxO conversion", () => {
   const r = rng(11);
@@ -158,10 +159,13 @@ describe("attaching witnesses", () => {
     expect(pickWitnesses(vkeyTx, TransactionWitnessSet.toCBORHex(TransactionWitnessSet.fromVKeyWitnesses([signFor(elsewhere, key)])))).toBeNull();
     const vkeySigned = attachWitnesses(vkeyTx, pickWitnesses(vkeyTx, TransactionWitnessSet.toCBORHex(TransactionWitnessSet.fromVKeyWitnesses([signFor(vkeyTx, key)])))!);
     expect(txHashOfCbor(vkeySigned)).toBe(vkeyTx.txHash);
+    expect(auxiliaryDataHexOfCbor(vkeySigned)).toBe(AIRDROP_AUXILIARY_DATA_HEX);
 
     // Body bytes untouched: the hash the next chained TX spends from stays valid.
     const signed = attachWitnesses(tx, picked);
     expect(txHashOfCbor(signed)).toBe(tx.txHash);
+    // The bootstrap splice keeps the TX's tail, the CIP-20 message included, byte for byte (#167).
+    expect(auxiliaryDataHexOfCbor(signed)).toBe(AIRDROP_AUXILIARY_DATA_HEX);
     const decoded = Transaction.fromCBORHex(signed);
     expect(decoded.witnessSet.vkeyWitnesses ?? []).toHaveLength(tx.witnesses.vkey);
     expect(decoded.witnessSet.bootstrapWitnesses ?? []).toHaveLength(tx.witnesses.bootstrap);

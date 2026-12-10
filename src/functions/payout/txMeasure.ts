@@ -21,6 +21,7 @@ import * as TransactionWitnessSet from "@evolution-sdk/evolution/TransactionWitn
 import * as TxOut from "@evolution-sdk/evolution/TxOut";
 import * as VKey from "@evolution-sdk/evolution/VKey";
 import type { PlannerAssets, PlannerProtocolParams, PlannerUtxo } from "./planTypes";
+import { AIRDROP_AUXILIARY_DATA, AIRDROP_AUXILIARY_DATA_HASH } from "./txMessage";
 
 /**
  * Bytes kept free below `maxTxSize`. The planner measures the TX with one placeholder witness per
@@ -366,6 +367,8 @@ export const makeBody = (
     outputs: [...outputs],
     fee,
     ...(ttl !== undefined ? { ttl } : {}),
+    // Every payout TX carries the CIP-20 airdrop message (#167); see `makeTx`.
+    auxiliaryDataHash: AIRDROP_AUXILIARY_DATA_HASH,
   });
 
 export type WitnessNeeds = { vkeyHashes: string[]; byronAddresses: Uint8Array[] };
@@ -421,11 +424,15 @@ export const placeholderWitnessSet = (
   });
 };
 
+/**
+ * The TX with its witnesses and the CIP-20 airdrop message, whose hash `makeBody` puts in the
+ * body. Every size the planner measures (`signedSize`) therefore counts both.
+ */
 export const makeTx = (
   body: TransactionBody.TransactionBody,
   witnessSet: TransactionWitnessSet.TransactionWitnessSet = TransactionWitnessSet.empty(),
 ): Transaction.Transaction =>
-  new Transaction.Transaction({ body, witnessSet, isValid: true, auxiliaryData: null });
+  new Transaction.Transaction({ body, witnessSet, isValid: true, auxiliaryData: AIRDROP_AUXILIARY_DATA });
 
 /** Serialized size of the TX once signed (placeholder witnesses). */
 export const signedSize = (
@@ -443,5 +450,17 @@ export const bodyHash = (body: TransactionBody.TransactionBody): string =>
 /** Hash of the body bytes exactly as they appear in a serialized TX. */
 export const txHashOfCbor = (cbor: string): string =>
   TransactionHash.toHex(TransactionBody.toHashFromBytes(Transaction.extractBodyBytes(hexToBytes(cbor))));
+
+/**
+ * The auxiliary data bytes of a serialized TX `[body, witnessSet, isValid, auxiliaryData]`,
+ * exactly as they appear in it ("f6" when it has none).
+ */
+export const auxiliaryDataHexOfCbor = (cbor: string): string => {
+  const bytes = hexToBytes(cbor);
+  if (bytes[0] !== 0x84) throw new Error("TX is not a 4-element array");
+  let offset = 1;
+  for (let i = 0; i < 3; i++) offset = CBOR.decodeItemWithOffset(bytes, offset).newOffset;
+  return cbor.slice(offset * 2);
+};
 
 export const hexToBytes = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (b) => parseInt(b, 16));

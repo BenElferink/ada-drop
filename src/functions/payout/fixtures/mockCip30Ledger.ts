@@ -3,11 +3,14 @@
  *
  * The ledger checks what a node would for these payouts: every input exists and is unspent (in a
  * block or, unless refused, in the mempool), every key the inputs need has a valid signature, and
- * value is conserved (inputs = outputs + fee). Blocks hold everything in the mempool. The wallet
+ * value is conserved (inputs = outputs + fee), and the body's auxiliary data hash matches the auxiliary
+ * data the TX carries (#167). Blocks hold everything in the mempool. The wallet
  * signs with real ed25519 keys and can be told to behave like real wallets do: no CIP-103, refuse
  * or skip inputs it doesn't know (a chained TX's), fail or "fail" a submit, or decline.
  */
+import { blake2b } from "@noble/hashes/blake2.js";
 import * as Address from "@evolution-sdk/evolution/Address";
+import * as AuxiliaryDataHash from "@evolution-sdk/evolution/AuxiliaryDataHash";
 import * as KeyHash from "@evolution-sdk/evolution/KeyHash";
 import * as PrivateKey from "@evolution-sdk/evolution/PrivateKey";
 import * as Transaction from "@evolution-sdk/evolution/Transaction";
@@ -16,7 +19,7 @@ import * as TransactionWitnessSet from "@evolution-sdk/evolution/TransactionWitn
 import * as VKey from "@evolution-sdk/evolution/VKey";
 import { plannerUtxoToCip30Hex } from "../cip30Utxos";
 import type { PlannerAssets, PlannerUtxo } from "../planTypes";
-import { hexToBytes, parseAddress, txHashOfCbor, utxoRef } from "../txMeasure";
+import { auxiliaryDataHexOfCbor, hexToBytes, parseAddress, txHashOfCbor, utxoRef } from "../txMeasure";
 import type { PayoutWallet, TxSignatureRequest, UtxoSpentState } from "../types";
 import { assetsOf, baseAddress, makeKey, rng, utxo, type TestKey } from "./plannerWallets";
 
@@ -148,6 +151,11 @@ export const createMockLedger = (opts: MockWalletOptions) => {
       if (mempool.some((m) => m.hash === t.hash) || blocks.some((b) => b.hash === t.hash)) {
         throw { code: 2, info: `BadInputsUTxO: ${t.hash} already submitted` };
       }
+      // Auxiliary data: the body commits to exactly the bytes the TX carries (ConflictingMetadataHash).
+      const aux = auxiliaryDataHexOfCbor(cbor);
+      const auxHash = t.tx.body.auxiliaryDataHash;
+      const auxOk = aux === "f6" ? !auxHash : !!auxHash && AuxiliaryDataHash.toHex(auxHash) === toHex(blake2b(hexToBytes(aux), { dkLen: 32 }));
+      if (!auxOk) throw { code: 2, info: "ConflictingMetadataHash" };
       let inLovelace = 0n;
       const inAssets: Record<string, bigint> = {};
       const required = new Set<string>();
