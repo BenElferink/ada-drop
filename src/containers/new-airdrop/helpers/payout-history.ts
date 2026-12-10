@@ -91,7 +91,7 @@ export const retryPendingHistory = async ({
     const pending = loadPendingHistory()
     if (!pending.length) return
     const done = new Set<string>()
-    // batches kept before #135 may have no airdrop yet: one new id per payout, kept with them
+    // batches kept before #135 may have no airdrop yet: one new id per payout and payer, kept with them
     const newIds = new Map<string, string>()
     const toComplete = new Map<string, string>()
     for (const batch of pending) {
@@ -102,7 +102,7 @@ export const retryPendingHistory = async ({
       }
       const writeToken = batch.creator ? tokenFor(batch.creator) : null
       if (!writeToken) continue
-      const group = batch.payout ?? batch.txHash
+      const group = JSON.stringify([batch.payout ?? batch.txHash, batch.creator])
       const id = batch.airdropId ?? newIds.get(group) ?? newAirdropId()
       if (!batch.airdropId) newIds.set(group, id)
       try {
@@ -121,7 +121,10 @@ export const retryPendingHistory = async ({
     // a batch kept meanwhile by another payout stays as it was
     const left = loadPendingHistory()
       .filter((b) => !done.has(b.txHash))
-      .map((b) => (!b.airdropId && newIds.has(b.payout ?? b.txHash) ? { ...b, airdropId: newIds.get(b.payout ?? b.txHash)! } : b))
+      .map((b) => {
+        const id = newIds.get(JSON.stringify([b.payout ?? b.txHash, b.creator]))
+        return !b.airdropId && id ? { ...b, airdropId: id } : b
+      })
     savePendingHistory(left)
     for (const [id, writeToken] of toComplete) {
       if (left.some((b) => b.airdropId === id)) continue
@@ -130,7 +133,21 @@ export const retryPendingHistory = async ({
   }
   const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined
   if (!locks) return run()
-  await locks.request('ada-drop:payout-history', { ifAvailable: true }, async (lock) => {
+  const ran = await locks.request('ada-drop:payout-history', { ifAvailable: true }, async (lock) => {
     if (lock) await run()
+    return !!lock
   })
+  // another retry holds it (a wallet connected meanwhile, say): run once after it, not stacked
+  if (ran || queuedRetry) return
+  queuedRetry = true
+  try {
+    await locks.request('ada-drop:payout-history', async () => {
+      queuedRetry = false
+      await run()
+    })
+  } finally {
+    queuedRetry = false
+  }
 }
+
+let queuedRetry = false

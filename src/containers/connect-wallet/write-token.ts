@@ -17,7 +17,7 @@ export const SIGN_DATA_TIMEOUT_MS = 2 * 60_000
 
 export const SIGN_DECLINED_MESSAGE = "The wallet didn't sign the confirmation message, so it isn't connected. Connect again and sign it to continue."
 export const NO_TOKEN_NOTE =
-  "This payout won't be saved to the airdrop history: this wallet can't sign the confirmation message. The payout itself is not affected."
+  "This payout isn't saved to the airdrop history yet: the wallet didn't sign the confirmation message when it connected. It's kept in this browser and saved once this wallet connects and signs it. The payout itself is not affected."
 
 type Entry = { token: string } | { unsupported: true; until: number }
 
@@ -69,10 +69,18 @@ const currentSite = () => (typeof location === 'undefined' ? '' : location.host)
 export type WalletProofState = 'signed' | 'unsupported' | 'missing'
 
 /**
+ * Wallets that connected without a token on this page only (signData failed or didn't answer):
+ * they are asked again on the next connect or reload, never kept that way for a day.
+ */
+const tokenlessThisPage = new Set<string>()
+
+/**
  * `signed`: a token with more than `minLifeMs` left. `unsupported`: the wallet connected without
- * one (it can't sign data). `missing`: none, or it expires within `minLifeMs`: connect again.
+ * one (it can't sign data, or failed to on this page). `missing`: none, or it expires within
+ * `minLifeMs`: connect again.
  */
 export const walletProofState = (stakeKey: string, { minLifeMs = 0, now = Date.now(), site = currentSite() } = {}): WalletProofState => {
+  if (tokenlessThisPage.has(stakeKey)) return 'unsupported'
   const entry = load()[stakeKey]
   if (!entry) return 'missing'
   if ('unsupported' in entry) return entry.until > now ? 'unsupported' : 'missing'
@@ -85,13 +93,17 @@ export const walletWriteToken = (stakeKey: string, now = Date.now(), site = curr
   return entry && 'token' in entry && tokenLeft(entry.token, stakeKey, site, now) > 0 ? entry.token : null
 }
 
-export const saveWalletProof = (stakeKey: string, token: string) => save({ ...load(), [stakeKey]: { token } })
+export const saveWalletProof = (stakeKey: string, token: string) => {
+  tokenlessThisPage.delete(stakeKey)
+  save({ ...load(), [stakeKey]: { token } })
+}
 
-/** The wallet can't sign data: it stays connected without a token until it would have expired. */
+/** The wallet has no signData at all: it stays connected without a token until one would have expired. */
 export const markWalletUnsupported = (stakeKey: string, now = Date.now()) =>
   save({ ...load(), [stakeKey]: { unsupported: true, until: now + WRITE_TOKEN_TTL_MS } })
 
 export const forgetWalletProof = (stakeKey: string) => {
+  tokenlessThisPage.delete(stakeKey)
   const entries = load()
   if (!(stakeKey in entries)) return
   delete entries[stakeKey]
@@ -103,7 +115,8 @@ export type DataSigningApi = {
   signData?: (address: string, payload: string) => Promise<WalletDataSignature>
 }
 
-export type SignResult = { ok: true; token: string } | { ok: false; reason: 'declined' | 'unsupported' }
+/** `unsupported`: no signData at all. `failed`: an error that isn't a decline, or no answer in time. */
+export type SignResult = { ok: true; token: string } | { ok: false; reason: 'declined' | 'unsupported' | 'failed' }
 
 class Unsupported extends Error {}
 
@@ -127,8 +140,8 @@ export const isDecline = (error: unknown): boolean => (error as { code?: unknown
 
 /**
  * Asks the wallet to sign the proof for `stakeKey` on `site`. Never throws: `declined` (the user
- * said no, or the wallet's account isn't `stakeKey`), or `unsupported` (it can't sign data, failed
- * otherwise, or didn't answer in time).
+ * said no, or the wallet's account isn't `stakeKey`), `unsupported` (it has no signData), or
+ * `failed` (another error, or no answer in time).
  */
 export const signWalletProof = async (
   api: DataSigningApi | undefined,
@@ -145,7 +158,7 @@ export const signWalletProof = async (
   } catch (error) {
     if (!(error instanceof Unsupported) && isDecline(error)) return { ok: false, reason: 'declined' }
     console.warn('The wallet could not sign the airdrop-history message; connecting without it:', error)
-    return { ok: false, reason: 'unsupported' }
+    return { ok: false, reason: 'failed' }
   }
 }
 
@@ -164,5 +177,6 @@ export const confirmConnectedWallet = async (
   const result = await signWalletProof(api, stakeKey, site, options)
   if (result.ok) saveWalletProof(stakeKey, result.token)
   else if (result.reason === 'unsupported') markWalletUnsupported(stakeKey, options?.now)
-  return result.ok || result.reason === 'unsupported'
+  else if (result.reason === 'failed') tokenlessThisPage.add(stakeKey)
+  return result.ok || result.reason !== 'declined'
 }

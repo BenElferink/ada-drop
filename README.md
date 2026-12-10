@@ -150,9 +150,10 @@ In the app, connecting a wallet signs this message right after the wallet is ena
 browser per stake key ([`write-token.ts`](./src/containers/connect-wallet/write-token.ts)). A declined signature
 cancels the connect. A wallet restored on reload, or switched to another account, without a live token is treated
 as disconnected: connecting again signs again; New airdrop also asks for that when the token has less than an hour
-left, so it can't expire mid-payout. A wallet that can't sign data (no `signData`, or an error that isn't a decline,
-as with some hardware wallets) connects without a token: its payouts run, with a note that they aren't saved to the
-history. The payout step itself asks the wallet for nothing but its transactions. Batches that couldn't be recorded
+left, so it can't expire mid-payout. A wallet that can't sign data connects without a token: its payouts run, with a note that
+they aren't saved to the history yet. One without `signData` stays that way for a day; an error that isn't a decline
+(code 3), or no answer within 2 minutes, as with some hardware wallets, only for that page: it's asked again on the
+next connect or reload. The payout step itself asks the wallet for nothing but its transactions. Batches that couldn't be recorded
 are kept in the browser and retried on every load and whenever a wallet connects, each with its own payer's token;
 one whose payer has no live token here, or whose token is refused (`401`/`403`), waits until that wallet connects
 again and is never dropped for that ([`payout-history.ts`](./src/containers/new-airdrop/helpers/payout-history.ts)).

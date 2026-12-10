@@ -86,7 +86,8 @@ export const ConnectWallet = () => {
   }
 
   // A wallet restored on load (or switched to another account) without a live proof is treated as
-  // disconnected: connecting again signs again (#135).
+  // disconnected: connecting again signs again (#135). An account that already has its own live
+  // token in this browser stays connected: that token is its own.
   const lastStakeRef = useRef('')
   useEffect(() => {
     if (!connected || !stakeKey || pendingWalletId) return
@@ -99,7 +100,7 @@ export const ConnectWallet = () => {
       setNotice(
         switched
         ? 'Your wallet switched to another account. Connect again to confirm it.'
-          : "Your wallet's confirmation for this site has expired. Connect again and sign it to continue.",
+          : 'Connect your wallet again and sign the confirmation message, so the airdrops it pays can be saved to their history.',
       )
     open()
   }, [connected, stakeKey, pendingWalletId, recheck, disconnect, setNotice, open])

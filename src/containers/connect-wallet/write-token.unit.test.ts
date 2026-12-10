@@ -36,6 +36,8 @@ beforeEach(() => {
   const mem = new Map<string, string>()
   vi.stubGlobal('localStorage', { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v), removeItem: (k: string) => void mem.delete(k) })
   vi.stubGlobal('location', { host: TEST_SITE })
+  forgetWalletProof(WALLET.stakeKey)
+  forgetWalletProof(OTHER.stakeKey)
 })
 
 describe('the wallet proof, signed at connect (#135)', () => {
@@ -85,14 +87,33 @@ describe('the wallet proof, signed at connect (#135)', () => {
     expect(walletWriteToken(WALLET.stakeKey)).toBeNull()
   })
 
-  it("a wallet that can't sign data (no signData, an error without a decline code, or no answer) connects without a token", async () => {
-    for (const api of [{ getRewardAddresses: async () => [rewardHex(WALLET)] }, walletOf(WALLET, 'fail').api]) {
+  it('a wallet without signData connects without a token, and stays so for a day (no re-ask on reload)', async () => {
+    const api = { getRewardAddresses: async () => [rewardHex(WALLET)] }
+    expect(await confirmConnectedWallet(api, WALLET.stakeKey, TEST_SITE)).toBe(true)
+    expect(walletProofState(WALLET.stakeKey, { minLifeMs: MIN_TOKEN_LIFE_MS })).toBe('unsupported')
+    expect(walletWriteToken(WALLET.stakeKey)).toBeNull()
+    vi.resetModules()
+    const reloaded = await import('./write-token')
+    expect(reloaded.walletProofState(WALLET.stakeKey)).toBe('unsupported')
+    expect(reloaded.walletProofState(WALLET.stakeKey, { now: Date.now() + WRITE_TOKEN_TTL_MS + 1 })).toBe('missing')
+  })
+
+  it('a signing error without a decline code, or no answer, connects without a token for this page only: a reload asks again', async () => {
+    for (const api of [walletOf(WALLET, 'fail').api, walletOf(WALLET, 'hang').api]) {
       forgetWalletProof(WALLET.stakeKey)
-      expect(await confirmConnectedWallet(api, WALLET.stakeKey, TEST_SITE)).toBe(true)
+      expect(await confirmConnectedWallet(api, WALLET.stakeKey, TEST_SITE, { timeoutMs: 20 })).toBe(true)
       expect(walletProofState(WALLET.stakeKey)).toBe('unsupported')
       expect(walletWriteToken(WALLET.stakeKey)).toBeNull()
+      vi.resetModules()
+      expect((await import('./write-token')).walletProofState(WALLET.stakeKey)).toBe('missing')
     }
-    expect(await signWalletProof(walletOf(WALLET, 'hang').api, WALLET.stakeKey, TEST_SITE, { timeoutMs: 20 })).toEqual({ ok: false, reason: 'unsupported' })
+    expect(await signWalletProof(walletOf(WALLET, 'hang').api, WALLET.stakeKey, TEST_SITE, { timeoutMs: 20 })).toEqual({ ok: false, reason: 'failed' })
+    // a later connect that signs replaces it
+    forgetWalletProof(WALLET.stakeKey)
+    await confirmConnectedWallet(walletOf(WALLET, 'fail').api, WALLET.stakeKey, TEST_SITE)
+    forgetWalletProof(WALLET.stakeKey)
+    await confirmConnectedWallet(walletOf(WALLET).api, WALLET.stakeKey, TEST_SITE)
+    expect(walletProofState(WALLET.stakeKey)).toBe('signed')
   })
 
   it("an account switch signs again: one wallet's token is never another's", async () => {
@@ -124,6 +145,8 @@ describe('the wallet proof, signed at connect (#135)', () => {
     expect(await confirmConnectedWallet(api, WALLET.stakeKey, TEST_SITE)).toBe(true)
     expect(walletProofState(WALLET.stakeKey)).toBe('unsupported')
     expect(walletWriteToken(WALLET.stakeKey)).toBeNull()
+    vi.resetModules()
+    expect((await import('./write-token')).walletProofState(WALLET.stakeKey)).toBe('missing')
   })
 })
 

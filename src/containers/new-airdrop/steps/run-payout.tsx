@@ -186,6 +186,8 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
     const blockedUntil = session?.isBlocked() ? session.blockedUntil : 0;
     /** Server-side airdrop record for this run — created with the first paid batch. */
     const airdropIdRef = useRef<string | null>(null);
+    /** Airdrop ids of other payers' batches (before a takeover), one per payer, so a payout isn't split. */
+    const otherAirdropIdsRef = useRef(new Map<string, string>());
     /** Batch recordings run one after another, in the background of the payout. */
     const recordingRef = useRef<Promise<void>>(Promise.resolve());
     /** Batches the server couldn't record yet; retried when the payout stops. */
@@ -485,11 +487,11 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
         if (!claimed.length) return;
 
         if (!airdropId) {
-          airdropId = newAirdropId();
+          airdropId = (!own && creator ? otherAirdropIdsRef.current.get(creator) : null) ?? newAirdropId();
           if (own) {
             airdropIdRef.current = airdropId;
             session?.setAirdropId(airdropId);
-          }
+          } else if (creator) otherAirdropIdsRef.current.set(creator, airdropId);
         }
         const method = batch.method ?? METHOD_CODES[defaultData.airdropMethod] ?? null;
         // only its creator's token, and only while that wallet's is live in this browser
