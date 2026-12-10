@@ -54,26 +54,32 @@ const loadNewAirdrop = () => {
   return newAirdropModule
 }
 
-/** Calls `start` once, after mount: opens the flow for the click that loaded it. */
-const StartOnMount = ({ start, onStarted }: { start: () => void; onStarted: () => void }) => {
+/** Calls `start` once, after mount: opens the flow for the click that loaded it. No `start` (wallet gone): just clears the request. */
+const StartOnMount = ({ start, onStarted }: { start?: () => void; onStarted: () => void }) => {
   useEffect(() => {
-    start()
+    start?.()
     onStarted()
   }, [start, onStarted])
   return null
 }
 
-/** `NewAirdrop`, loaded on demand. Until it loads, the same trigger is shown; a click then loads it and opens the flow. */
+/**
+ * `NewAirdrop`, loaded on demand. The trigger is rendered here, once, so loading never remounts it; a click before the
+ * flow has loaded loads it, then opens it (unless the wallet disconnected meanwhile).
+ */
 const LazyNewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
+  const connected = !!useStakeKey()
   const [Flow, setFlow] = useState<NewAirdropComponent | null>(null)
-  const [openOnLoad, setOpenOnLoad] = useState(false)
+  const [openRequested, setOpenRequested] = useState(false)
 
   const load = useCallback(
-    () =>
+    (onClick: boolean) =>
       loadNewAirdrop().then(
         (component) => setFlow(() => component),
         () => {
-          setOpenOnLoad(false)
+          // the idle prefetch fails quietly; a click says why nothing opened
+          if (!onClick) return
+          setOpenRequested(false)
           toast({ title: 'Could not load the airdrop flow. Check your connection and try again.', tone: 'danger' })
         }
       ),
@@ -83,28 +89,26 @@ const LazyNewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
   useEffect(() => {
     const idle = window.requestIdleCallback ?? ((cb: () => void) => window.setTimeout(cb, 1_500))
     const cancel = window.cancelIdleCallback ?? window.clearTimeout
-    const id = idle(() => void load())
+    const id = idle(() => void load(false))
     return () => cancel(id)
   }, [load])
 
-  const onStarted = useCallback(() => setOpenOnLoad(false), [])
-
-  if (!Flow)
-    return renderTrigger(() => {
-      setOpenOnLoad(true)
-      void load()
-    })
+  const onStarted = useCallback(() => setOpenRequested(false), [])
+  const requestOpen = () => {
+    setOpenRequested(true)
+    void load(true)
+  }
 
   return (
-    <Flow
-      onFinished={onFinished}
-      renderTrigger={(start) => (
-        <>
-          {renderTrigger(start)}
-          {openOnLoad && <StartOnMount start={start} onStarted={onStarted} />}
-        </>
+    <>
+      {renderTrigger(requestOpen)}
+      {Flow && (
+        <Flow
+          onFinished={onFinished}
+          renderTrigger={(start) => openRequested && <StartOnMount start={connected ? start : undefined} onStarted={onStarted} />}
+        />
       )}
-    />
+    </>
   )
 }
 

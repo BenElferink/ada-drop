@@ -49,15 +49,19 @@ describe('historyImageUrl', () => {
     expect(historyImageUrl(`https://ipfs.io/ipfs/${cid}/1.png`)).toBe(`${IPFS_GATEWAY_URL}${cid}/1.png`)
   })
 
-  it('keeps inline images and same-origin paths', () => {
+  it('keeps inline images', () => {
     expect(historyImageUrl('data:image/png;base64,AAAA')).toBe('data:image/png;base64,AAAA')
-    expect(historyImageUrl('/coins/ada.svg')).toBe('/coins/ada.svg')
   })
 
   it('drops any other host, scheme or data type', () => {
     expect(historyImageUrl('https://tracker.example/pixel.png')).toBe('')
     expect(historyImageUrl('http://ipfs.io/ipfs/x')).toBe('')
     expect(historyImageUrl('//tracker.example/pixel.png')).toBe('')
+    // paths a browser resolves to another host
+    expect(historyImageUrl('/\\tracker.example/a.png')).toBe('')
+    expect(historyImageUrl('/\t/tracker.example/a.png')).toBe('')
+    expect(historyImageUrl('/\n/tracker.example/a.png')).toBe('')
+    expect(historyImageUrl('/coins/x.png')).toBe('')
     expect(historyImageUrl('data:text/html,<b>x</b>')).toBe('')
     expect(historyImageUrl('javascript:alert(1)')).toBe('')
     expect(historyImageUrl('')).toBe('')

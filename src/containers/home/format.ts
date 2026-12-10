@@ -39,12 +39,13 @@ export const shortKey = (key: string): string => (key.length > 20 ? `${key.slice
 /**
  * Token thumbnail for the history view, or '' for the letter mark. Token metadata is written by token minters, so an
  * arbitrary image URL would make every viewer's browser call a host of the minter's choosing (leaking the viewer's IP).
- * Only IPFS content (through our gateway), inline `data:image/` and same-origin paths load.
+ * Only IPFS content (through our gateway) and inline `data:image/` load.
  */
 export const historyImageUrl = (thumb: string): string => {
   if (!thumb) return ''
   if (thumb.startsWith('data:')) return thumb.startsWith('data:image/') ? thumb : ''
-  if (thumb.startsWith('/')) return thumb.startsWith('//') ? '' : thumb
+  // no paths: a browser resolves '/\\host', '/\t/host' and the like to another host
+  if (thumb.startsWith('/')) return ''
   if (/^[a-z][a-z0-9+.-]*:/i.test(thumb) && !thumb.startsWith('ipfs:')) {
     // an https gateway link (…/ipfs/<cid>/…) is served from our gateway instead; any other host is dropped
     try {
