@@ -24,6 +24,7 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<PoolDelegators>
   const page = Number(query.page || 1)
 
   if (!poolId) return res.status(400).end()
+  if (!Number.isInteger(page) || page < 1) return res.status(400).end('Invalid page')
   if (!isPoolId(poolId)) return res.status(400).end(`Please use a BECH 32 stake pool ID (starts with "pool1"...) ${poolId}`)
 
   try {

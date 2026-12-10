@@ -34,8 +34,8 @@ export const isTokenRouteId = (value: string): boolean => value === 'lovelace' |
 /** A stake pool id in its bech32 form (`pool1…`, a 28-byte hash). */
 export const isPoolId = (value: string): boolean => isBech32(value, 'pool', 28)
 
-/** An ADA Handle (`$name`, or a sub-handle `$sub@name`). */
-export const isAdaHandle = (value: string): boolean => /^\$[a-z0-9_.-]{1,28}(?:@[a-z0-9_.-]{1,28})?$/i.test(value)
+/** An ADA Handle (`$name`, or a sub-handle `$sub@name`); each part starts with a letter or digit, so never `.` or `..`. */
+export const isAdaHandle = (value: string): boolean => /^\$[a-z0-9][a-z0-9_.-]{0,27}(?:@[a-z0-9][a-z0-9_.-]{0,27})?$/i.test(value)
 
 /** A mainnet stake address (`stake1…`, 29 bytes). */
 export const isMainnetStakeAddress = (value: string): boolean => isBech32(value, 'stake', 29)

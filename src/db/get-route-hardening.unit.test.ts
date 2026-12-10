@@ -51,7 +51,7 @@ const STAKE = 'stake1uyehkck0lajq8gr28t9uxnuvgcqrc6070x3k9r8048z8y5gh6ffgw'
 const DREP = 'drep1y24tjwhn6e436jcsz839r48qslrmtyz6ahxthhr99h7jglq56vmey'
 
 /** Ids that must never reach a chain-API path: other paths, query strings, wrong lengths and wrong kinds. */
-const ESCAPES = ['../epochs/latest', 'x?count=100', 'a/b', '%2e%2e', '']
+const ESCAPES = ['../epochs/latest', 'x?count=100', 'a/b', '..', '']
 
 const routes: { name: string; handler: Handler; param: string; good: string; bad: string[]; extra?: Record<string, string> }[] = [
   { name: 'transaction', handler: txRoute, param: 'transaction_id', good: TX, bad: [TX.slice(1), `${TX}00`, TX.replace(/^./, 'g'), POLICY] },
@@ -68,7 +68,7 @@ const routes: { name: string; handler: Handler; param: string; good: string; bad
     handler: walletRoute,
     param: 'wallet_id',
     good: STAKE,
-    bad: [STAKE.slice(0, -1), 'stake1/../../pools', 'addr1/../x', '$handle/../x', '$', 'abcd', POOL],
+    bad: [STAKE.slice(0, -1), 'stake1/../../pools', 'addr1/../x', '$handle/../x', '$', '$.', '$..', '$a@..', 'abcd', POOL],
   },
 ]
 
