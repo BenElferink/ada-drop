@@ -1,25 +1,27 @@
 import 'server-only'
 import type { NextApiRequest } from 'next'
-import type { AirdropCompleteResponse, AirdropCreatedResponse, AirdropTxRecordResponse } from '@/@types'
+import type { AirdropCompleteResponse, AirdropTxRecordResponse, AirdropWriteTokenResponse } from '@/@types'
 import { blockfrostChainTxSource, type ChainTx } from '@/functions/backend/chainTx'
 import { CHAIN_BUSY_MESSAGE, CHAIN_BUSY_RETRY_AFTER_SECONDS, isChainNotFoundOrInvalid, isChainRateLimited } from '@/functions/backend/chainError'
 import { airdropTokenRow } from '@/functions/backend/airdropTokenRow'
 import { verifyAirdropTx } from '@/functions/backend/verifyAirdropTx'
 import { sleep } from '@/functions/sleep'
 import { WALLETS } from '@/constants'
-import { BadRequestError } from '../cursor'
 import { HttpError, jsonBody, writeRoute } from '../writeApi'
+import { requireWriteToken, type VerifiedWriteClaim } from '../writeAuth'
 import {
+  AirdropOwnerMismatch,
   completeAirdrop,
-  createAirdrop,
   getAirdropRow,
-  parseNewAirdrop,
+  globalRateLimitWait,
+  ownedBy,
   parseTxClaim,
   recordedTxAirdropId,
   recordedTxRecipients,
   recordVerifiedTx,
   sameRecipients,
   tokenExists,
+  type AirdropOwner,
 } from '../queries/airdropWrites'
 
 /** How long the client should wait before re-posting a tx the chain hasn't indexed yet. */
@@ -51,42 +53,49 @@ const lookUpTx = async (txHash: string): Promise<ChainTx | null> => {
   return null
 }
 
-// POST /api/airdrops { creatorStakeKey, tokenId, method } → 201 { id }: a pending airdrop, not listed
-// until one of its txs is verified. The token's name, ticker, decimals and thumb come from the chain.
-export const createAirdropRoute = writeRoute<AirdropCreatedResponse>('create-airdrop', 10, async (db, req, res) => {
-  const input = parseNewAirdrop(jsonBody(req))
+/** Chain-backed write calls (tx lookups, token metadata) allowed per minute across all instances. */
+export const GLOBAL_CHAIN_WRITES_PER_MINUTE = 60
 
-  let token = null
-  if (!(await tokenExists(db, input.tokenId))) {
-    try {
-      token = await chainCall(() => airdropTokenRow(input.tokenId))
-    } catch (error) {
-      if (isChainNotFoundOrInvalid(error)) throw new BadRequestError('Unknown token')
-      throw error
-    }
-  }
-
-  const id = await createAirdrop(db, input, token)
-  res.status(201).json({ id })
+const ownerOf = (claim: VerifiedWriteClaim): AirdropOwner => ({
+  id: claim.airdropId,
+  creatorStakeKey: claim.creatorStakeKey,
+  tokenId: claim.tokenId,
+  method: claim.method,
 })
 
-// POST /api/airdrops/:id/txs { txHash, recipients: [{ stakeKey, qty }] }
+const ID_TAKEN = 'This airdrop id belongs to another airdrop'
+
+// POST /api/airdrops, Authorization: Bearer <write token> → 200 { id, expiresAt }.
+// Only checks the creator's proof (#135), so the browser learns before the payout's signing whether
+// recording will work. It writes nothing: the airdrop row is created with its first verified tx.
+export const checkWriteTokenRoute = writeRoute<AirdropWriteTokenResponse>('check-write-token', 10, async (db, req, res) => {
+  const claim = requireWriteToken(req)
+  const row = await getAirdropRow(db, claim.airdropId)
+  if (row && !ownedBy(row, ownerOf(claim))) throw new HttpError(409, ID_TAKEN)
+  res.status(200).json({ id: claim.airdropId, expiresAt: new Date(claim.expiresAt).toISOString() })
+})
+
+// POST /api/airdrops/:id/txs { txHash, recipients: [{ stakeKey, qty }] }, Authorization: Bearer <write token>
 // → 201 recorded · 200 already recorded · 202 not on-chain yet (retry after Retry-After seconds)
-// · 422 the tx doesn't match the claim (nothing stored) · 409 the tx is recorded under another airdrop
-// or with other recipients, or the airdrop is legacy. The claim must list every recipient the tx pays (see verifyAirdropTx).
+// · 401 no valid write token for this airdrop · 422 the tx doesn't match the claim (nothing stored)
+// · 409 the tx is recorded under another airdrop or with other recipients, the airdrop is legacy, or
+// its id is taken. The claim must list every recipient the tx pays (see verifyAirdropTx).
+// The first verified tx creates the airdrop row, in the same DB transaction (#135).
 export const recordAirdropTxRoute = writeRoute<AirdropTxRecordResponse>('record-airdrop-tx', 30, async (db, req, res) => {
   const airdropId = airdropIdParam(req)
+  const writer = requireWriteToken(req, airdropId) // before any DB read or chain call
+  const owner = ownerOf(writer)
   const claim = parseTxClaim(jsonBody(req))
 
   const airdrop = await getAirdropRow(db, airdropId)
-  if (!airdrop) throw new HttpError(404, 'Not found')
   // Legacy airdrops are summaries copied from Firestore: they take no txs (and spend no chain lookups).
-  if (airdrop.legacy) throw new HttpError(409, 'Legacy airdrops take no new transactions')
+  if (airdrop?.legacy) throw new HttpError(409, 'Legacy airdrops take no new transactions')
+  if (airdrop && !ownedBy(airdrop, owner)) throw new HttpError(409, ID_TAKEN)
 
   const alreadyRecorded = async () => {
-    const owner = await recordedTxAirdropId(db, claim.txHash)
-    if (!owner) return false
-    if (owner !== airdropId) throw new HttpError(409, 'Transaction is recorded under another airdrop')
+    const stored = await recordedTxAirdropId(db, claim.txHash)
+    if (!stored) return false
+    if (stored !== airdropId) throw new HttpError(409, 'Transaction is recorded under another airdrop')
     if (!sameRecipients(await recordedTxRecipients(db, claim.txHash), claim)) {
       throw new HttpError(409, 'Transaction is already recorded with other recipients')
     }
@@ -96,6 +105,9 @@ export const recordAirdropTxRoute = writeRoute<AirdropTxRecordResponse>('record-
 
   if (await alreadyRecorded()) return answerRecorded()
 
+  const wait = await globalRateLimitWait(db, 'chain-writes', GLOBAL_CHAIN_WRITES_PER_MINUTE)
+  if (wait) throw new HttpError(429, 'Too many requests, retry shortly', wait)
+
   const tx = await lookUpTx(claim.txHash)
   if (!tx) {
     res.setHeader('Retry-After', String(TX_NOT_INDEXED_RETRY_AFTER_SECONDS))
@@ -104,15 +116,33 @@ export const recordAirdropTxRoute = writeRoute<AirdropTxRecordResponse>('record-
 
   const verdict = verifyAirdropTx({
     tx,
-    tokenId: airdrop.tokenId,
-    creatorStakeKey: airdrop.creatorStakeKey,
+    tokenId: owner.tokenId,
+    creatorStakeKey: owner.creatorStakeKey,
     recipients: claim.recipients,
-    unclaimedAllowed: [WALLETS['STAKE_KEYS']['DEV']], // the service fee output
+    // The service fee is ADA: only an ADA airdrop may pay the fee wallet more than its claim.
+    unclaimedAllowed: owner.tokenId === 'lovelace' ? [WALLETS['STAKE_KEYS']['DEV']] : [],
   })
   if (!verdict.ok) throw new HttpError(422, verdict.reason)
 
-  const stored = await recordVerifiedTx(db, airdropId, claim, verdict.totalQty)
-  if (!stored) {
+  // The token's name, ticker, decimals and thumb come from the chain, once the tx is verified.
+  let token = null
+  if (!(await tokenExists(db, owner.tokenId))) {
+    try {
+      token = await chainCall(() => airdropTokenRow(owner.tokenId))
+    } catch (error) {
+      if (isChainNotFoundOrInvalid(error)) throw new HttpError(422, 'Unknown token')
+      throw error
+    }
+  }
+
+  let result
+  try {
+    result = await recordVerifiedTx(db, owner, claim, verdict.totalQty, token)
+  } catch (error) {
+    if (error instanceof AirdropOwnerMismatch) throw new HttpError(409, ID_TAKEN)
+    throw error
+  }
+  if (result === 'duplicate') {
     // A concurrent request stored it first.
     if (await alreadyRecorded()) return answerRecorded()
     throw new HttpError(409, 'Transaction could not be recorded')
@@ -121,13 +151,15 @@ export const recordAirdropTxRoute = writeRoute<AirdropTxRecordResponse>('record-
   res.status(201).json({ status: 'recorded', txHash: claim.txHash, duplicate: false, recipientCount: claim.recipients.length, totalQty: verdict.totalQty })
 })
 
-// POST /api/airdrops/:id/complete → 200 { id, status: 'completed' } · 409 before any verified tx.
+// POST /api/airdrops/:id/complete, Authorization: Bearer <write token> → 200 { id, status: 'completed' }
+// · 401 no valid write token · 409 before any verified tx (there is no row yet) or for a legacy airdrop.
 // Txs posted afterwards are still recorded (a late batch must not be lost); the status stays 'completed'.
 export const completeAirdropRoute = writeRoute<AirdropCompleteResponse>('complete-airdrop', 30, async (db, req, res) => {
   const id = airdropIdParam(req)
-  if (await completeAirdrop(db, id)) return res.status(200).json({ id, status: 'completed' })
+  const writer = requireWriteToken(req, id)
+  if (await completeAirdrop(db, ownerOf(writer))) return res.status(200).json({ id, status: 'completed' })
   const airdrop = await getAirdropRow(db, id)
-  if (!airdrop) throw new HttpError(404, 'Not found')
-  if (airdrop.legacy) throw new HttpError(409, 'Legacy airdrops are already completed')
+  if (airdrop?.legacy) throw new HttpError(409, 'Legacy airdrops are already completed')
+  if (airdrop) throw new HttpError(409, ID_TAKEN)
   throw new HttpError(409, 'Airdrop has no verified transactions yet')
 })

@@ -14,16 +14,28 @@ export interface AirdropWriteErrorResponse {
   code?: AirdropWriteErrorCode
 }
 
-/** POST /api/airdrops */
+/**
+ * @deprecated The old unauthenticated create body. Since #135 `POST /api/airdrops` takes a write
+ * token instead (see AirdropWriteTokenResponse); this stays only until the payout flow sends one.
+ */
 export interface AirdropCreateRequest {
   creatorStakeKey: string
   tokenId: string // 'lovelace' or policy id + hex asset name
   method: AirdropMethodCode | null
 }
 
-/** POST /api/airdrops → 201 */
+/** @deprecated See AirdropCreateRequest. */
 export interface AirdropCreatedResponse {
   id: string
+}
+
+/**
+ * POST /api/airdrops with `Authorization: Bearer <write token>` → 200: the token is valid for this
+ * airdrop until `expiresAt` (ISO time). Nothing is stored until the airdrop's first tx is verified.
+ */
+export interface AirdropWriteTokenResponse {
+  id: string
+  expiresAt: string
 }
 
 /** POST /api/airdrops/:id/txs */

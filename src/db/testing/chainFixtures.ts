@@ -21,22 +21,25 @@ export const lovelace = (quantity: number | string): ChainTxAmount => ({ unit: '
 export const token = (quantity: number | string, unit = TOKEN): ChainTxAmount => ({ unit, quantity: String(quantity) })
 
 /**
- * A payout tx as the chain would return it: spent from `creator`, one output per recipient
- * (token airdrops carry min-ADA too), plus change back to the creator.
+ * A payout tx as the chain would return it: spent from `creator` (a seed, or an address), one output
+ * per recipient (token airdrops carry min-ADA too), plus change back to the creator.
  */
 export const payoutTx = (
   txHash: string,
-  creator: number,
+  creator: number | string,
   tokenId: string,
   recipients: { stake: number; qty: string | number }[],
-): ChainTx => ({
+): ChainTx => {
+  const from = typeof creator === 'string' ? creator : baseAddressOf(creator)
+  return {
   txHash,
-  inputs: [{ address: baseAddressOf(creator), amount: [lovelace(500_000_000), token('1000000000000')] }],
+  inputs: [{ address: from, amount: [lovelace(500_000_000), token('1000000000000')] }],
   outputs: [
     ...recipients.map(({ stake, qty }) => ({
       address: baseAddressOf(stake),
       amount: tokenId === 'lovelace' ? [lovelace(qty)] : [lovelace(1_200_000), token(qty, tokenId)],
     })),
-    { address: baseAddressOf(creator), amount: [lovelace(400_000_000), token('999999999000')] },
+    { address: from, amount: [lovelace(400_000_000), token('999999999000')] },
   ],
-})
+  }
+}

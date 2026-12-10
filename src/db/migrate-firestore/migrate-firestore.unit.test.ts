@@ -443,7 +443,8 @@ describe('runMigration', () => {
   it('refuses to record a tx under a legacy airdrop, and stores nothing', async () => {
     await runMigration(db, docs(), { dryRun: false, accept: ACCEPT })
     const claim = { txHash: tx(99), recipients: [{ stakeKey: ALICE, qty: '1' }] }
-    await expect(recordVerifiedTx(db, 'a5', claim, '1')).rejects.toThrow()
+    const [legacy] = await db.select().from(airdrops).where(eq(airdrops.id, 'a5'))
+    await expect(recordVerifiedTx(db, { id: 'a5', creatorStakeKey: legacy.creatorStakeKey, tokenId: legacy.tokenId, method: legacy.method }, claim, '1', null)).rejects.toThrow()
     expect(await db.select().from(airdropTxs).where(eq(airdropTxs.txHash, tx(99)))).toEqual([])
     const [a5] = await db.select().from(airdrops).where(eq(airdrops.id, 'a5'))
     expect(a5).toMatchObject({ legacy: true, txCount: 0, recipientCount: 0, totalQty: '406050696' })

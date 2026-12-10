@@ -15,7 +15,6 @@ export const SEED = {
     { tokenId: 'lovelace', name: 'ADA', ticker: 'ADA', decimals: 6, thumb: '' },
     { tokenId: HOSKY, name: 'HOSKY Token', ticker: 'HOSKY', decimals: 0, thumb: 'ipfs://QmHosky' },
   ],
-  // a-pending has no verified tx and must never be listed.
   // a-tie-1 / a-tie-2 share a created_at with a-nov-20 to exercise the id tie-break.
   airdrops: [
     { id: 'a-oct-05', createdAt: new Date('2026-10-05T12:00:00.000Z'), creatorStakeKey: ALICE, tokenId: HOSKY, method: 'holders', totalQty: '123456789012345678901234567890', recipientCount: 1, txCount: 1, status: 'completed' },
@@ -23,7 +22,6 @@ export const SEED = {
     { id: 'a-nov-20', createdAt: new Date('2026-11-20T00:00:00.000Z'), creatorStakeKey: BOB, tokenId: HOSKY, method: null, totalQty: '600', recipientCount: 3, txCount: 2, status: 'completed' },
     { id: 'a-tie-1', createdAt: new Date('2026-11-20T00:00:00.000Z'), creatorStakeKey: BOB, tokenId: 'lovelace', method: 'custom', totalQty: '1000000', recipientCount: 1, txCount: 1, status: 'completed' },
     { id: 'a-tie-2', createdAt: new Date('2026-11-20T00:00:00.000Z'), creatorStakeKey: CAROL, tokenId: 'lovelace', method: 'custom', totalQty: '2000000', recipientCount: 1, txCount: 1, status: 'active' },
-    { id: 'a-pending', createdAt: new Date('2026-11-25T00:00:00.000Z'), creatorStakeKey: CAROL, tokenId: HOSKY, method: 'holders', totalQty: '0', recipientCount: 0, txCount: 0, status: 'pending' },
     { id: 'a-dec-01', createdAt: new Date('2026-12-01T23:59:59.999Z'), creatorStakeKey: CAROL, tokenId: 'lovelace', method: 'holders', totalQty: '5000000', recipientCount: 1, txCount: 1, status: 'completed' },
   ] satisfies (typeof airdrops.$inferInsert)[],
   txs: [
