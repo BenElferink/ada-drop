@@ -10,6 +10,8 @@ import { runBatchedPayout, type RunBatchedPayoutParams, type UnresolvedPayoutTx 
 import { createPayoutSession, PayoutNotSavedError } from './payout-session'
 import { observePayoutWallet } from './payout-wallet'
 import { payoutStoreKey } from './payout-store'
+import { withRoundUp } from './payout-display'
+import { MIN_LOVELACES_PER_WALLET } from '@/constants/common'
 
 const TIP = 150_000_000
 
@@ -49,11 +51,15 @@ type Ctx = ReturnType<typeof setup>
 /** One page load: a session restored from storage, and a run through it (as the payout step does). */
 const pageLoad = (ctx: Ctx, overrides: Partial<RunBatchedPayoutParams> = {}, recipients: PayoutRecipient[] = ctx.recipients, now?: () => number) => {
   const session = createPayoutSession({ key: payoutStoreKey('lovelace', recipients), tokenId: 'lovelace', recipients, devFeeAddress: ctx.devFee.address, ...(now ? { now } : {}) })
-  const run = async () => {
+  /** `rows`: what the payout step pays (the list, rounded up where the user chose it, #176). */
+  const run = async (shown: PayoutRecipient[] = recipients) => {
     session.sync()
+    // as the payout step does: with what a run saved (another tab's too), the list is final from here on
+    const rows = withRoundUp(shown, session.roundedUp, 'lovelace')
+    session.setRoundedUp(rows)
     const result = await runBatchedPayout({
       wallet: observePayoutWallet(ctx.ledger.wallet, { onSubmit: session.onSubmit }),
-      recipients,
+      recipients: rows,
       tokenId: 'lovelace',
       devFee: ctx.devFee,
       ...session.runParams(),
@@ -634,3 +640,97 @@ describe('payout session: a reload before the sent TXs confirmed (#175)', { time
     expectEachPaidOnce(ctx, ctx.recipients)
   })
 })
+
+describe('payout session: a round-up survives a reload (#176)', { timeout: 30_000 }, () => {
+  /** Every 50th wallet on the list is under the minimum; the user rounds them all up. */
+  const roundUpSetup = () => {
+    const ctx = setup()
+    const list = ctx.recipients.map((r, i) => (i % 50 === 0 ? { ...r, payout: 400_000 } : r))
+    const under = list.filter((r) => r.payout < MIN_LOVELACES_PER_WALLET)
+    const rounded = list.map((r) => (r.payout < MIN_LOVELACES_PER_WALLET ? { ...r, payout: MIN_LOVELACES_PER_WALLET } : r))
+    return { ctx: { ...ctx, recipients: list, key: payoutStoreKey('lovelace', list) }, list, under, rounded }
+  }
+
+  it('a reload mid-run restores the rounded-up wallets, and each is paid the minimum once', async () => {
+    const { ctx, list, under, rounded } = roundUpSetup()
+    expect(under.length).toBeGreaterThan(5)
+    let closed!: () => void
+    const waiting = new Promise<void>((resolve) => (closed = resolve))
+    const first = pageLoad(ctx, {
+      confirmTx: () => {
+        closed()
+        return new Promise<void>(() => undefined)
+      },
+    })
+    void first.run(rounded)
+    await waiting
+
+    // reload: the page builds its rows from the list again
+    const second = pageLoad(ctx)
+    expect(new Set(second.session.roundedUp)).toEqual(new Set(under.map((r) => r.stakeKey)))
+    const rows = withRoundUp(list, second.session.roundedUp, 'lovelace')
+    expect(rows).toEqual(rounded)
+    const result = await second.run(rows)
+    expect(result.error).toBeUndefined()
+    expect(result.ended).toBe(true)
+    expectEachPaidOnce(ctx, list)
+    for (const r of under) expect(ctx.ledger.paidTo(r.address)[0].lovelace).toBe(BigInt(MIN_LOVELACES_PER_WALLET))
+  })
+
+  it('a run started with nothing rounded up: after a reload the list is final (nothing to round up)', async () => {
+    const { ctx } = roundUpSetup()
+    let closed!: () => void
+    const waiting = new Promise<void>((resolve) => (closed = resolve))
+    const first = pageLoad(ctx, {
+      confirmTx: () => {
+        closed()
+        return new Promise<void>(() => undefined)
+      },
+    })
+    void first.run()
+    await waiting
+    expect(pageLoad(ctx).session.roundedUp).toEqual([])
+  })
+
+  it('nothing sent yet: nothing is kept, the list can still be rounded up', () => {
+    const { ctx } = roundUpSetup()
+    expect(pageLoad(ctx).session.roundedUp).toBeNull()
+  })
+
+  it('two tabs: a tab opened before the other one\'s run started pays the wallets that run rounded up the same', async () => {
+    const { ctx, list, under, rounded } = roundUpSetup()
+    const b = pageLoad(ctx)
+    let closed!: () => void
+    const waiting = new Promise<void>((resolve) => (closed = resolve))
+    // tab A sends TX 1, then is closed while its wallet sends TX 2 (which never reaches the node)
+    let submits = 0
+    const hangOnSecond = {
+      ...ctx.ledger.wallet,
+      submitTx: (cbor: string) => ((submits += 1) === 2 ? (closed(), new Promise<string>(() => undefined)) : ctx.ledger.wallet.submitTx(cbor)),
+    }
+    const a: ReturnType<typeof pageLoad> = pageLoad(ctx, { wallet: observePayoutWallet(hangOnSecond, { onSubmit: (...args) => a.session.onSubmit(...args) }) })
+    void a.run(rounded)
+    await waiting
+    ctx.ledger.mine()
+    // the wallets rounded up are in the TX that didn't go out
+    expect(under.some((r) => !ctx.ledger.paidTo(r.address).length)).toBe(true)
+
+    // tab B still shows the list as it was when it opened
+    const result = await b.run(list)
+    expect(result.error).toBeUndefined()
+    expect(result.ended).toBe(true)
+    expectEachPaidOnce(ctx, list)
+    for (const r of under) expect(ctx.ledger.paidTo(r.address)[0].lovelace).toBe(BigInt(MIN_LOVELACES_PER_WALLET))
+  })
+
+  it('the receipt still has what each wallet was paid once the payout finished', async () => {
+    const { ctx, under, rounded } = roundUpSetup()
+    const page = pageLoad(ctx)
+    const result = await page.run(rounded)
+    expect(result.ended).toBe(true)
+    expect(page.session.paid).toEqual([])
+    const paid = new Map(page.session.receiptPaid.map((p) => [p.stakeKey, p.quantity]))
+    for (const r of under) expect(paid.get(r.stakeKey)).toBe(MIN_LOVELACES_PER_WALLET)
+  })
+})
+

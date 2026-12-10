@@ -12,6 +12,15 @@ import { prettyNumber } from '@/functions/prettyNumber'
 export const isUnderMin = (recipient: Pick<PayoutRecipient, 'payout'>, tokenId: string) =>
   tokenId === 'lovelace' && recipient.payout < MIN_LOVELACES_PER_WALLET
 
+/**
+ * The list with the wallets a started run rounded up (`roundedUp`, #176) raised to the minimum
+ * again, as the user chose before it started. Only wallets under it: nothing else changes.
+ */
+export const withRoundUp = (rows: readonly PayoutRecipient[], roundedUp: readonly string[] | null, tokenId: string): PayoutRecipient[] => {
+  const keys = new Set(roundedUp ?? [])
+  return rows.map((r) => (keys.has(r.stakeKey) && isUnderMin(r, tokenId) ? { ...r, payout: MIN_LOVELACES_PER_WALLET } : r))
+}
+
 /** An amount in the token's own units: ₳ in front for ADA, the ticker after anything else. */
 export const formatPayoutAmount = (onChain: number, token: { tokenId: string; ticker: string; decimals: number }) => {
   const amount = prettyNumber(formatTokenAmountFromChain(onChain, token.decimals, false))
@@ -93,9 +102,12 @@ export const receiptRows = (
   recipients: readonly PayoutRecipient[],
   token: { tokenId: string; ticker: string; decimals: number },
   fee: { paid: boolean; lovelace: number; address: string; stakeKey: string; txHash?: string | null },
+  /** What each paid wallet's TX carried: the receipt shows the amount actually paid (#176). */
+  paid: readonly { stakeKey: string; quantity: number }[] = [],
 ): ReceiptRow[] => {
+  const carried = new Map(paid.map((p) => [p.stakeKey, p.quantity]))
   const rows: ReceiptRow[] = recipients.map((r) => ({
-    amount: formatTokenAmountFromChain(r.payout, token.decimals, false),
+    amount: formatTokenAmountFromChain(r.txHash ? (carried.get(r.stakeKey) ?? r.payout) : r.payout, token.decimals, false),
     tokenName: token.ticker,
     address: r.address,
     stakeKey: r.stakeKey,
