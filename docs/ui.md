@@ -33,7 +33,8 @@ Defined in [`src/app/globals.css`](../src/app/globals.css) as Tailwind colors:
 | `ok`, `warn`, `danger` (each with `-soft`) | Status |
 | `hover`, `sel`, `scrim` | Row hover, selection, modal backdrop |
 
-Fonts: `font-sans` (Geist) and `font-mono` (Geist Mono, for amounts, keys and hashes). Extra size: `text-2xs` (11 px
+Fonts: `font-sans` (Geist) and `font-mono` (Geist Mono, for amounts, keys and hashes), self-hosted through
+`next/font` (`src/ui/fonts.ts`). Extra size: `text-2xs` (11 px
 labels).
 
 ## Components

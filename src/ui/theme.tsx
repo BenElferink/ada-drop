@@ -2,16 +2,11 @@
 
 import { useCallback, useSyncExternalStore } from 'react'
 import { cn } from './cn'
+import { THEME_STORAGE_KEY } from './theme-init'
 
 export type Theme = 'light' | 'dark'
 
-export const THEME_STORAGE_KEY = 'ada-drop:theme'
-
-/**
- * Inline in <head> before anything paints: applies the stored choice, or the OS preference
- * when nothing is stored, so there is no theme flash on load.
- */
-export const themeInitScript = `(function(){try{var k=${JSON.stringify(THEME_STORAGE_KEY)};var s=localStorage.getItem(k);var d=s==='dark'||(s!=='light'&&window.matchMedia('(prefers-color-scheme: dark)').matches);document.documentElement.classList.toggle('dark',d);document.documentElement.dataset.theme=d?'dark':'light'}catch(e){}})()`
+export { THEME_STORAGE_KEY } from './theme-init'
 
 const MEDIA = '(prefers-color-scheme: dark)'
 const listeners = new Set<() => void>()

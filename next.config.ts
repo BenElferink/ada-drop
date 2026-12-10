@@ -25,8 +25,8 @@ const csp = (() => {
     "default-src": ["'self'"],
     "script-src": ["'self'", "'unsafe-inline'", "chrome-extension:", "moz-extension:", ...vercelLive, ...(isDev ? ["'unsafe-eval'"] : [])],
     "script-src-attr": ["'none'"],
-    "style-src": ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com", ...vercelLive],
-    "font-src": ["'self'", "data:", "https://fonts.gstatic.com", ...vercelLive, ...(isPreview ? ["https://assets.vercel.com"] : [])],
+    "style-src": ["'self'", "'unsafe-inline'", ...vercelLive],
+    "font-src": ["'self'", "data:", ...vercelLive, ...(isPreview ? ["https://assets.vercel.com"] : [])],
     "img-src": ["'self'", "data:", "blob:", "https:"],
     "connect-src": [
       "'self'",
