@@ -284,7 +284,9 @@ describe('payout session: reload safety (#147)', { timeout: 30_000 }, () => {
     expect(result.error).toBeDefined()
     for (const r of ctx.recipients) expect(ctx.ledger.paidTo(r.address)).toHaveLength(0)
     expect(page.session.saveIssue).toBe('failed')
-    expect(() => page.session.onSubmit('aa'.repeat(32), '')).toThrow(PayoutNotSavedError)
+    // the TX never left the page, and says so (#155)
+    expect(result.errorCause).toBeInstanceOf(PayoutNotSavedError)
+    expect(result.errorCause).toMatchObject({ notSubmitted: true })
   })
 
   it('another token starts clean', () => {

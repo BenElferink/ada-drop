@@ -95,9 +95,14 @@ interface KeyDownOptions {
   withCtrlKey?: boolean;
   withShiftKey?: boolean;
   withMetaKey?: boolean;
+  /**
+   * Handle the key first (capture phase) and stop every other window listener from seeing it: for a
+   * popup above another surface that listens for the same key (#155).
+   */
+  capture?: boolean;
 }
 
-const useKeyDown = ({ active, key, withAltKey, withCtrlKey, withShiftKey, withMetaKey }: KeyDownOptions, callback: (e: KeyboardEvent) => void) => {
+const useKeyDown = ({ active, key, withAltKey, withCtrlKey, withShiftKey, withMetaKey, capture = false }: KeyDownOptions, callback: (e: KeyboardEvent) => void) => {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (
@@ -109,18 +114,19 @@ const useKeyDown = ({ active, key, withAltKey, withCtrlKey, withShiftKey, withMe
         (!withMetaKey || (withMetaKey && e.metaKey))
       ) {
         e.preventDefault();
-        e.stopPropagation();
+        if (capture) e.stopImmediatePropagation();
+        else e.stopPropagation();
 
         callback(e);
       }
     };
 
-    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', handleKeyDown, capture);
 
     return () => {
-      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keydown', handleKeyDown, capture);
     };
-  }, [key, active, withAltKey, withCtrlKey, withShiftKey, withMetaKey, callback]);
+  }, [key, active, withAltKey, withCtrlKey, withShiftKey, withMetaKey, capture, callback]);
 
   return null;
 };

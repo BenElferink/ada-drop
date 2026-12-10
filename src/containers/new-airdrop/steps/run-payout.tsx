@@ -30,7 +30,9 @@ import {
 } from "@/functions/recordAirdropTx";
 import { deepClone } from "@/functions/deepClone";
 import { describePayoutError } from "../helpers/payout-errors";
-import { createPayoutSession, type PayoutSession } from "../helpers/payout-session";
+import { CLOSED_ELSEWHERE_MESSAGE, createPayoutSession, type PayoutSession } from "../helpers/payout-session";
+import { isPayoutRunLocked, withPayoutRunLock } from "../helpers/payout-lock";
+import { markPayoutRunning } from "../helpers/payout-running";
 import { isExpiredUnresolved, payoutStoreKey, type PaidBatch } from "../helpers/payout-store";
 import { observePayoutWallet } from "../helpers/payout-wallet";
 import { initialTxProgress, isSent, sentTxs, txProgressReducer } from "../helpers/tx-progress";
@@ -174,24 +176,32 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
     const startedRef = useRef(false);
 
     const openSession = useCallback(
-      (key: string) => {
+      async (key: string, isCurrent: () => boolean = () => true) => {
+        // another run of this token (a closed modal's, another tab's) is still writing its record:
+        // nothing is taken from it until it ends (#155)
+        const runLockHeld = await isPayoutRunLocked(defaultData.tokenId);
+        if (!isCurrent() || startedRef.current) return;
         const next = createPayoutSession({
           key,
           tokenId: defaultData.tokenId,
           recipients: payoutRecipients,
           devFeeAddress: WALLETS["ADDRESSES"]["DEV"],
+          runLockHeld,
         });
         airdropIdRef.current = next.airdropId;
         unrecordedRef.current = [...next.unrecorded];
         setSession(next);
         setProcessedRecipients((prev) => withPaid(prev, next.paid));
-        return next;
       },
       [payoutRecipients, defaultData.tokenId],
     );
 
     useEffect(() => {
-      if (!startedRef.current) openSession(storeKey);
+      let current = true;
+      if (!startedRef.current) void openSession(storeKey, () => current);
+      return () => {
+        current = false;
+      };
     }, [storeKey, openSession]);
 
     /** The plan shown before signing, from the same inputs the payout signs with. */
@@ -207,6 +217,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
     const [signingStats, setSigningStats] = useState<SigningStats | null>(null);
     const [confirmDiscard, setConfirmDiscard] = useState(false);
     const [confirmTakeOver, setConfirmTakeOver] = useState(false);
+    const [confirmRepeat, setConfirmRepeat] = useState(false);
     /** Re-render after the session changes in place (another wallet took over). */
     const [, setSessionTick] = useState(0);
 
@@ -432,27 +443,41 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
 
     // The server verifies each tx on-chain before storing it (#54).
     const recordBatch = useCallback(
-      async ({ txHash, recipients }: PaidBatch, timeoutMs?: number) => {
+      async (batch: PaidBatch, timeoutMs?: number) => {
+        const { txHash, recipients } = batch;
+        // a retried batch goes in the record of the wallet that paid it, not this one's (#155)
+        const creator = batch.creator ?? stakeKey;
+        const own = creator === stakeKey;
+        let airdropId = batch.airdropId ?? (own ? airdropIdRef.current : null);
         // A payout to the creator's own wallet can't be told apart from change, so it isn't claimed.
-        const claimed = recipients.filter((r) => r.stakeKey !== stakeKey);
+        const claimed = recipients.filter((r) => r.stakeKey !== creator);
         if (!claimed.length) return;
 
         try {
-          if (!airdropIdRef.current) {
-            airdropIdRef.current = await createAirdropRecord({
-              creatorStakeKey: stakeKey,
+          if (!airdropId) {
+            airdropId = await createAirdropRecord({
+              creatorStakeKey: creator,
               tokenId: defaultData.tokenId,
               method: METHOD_CODES[defaultData.airdropMethod] ?? null,
             });
-            session?.setAirdropId(airdropIdRef.current);
+            if (own) {
+              airdropIdRef.current = airdropId;
+              session?.setAirdropId(airdropId);
+            }
           }
-          await recordAirdropTx(airdropIdRef.current, txHash, claimed, {
+          await recordAirdropTx(airdropId, txHash, claimed, {
             timeoutMs,
           });
-          console.log("Airdrop tx recorded", airdropIdRef.current, txHash);
+          console.log("Airdrop tx recorded", airdropId, txHash);
         } catch (error) {
           console.error("Error recording airdrop tx:", txHash, error);
-          unrecordedRef.current.push({ txHash, recipients });
+          unrecordedRef.current.push({
+            txHash,
+            recipients,
+            airdropId,
+            creator,
+            method: METHOD_CODES[defaultData.airdropMethod] ?? null,
+          });
           session?.setUnrecorded(unrecordedRef.current);
         }
       },
@@ -625,7 +650,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       finishRecording,
     ]);
 
-    const runPayout = useCallback(async (): Promise<void> => {
+    const startPayout = useCallback(async (): Promise<void> => {
       setAllowPreFlightChecks(false);
       setStarted(true);
       startedRef.current = true;
@@ -650,13 +675,14 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       };
       if (!stakeKey) return refuse("Connect your wallet to run the payout");
 
+      if (session.repeatChoice === "ask")
+        return refuse("Some wallets on this list were paid by a payout that just finished: choose whether to skip them or pay them again first.");
+
       const run = async () => {
         // take in what another tab of this payout sent meanwhile
         session.sync();
         if (session.closedElsewhere) {
-          refuse(
-            "This payout was finished or started over in another window since this page opened. Reload this page before paying again.",
-          );
+          refuse(CLOSED_ELSEWHERE_MESSAGE);
           return;
         }
         if (session.payer && session.payer !== stakeKey) {
@@ -671,16 +697,9 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
         await runLocked(walletPromise, session, withPaid(processedRecipients, session.paid));
       };
 
-      // one run per payout across this browser's tabs (and a closed modal whose run goes on)
-      const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
-      if (!locks) return run();
-      let ran = false;
+      // one run per payout across this browser's tabs (and a closed modal whose run goes on);
       // per token: lists that overlap (a list that changed) can't run side by side either
-      await locks.request(`ada-drop:payout-run:${defaultData.tokenId}`, { ifAvailable: true }, async (lock) => {
-        if (!lock) return;
-        ran = true;
-        await run();
-      });
+      const { ran } = await withPayoutRunLock(defaultData.tokenId, run);
       if (!ran)
         refuse(
           "This payout is already running in another window or tab. Let it finish there, then reload this page.",
@@ -693,6 +712,33 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       processedRecipients,
       runLocked,
     ]);
+
+    // the modal won't close silently, and leaving the page asks first, until the run ends (#155)
+    const runPayout = useCallback(async (): Promise<void> => {
+      const ended = markPayoutRunning();
+      try {
+        await startPayout();
+      } finally {
+        ended();
+      }
+    }, [startPayout]);
+
+    /** "Start over": holding the run lock, after taking in what other writers saved (#155). */
+    const startOver = useCallback(async () => {
+      setConfirmDiscard(false);
+      if (!session || startedRef.current) return;
+      const outcome = await withPayoutRunLock(defaultData.tokenId, () => session.discard());
+      if (!outcome.ran)
+        return setStatus({ type: StatusType.Error, title: "", message: "This payout is running in another window or tab. Let it finish there, then reload this page." });
+      if (outcome.value === "closed-elsewhere")
+        return setStatus({ type: StatusType.Error, title: "", message: CLOSED_ELSEWHERE_MESSAGE });
+      if (outcome.value === "busy") {
+        setProcessedRecipients((prev) => withPaid(prev, session.paid));
+        return setStatus({ type: StatusType.Error, title: "", message: "Something this payout sent may still land, so it can't start over yet." });
+      }
+      setProcessedRecipients(deepClone(payoutRecipients));
+      await openSession(storeKey);
+    }, [session, defaultData.tokenId, payoutRecipients, openSession, storeKey]);
 
     const downloadReceipt = useCallback(() => {
       try {
@@ -1010,7 +1056,8 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
                 ended ||
                 recording ||
                 !!otherPayer ||
-                !!blockedUntil
+                !!blockedUntil ||
+                session?.repeatChoice === "ask"
               }
               onClick={() => {
                 runPayout();
@@ -1054,6 +1101,34 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
             }. They won't be paid again.${
               resumed.listChanged ? " If this is a new airdrop, Start over." : ""
             }`}
+          </Callout>
+        )}
+
+        {!!session?.recentlyPaid && session.repeatChoice === "ask" && !started && !ended && (
+          <Callout
+            className="w-full"
+            tone="warn"
+            title="Some of these wallets were just paid"
+            action={
+              <span className="flex gap-1.5">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    session.skipRecentlyPaid();
+                    setProcessedRecipients((prev) => withPaid(prev, session.paid));
+                    setSessionTick((n) => n + 1);
+                  }}
+                >
+                  Skip them
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setConfirmRepeat(true)}>
+                  Pay again
+                </Button>
+              </span>
+            }
+          >
+            {`A payout of this token that finished ${new Date(session.recentlyPaid.at).toLocaleString()} paid ${session.recentlyPaid.paid.length} wallet(s) on this list. If this continues that airdrop, skip them; pay them again only if this is a new airdrop.`}
           </Callout>
         )}
 
@@ -1267,6 +1342,24 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
         />
 
         <ConfirmPopup
+          open={confirmRepeat}
+          title="Pay these wallets again?"
+          note={
+            <Callout tone="warn">
+              {`The ${session?.recentlyPaid?.paid.length ?? 0} wallet(s) a payout of this token just paid will be paid a second time. Do this only for a new airdrop.`}
+            </Callout>
+          }
+          approveText="Pay again"
+          denyText="Back"
+          onApprove={() => {
+            setConfirmRepeat(false);
+            session?.payRecentlyPaidAgain();
+            setSessionTick((n) => n + 1);
+          }}
+          onDeny={() => setConfirmRepeat(false)}
+        />
+
+        <ConfirmPopup
           open={confirmDiscard}
           title="Start this payout over?"
           note={
@@ -1277,13 +1370,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           }
           approveText="Start over"
           denyText="Keep"
-          onApprove={() => {
-            setConfirmDiscard(false);
-            if (!session?.canDiscard()) return;
-            session.discard();
-            setProcessedRecipients(deepClone(payoutRecipients));
-            openSession(storeKey);
-          }}
+          onApprove={() => void startOver()}
           onDeny={() => setConfirmDiscard(false)}
         />
 
