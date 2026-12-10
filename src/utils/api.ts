@@ -25,7 +25,7 @@ class Api {
         populateTokens?: boolean
       }
     ): Promise<Wallet> => {
-      const uri = `${this.baseUrl}/wallet/${walletId}` + getQueryStringFromQueryOptions(queryOptions)
+      const uri = `${this.baseUrl}/wallet/${encodeURIComponent(walletId)}` + getQueryStringFromQueryOptions(queryOptions)
 
       return getWithRetry<Wallet>(uri)
     },
@@ -69,7 +69,7 @@ class Api {
         populateMintTx?: boolean
       }
     ): Promise<PopulatedToken> => {
-      const uri = `${this.baseUrl}/token/${tokenId}` + getQueryStringFromQueryOptions(queryOptions)
+      const uri = `${this.baseUrl}/token/${encodeURIComponent(tokenId)}` + getQueryStringFromQueryOptions(queryOptions)
 
       return getWithRetry<PopulatedToken>(uri)
     },
@@ -79,7 +79,7 @@ class Api {
         page?: number
       }
     ): Promise<TokenOwners> => {
-      const uri = `${this.baseUrl}/token/${tokenId}/owners` + getQueryStringFromQueryOptions(queryOptions)
+      const uri = `${this.baseUrl}/token/${encodeURIComponent(tokenId)}/owners` + getQueryStringFromQueryOptions(queryOptions)
 
       return getWithRetry<TokenOwners>(uri)
     },
