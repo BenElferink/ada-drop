@@ -13,6 +13,7 @@ import * as TransactionWitnessSet from "@evolution-sdk/evolution/TransactionWitn
 import * as VKey from "@evolution-sdk/evolution/VKey";
 import type { PayoutRecipient, StakeKey } from "@/@types";
 import type { PayoutPlan, PlannerAssets, PlannerUtxo } from "../planTypes";
+import { bootstrapWitnessRoot } from "../txMeasure";
 
 /** mulberry32: small seeded PRNG so every generated wallet is reproducible. */
 export const rng = (seed: number) => {
@@ -75,6 +76,17 @@ const base58Encode = (bytes: Uint8Array) => {
 export const byronLikeAddress = (r: Rng, payloadBytes = 66) => {
   const payload = Buffer.from(r.hex(payloadBytes), "hex");
   const bytes = Buffer.concat([Buffer.from([0x82, 0xd8, 0x18, 0x58, payloadBytes]), payload, Buffer.from([0x1a, 1, 2, 3, 4])]);
+  return base58Encode(bytes);
+};
+
+/**
+ * A real Byron address for `key`: its root is blake2b-224(sha3-256([0, [0, pub ‖ chainCode],
+ * attributes])), so a bootstrap witness made with the same key, chain code and attributes matches it.
+ */
+export const byronAddressFor = (key: TestKey, chainCode: Uint8Array, attributes = new Uint8Array([0xa0])) => {
+  const root = bootstrapWitnessRoot(key.vkey.bytes, chainCode, attributes);
+  const payload = Buffer.from([0x83, 0x58, 0x1c, ...root, ...attributes, 0x00]);
+  const bytes = Buffer.concat([Buffer.from([0x82, 0xd8, 0x18, 0x58, payload.length]), payload, Buffer.from([0x1a, 1, 2, 3, 4])]);
   return base58Encode(bytes);
 };
 

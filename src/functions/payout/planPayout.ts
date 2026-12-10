@@ -62,6 +62,10 @@ const HEX = /^[0-9a-f]*$/;
  * UTxO the TX must spend.
  */
 const TOP_UP_INPUT_BYTES = 40 + 101;
+/** verifyPlan's tolerance above the minimum fee, in bytes' worth of fee. */
+const FEE_SLACK_BYTES = 128;
+/** Bytes one more input adds to the body (transaction id, index, array growth). */
+const INPUT_BYTES = 40;
 
 /** One payment output: a recipient or the dev fee. */
 export type PreparedPayment = {
@@ -295,16 +299,26 @@ export const buildPayoutTx = (
     if (have < tokenNeeded) return { ok: false, reason: "token", shortfall: tokenNeeded - have };
   }
 
-  const freed = new Map<PlannerUtxo, bigint>();
+  // Lovelace an input frees (its coin minus the min ADA its assets lock up in change), per byte it
+  // adds to the TX (the input itself plus those assets in change): NFT-heavy UTxOs free little
+  // per byte, so they come after ADA-only ones of any size, and the TX stays within its limit.
+  const freed = new Map<PlannerUtxo, { lovelace: bigint; perKb: bigint }>();
   for (const u of pool) {
-    if (!used.has(utxoRef(u))) freed.set(u, u.lovelace - ctx.params.coinsPerUtxoByte * BigInt(multiAssetBytes(u.assets)));
+    if (used.has(utxoRef(u))) continue;
+    const assetBytes = multiAssetBytes(u.assets);
+    const lovelace = u.lovelace - ctx.params.coinsPerUtxoByte * BigInt(assetBytes);
+    freed.set(u, { lovelace, perKb: (lovelace * 1024n) / BigInt(INPUT_BYTES + assetBytes) });
   }
-  const adaCandidates = [...freed.keys()].sort(
-    (a, b) =>
-      (freed.get(b)! > freed.get(a)! ? 1 : freed.get(b)! < freed.get(a)! ? -1 : 0) ||
+  const adaCandidates = [...freed.keys()].sort((a, b) => {
+    const fa = freed.get(a)!;
+    const fb = freed.get(b)!;
+    return (
+      (fb.perKb > fa.perKb ? 1 : fb.perKb < fa.perKb ? -1 : 0) ||
+      (fb.lovelace > fa.lovelace ? 1 : fb.lovelace < fa.lovelace ? -1 : 0) ||
       assetCount(a) - assetCount(b) ||
-      (utxoRef(a) < utxoRef(b) ? -1 : 1),
-  );
+      (utxoRef(a) < utxoRef(b) ? -1 : 1)
+    );
+  });
   // Rough fee cost of one more input (≈ 36-40 bytes, plus a witness if its key is new).
   const perInputFee = BigInt(ctx.params.minFeeA) * 48n;
   let cursor = 0;
@@ -357,11 +371,62 @@ const formatAda = (lovelace: bigint) => {
   return frac ? `${whole}.${frac}` : `${whole}`;
 };
 
+/**
+ * Whether a recipient address can be paid: a Shelley address whose payment part is a key. Byron
+ * addresses and script payment credentials are left out (`unsupported-address`); anything that
+ * doesn't parse fails the plan as invalid input.
+ */
+export const isPayableAddress = (address: string): boolean => {
+  const parsed = typeof address === "string" ? parseAddress(address) : null;
+  if (!parsed) return true; // not ours to skip: makePayment rejects it as invalid
+  return parsed.kind === "shelley" && parsed.paymentKeyHash !== null;
+};
+
+/**
+ * What's wrong with a TX's fee, or null: below the minimum for its size, above it by more than
+ * the dust that had nowhere else to go (plus a few bytes' worth, as the fee converges while change
+ * shrinks), or burning dust that could have been a change output.
+ */
+export const feeProblem = (
+  t: { fee: bigint; minFee: bigint; dustToFee: bigint },
+  params: PlannerProtocolParams,
+  changeFixedBytes: number,
+): string | null => {
+  if (t.fee < t.minFee) return "is too low";
+  if (t.dustToFee >= minLovelaceForBytes(changeFixedBytes, params)) return `burns ${t.dustToFee} lovelace that could be change`;
+  if (t.fee > t.minFee + t.dustToFee + BigInt(params.minFeeA) * BigInt(FEE_SLACK_BYTES)) return `${t.fee} is above what it needs`;
+  return null;
+};
+
 const invalid = (message: string, stakeKey?: StakeKey) =>
   new PayoutPlanError("INVALID_INPUT", message, stakeKey ? { stakeKey } : {});
 
 const assertPositiveInt = (value: number, label: string) => {
   if (!Number.isSafeInteger(value) || value <= 0) throw invalid(`${label} must be a positive integer.`);
+};
+
+/**
+ * Plausible ranges for the protocol parameters, far around every value Cardano has used: a value
+ * outside them is a bad answer from the chain API (wrong field, wrong unit), and paying with it
+ * could overpay fees or build TXs the node rejects. Not limits on the payout itself.
+ */
+const PARAM_RANGES = {
+  maxTxSize: [4_096, 1_048_576],
+  maxValueSize: [1_000, 1_048_576],
+  minFeeA: [1, 1_000],
+  minFeeB: [0, 10_000_000],
+} as const;
+const COINS_PER_UTXO_BYTE_RANGE = [1n, 100_000n] as const;
+
+const assertPlausibleParams = (params: PlannerProtocolParams) => {
+  for (const [name, [lo, hi]] of Object.entries(PARAM_RANGES)) {
+    const value = params[name as keyof typeof PARAM_RANGES];
+    if (value < lo || value > hi) throw invalid(`Protocol parameter ${name} looks wrong (${value}); not building TXs with it. Try again later.`);
+  }
+  const [lo, hi] = COINS_PER_UTXO_BYTE_RANGE;
+  if (params.coinsPerUtxoByte < lo || params.coinsPerUtxoByte > hi) {
+    throw invalid(`Protocol parameter coinsPerUtxoByte looks wrong (${params.coinsPerUtxoByte}); not building TXs with it. Try again later.`);
+  }
 };
 
 const validateUnit = (unit: string, label: string) => {
@@ -426,6 +491,7 @@ export const preparePlan = (input: PlanPayoutParams): PreparedPlan => {
   assertPositiveInt(params.minFeeA, "minFeeA");
   if (!Number.isSafeInteger(params.minFeeB) || params.minFeeB < 0) throw invalid("minFeeB must be a non-negative integer.");
   if (typeof params.coinsPerUtxoByte !== "bigint" || params.coinsPerUtxoByte <= 0n) throw invalid("coinsPerUtxoByte must be positive.");
+  assertPlausibleParams(params);
   const sizeMargin = input.sizeMarginBytes ?? SIZE_MARGIN_BYTES;
   if (!Number.isSafeInteger(sizeMargin) || sizeMargin < 0 || sizeMargin >= params.maxTxSize) throw invalid("sizeMarginBytes is out of range.");
   if (tokenUnit !== LOVELACE) validateUnit(tokenUnit, "tokenUnit");
@@ -508,9 +574,13 @@ export const preparePlan = (input: PlanPayoutParams): PreparedPlan => {
     if (!Number.isSafeInteger(r.payout) || r.payout <= 0) throw invalid(`Recipient ${r.stakeKey} has an invalid payout: ${r.payout}`, r.stakeKey);
     if (seen.has(r.stakeKey)) throw invalid(`Recipient ${r.stakeKey} is listed twice.`, r.stakeKey);
     seen.add(r.stakeKey);
+    if (!isPayableAddress(r.address)) {
+      skipped.push({ stakeKey: r.stakeKey, reason: "unsupported-address" });
+      continue;
+    }
     queue.push(makePayment(r.stakeKey, r.address, BigInt(r.payout), false));
   }
-  if (!queue.length) throw new PayoutPlanError("NOTHING_TO_PAY", "Nothing to pay: every recipient is already paid or below the minimum.");
+  if (!queue.length) throw new PayoutPlanError("NOTHING_TO_PAY", "Nothing to pay: every recipient is already paid, below the minimum or at an address that can't be paid.");
 
   let devPayment: PreparedPayment | null = null;
   if (input.devFee) {
@@ -664,7 +734,7 @@ export const planPayout = (input: PlanPayoutParams): PayoutPlan => {
         const r = remaining[0];
         throw new PayoutPlanError(
           "RECIPIENT_TOO_LARGE",
-          `Recipient ${r.stakeKey} can't fit in one transaction with the inputs it needs (${one.size} bytes > ${ctx.sizeLimit}). Consolidate the wallet's UTxOs and try again.`,
+          `Recipient ${r.stakeKey} can't fit in one transaction with the inputs it needs (${one.size} bytes > ${ctx.sizeLimit}): the wallet's ADA sits in UTxOs that carry many other assets. Send ADA to this wallet as a plain ADA-only payment and try again.`,
           { stakeKey: r.stakeKey ?? undefined },
         );
       }
@@ -693,6 +763,7 @@ export const planPayout = (input: PlanPayoutParams): PayoutPlan => {
       cbor,
       txHash,
       size: built.size,
+      maxSignedSize: built.size + ctx.sizeMargin,
       fee: built.fee,
       recipients: payments
         .map((p, outputIndex) => ({ p, outputIndex }))
@@ -800,7 +871,8 @@ const verifyPlan = (
     const witnessSet = placeholderWitnessSet(witnessNeeds(planned.inputs));
     const size = signedSize(tx.body, witnessSet, TX_CODEC);
     if (size !== planned.size || size > ctx.sizeLimit) fail(`TX ${planned.index} size ${size} exceeds ${ctx.sizeLimit}`);
-    if (tx.body.fee < minFeeForSize(size + ctx.sizeMargin, params)) fail(`TX ${planned.index} fee is too low`);
+    const feeIssue = feeProblem({ fee: tx.body.fee, minFee: minFeeForSize(size + ctx.sizeMargin, params), dustToFee: planned.dustToFee }, params, ctx.changeFixedBytes);
+    if (feeIssue) fail(`TX ${planned.index} fee ${feeIssue}`);
     // Every output has exactly one role, checked by address and value: dev fee (TX 0, output 0),
     // a listed recipient, or change to the change address.
     const roles = new Map<number, PreparedPayment>();

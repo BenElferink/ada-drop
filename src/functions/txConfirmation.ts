@@ -7,7 +7,10 @@ export type TxConfirmationOptions = {
   timeoutMs?: number
   /** Between lookups while the TX isn't in a block yet (default 1 s). */
   pollMs?: number
-  /** After the TX is in a block, so the next TX of a chain can spend its change (default 30 s). */
+  /**
+   * Wait after the TX is in a block (default 0). The payout waits once before its next plan or
+   * retry instead (`runBatchedPayout`'s `chainSettleMs`), not after every TX.
+   */
   settleMs?: number
   /** Clock and wait, for tests. */
   now?: () => number
@@ -26,7 +29,7 @@ const isTransient = (status: number | undefined) => status === undefined || stat
  * - anything else (400, an unmarked 404 from a misrouted request, …) stops at once.
  */
 export const txConfirmation = async (txHash: string, options: TxConfirmationOptions = {}): Promise<Transaction> => {
-  const { timeoutMs = TX_CONFIRMATION_TIMEOUT_MS, pollMs = 1000, settleMs = 30_000, now = Date.now, wait = sleep } = options
+  const { timeoutMs = TX_CONFIRMATION_TIMEOUT_MS, pollMs = 1000, settleMs = 0, now = Date.now, wait = sleep } = options
   const deadline = now() + timeoutMs
   let lastError = ''
 
@@ -34,7 +37,6 @@ export const txConfirmation = async (txHash: string, options: TxConfirmationOpti
     try {
       const data = await requestWithRetry<Transaction>(`/api/transaction/${encodeURIComponent(txHash)}`)
       if (data.block) {
-        // let the next TX of the chain see this one's change
         if (settleMs > 0) await wait(settleMs)
         return data
       }

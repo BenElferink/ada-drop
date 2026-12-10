@@ -7,10 +7,10 @@ import * as Transaction from "@evolution-sdk/evolution/Transaction";
 import * as TransactionWitnessSet from "@evolution-sdk/evolution/TransactionWitnessSet";
 import { addressBytesToString, cip30UtxoToPlannerUtxo, cip30UtxosToPlannerUtxos, plannerUtxoToCip30Hex } from "./cip30Utxos";
 import { MAINNET_PROTOCOL_PARAMS as PP } from "./fixtures/mainnetProtocolParams";
-import { ada, baseAddress, byronLikeAddress, enterpriseAddress, makeKey, makeRecipients, nftUnit, policy, rng, utxo } from "./fixtures/plannerWallets";
+import { ada, baseAddress, byronAddressFor, byronLikeAddress, enterpriseAddress, makeKey, makeRecipients, nftUnit, policy, rng, utxo } from "./fixtures/plannerWallets";
 import { planPayout } from "./planPayout";
 import { attachWitnesses, isSignStop, pickWitnesses, supportsBulkSigning, walletErrorInfo } from "./signPlannedTxs";
-import { hexToBytes, txHashOfCbor } from "./txMeasure";
+import { SIZE_MARGIN_BYTES, hexToBytes, txHashOfCbor } from "./txMeasure";
 
 describe("CIP-30 UTxO conversion", () => {
   const r = rng(11);
@@ -62,13 +62,23 @@ describe("wallet errors", () => {
   it("stops on a decline or withdrawn access, falls back on anything else", () => {
     expect(isSignStop(walletErrorInfo({ code: 2, info: "x" }))).toBe(true);
     expect(isSignStop(walletErrorInfo({ code: -3, info: "x" }))).toBe(true);
-    expect(isSignStop(walletErrorInfo(new Error("user rejected the request")))).toBe(true);
+    expect(isSignStop(walletErrorInfo({ code: -4, info: "x" }))).toBe(true);
     expect(isSignStop(walletErrorInfo({ code: 1, info: "ProofGeneration" }))).toBe(false);
     expect(isSignStop(walletErrorInfo({ code: -2, info: "Internal" }))).toBe(false);
-    // A code decides; wording counts only without one, and a refused input isn't the user.
+  });
+
+  it("decides by the numeric code only, never the wording (#156)", () => {
     expect(isSignStop(walletErrorInfo({ code: 1, info: "Transaction rejected by user" }))).toBe(false);
-    expect(isSignStop(walletErrorInfo(new Error("Transaction rejected: unknown input")))).toBe(false);
-    expect(isSignStop(walletErrorInfo(new Error("User canceled")))).toBe(true);
+    expect(isSignStop(walletErrorInfo(new Error("user rejected the request")))).toBe(false);
+    expect(isSignStop(walletErrorInfo(new Error("User canceled")))).toBe(false);
+    expect(isSignStop(walletErrorInfo(Object.assign(new Error("Failed to sign"), { cause: { code: 2, info: "Declined" } })))).toBe(true);
+  });
+
+  it("names the innermost cause, whatever a wrapper's message says (#156)", () => {
+    const wrapped = Object.assign(new Error("Failed to sign: something"), { cause: new Error("Unknown input abc#0") });
+    expect(walletErrorInfo(wrapped).message).toBe("Unknown input abc#0");
+    const objectCause = Object.assign(new Error("Failed to sign"), { cause: { code: 3 } });
+    expect(walletErrorInfo(objectCause).message).toBe("Failed to sign");
   });
 
   it("detects CIP-103 and the namespaces Evolution also tries", () => {
@@ -85,8 +95,9 @@ describe("attaching witnesses", () => {
   const key = makeKey(r);
   const other = makeKey(r);
   const address = baseAddress(key, key, 0);
+  const chainCode = new Uint8Array(32).fill(5);
   const plan = planPayout({
-    utxos: [utxo(r, address, ada(500)), utxo(r, byronLikeAddress(r), ada(500))],
+    utxos: [utxo(r, address, ada(500)), utxo(r, byronAddressFor(other, chainCode), ada(500))],
     changeAddress: address,
     protocolParams: PP,
     recipients: makeRecipients(r, 300, () => 2_000_000, { networkId: 0 }),
@@ -104,7 +115,7 @@ describe("attaching witnesses", () => {
       new BootstrapWitness.BootstrapWitness({
         publicKey: other.vkey,
         signature: PrivateKey.sign(other.privateKey, hexToBytes(tx.txHash)),
-        chainCode: new Uint8Array(32),
+        chainCode,
         attributes: new Uint8Array([0xa0]),
       }),
     );
@@ -115,6 +126,22 @@ describe("attaching witnesses", () => {
     expect(picked.vkeyWitnesses ?? []).toHaveLength(tx.witnesses.vkey);
     expect(picked.bootstrapWitnesses ?? []).toHaveLength(tx.witnesses.bootstrap);
 
+    // A bootstrap witness by a key that isn't the address's root doesn't count, even signed over this TX (#156).
+    const wrongRoot = bootstrap.map(
+      () =>
+        new BootstrapWitness.BootstrapWitness({
+          publicKey: key.vkey,
+          signature: PrivateKey.sign(key.privateKey, hexToBytes(tx.txHash)),
+          chainCode,
+          attributes: new Uint8Array([0xa0]),
+        }),
+    );
+    const wrongRootSet = TransactionWitnessSet.toCBORHex(new TransactionWitnessSet.TransactionWitnessSet({ vkeyWitnesses: [sign(key)], bootstrapWitnesses: wrongRoot }));
+    expect(pickWitnesses(tx, wrongRootSet)).toBeNull();
+    // Same key, another chain code: another root.
+    const otherChain = bootstrap.map((b) => new BootstrapWitness.BootstrapWitness({ ...b, chainCode: new Uint8Array(32).fill(6) }));
+    expect(pickWitnesses(tx, TransactionWitnessSet.toCBORHex(new TransactionWitnessSet.TransactionWitnessSet({ vkeyWitnesses: [sign(key)], bootstrapWitnesses: otherChain })))).toBeNull();
+
     // A bootstrap witness whose signature isn't over this TX doesn't count.
     if (bootstrap.length) {
       const forged = bootstrap.map((b) => new BootstrapWitness.BootstrapWitness({ ...b, signature: Ed25519Signature.fromBytes(new Uint8Array(64).fill(7)) }));
@@ -124,7 +151,7 @@ describe("attaching witnesses", () => {
 
     const missing = TransactionWitnessSet.toCBORHex(TransactionWitnessSet.fromVKeyWitnesses([sign(other)]));
     expect(pickWitnesses(tx, missing)).toBeNull();
-    const vkeyTx = plan.txs.find((t) => t.witnesses.vkey > 0)!;
+    const vkeyTx = plan.txs.find((t) => t.witnesses.vkey > 0 && t.witnesses.bootstrap === 0)!;
     expect(pickWitnesses(vkeyTx, missing)).toBeNull();
     // The right key, but signed over another TX of the chain (a misordered CIP-103 answer).
     const elsewhere = plan.txs.find((t) => t.txHash !== vkeyTx.txHash)!;
@@ -139,5 +166,17 @@ describe("attaching witnesses", () => {
     expect(decoded.witnessSet.vkeyWitnesses ?? []).toHaveLength(tx.witnesses.vkey);
     expect(decoded.witnessSet.bootstrapWitnesses ?? []).toHaveLength(tx.witnesses.bootstrap);
     expect(tx.witnesses.bootstrap).toBeGreaterThan(0);
+  });
+
+  it("refuses a signed TX bigger than its fee pays for (#156)", () => {
+    const vkeyTx = plan.txs.find((t) => t.witnesses.vkey > 0 && t.witnesses.bootstrap === 0)!;
+    const extra = Array.from({ length: 20 }, () => signFor(vkeyTx, makeKey(r)));
+    const bloated = new TransactionWitnessSet.TransactionWitnessSet({ vkeyWitnesses: [signFor(vkeyTx, key), ...extra] });
+    expect(() => attachWitnesses(vkeyTx, bloated)).toThrow(/its fee covers/);
+    // The limit is the plan's own: size plus the margin it was planned with.
+    expect(vkeyTx.maxSignedSize).toBe(vkeyTx.size + SIZE_MARGIN_BYTES);
+    const witnesses = TransactionWitnessSet.fromVKeyWitnesses([signFor(vkeyTx, key)]);
+    expect(txHashOfCbor(attachWitnesses(vkeyTx, witnesses))).toBe(vkeyTx.txHash);
+    expect(() => attachWitnesses({ ...vkeyTx, maxSignedSize: vkeyTx.size - 1 }, witnesses)).toThrow(/its fee covers/);
   });
 });

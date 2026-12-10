@@ -9,7 +9,7 @@ import * as TxOut from "@evolution-sdk/evolution/TxOut";
 import * as VKey from "@evolution-sdk/evolution/VKey";
 import type { PayoutRecipient, StakeKey } from "@/@types";
 import { MIN_LOVELACES_PER_WALLET } from "@/constants/common";
-import { buildPayoutTx, planPayout, preparePlan } from "./planPayout";
+import { buildPayoutTx, feeProblem, isPayableAddress, planPayout, preparePlan } from "./planPayout";
 import { PayoutPlanError, type PayoutPlan, type PlanPayoutParams, type PlannerAssets, type PlannerUtxo } from "./planTypes";
 import {
   SIZE_MARGIN_BYTES,
@@ -760,5 +760,96 @@ describe("size table", () => {
       console.info(["| Wallet shape | Recipients | TXs | Signed sizes (bytes) | Max / maxTxSize | Max vkey witnesses | Inputs |", "|---|---|---|---|---|---|---|", ...sizeRows].join("\n"));
     }
     expect(true).toBe(true);
+  });
+});
+
+describe("planPayout: parameters, fees, recipients and input choice (#156)", { timeout: 60_000 }, () => {
+  const r = rng(156);
+  const w = walletWithKeys(r, 1);
+  const base = (over: Partial<PlanPayoutParams> = {}): PlanPayoutParams => ({
+    utxos: [utxo(r, w.address(0), ada(100))],
+    changeAddress: w.address(0),
+    protocolParams: PP,
+    recipients: makeRecipients(r, 3, () => 2_000_000),
+    tokenUnit: "lovelace",
+    ...over,
+  });
+  const thrown = (fn: () => unknown) => {
+    try {
+      fn();
+    } catch (error) {
+      return error as PayoutPlanError;
+    }
+    throw new Error("expected a PayoutPlanError");
+  };
+  const scriptAddress = Address.toBech32(new Address.Address({ networkId: 1, paymentCredential: Credential.makeScriptHash(new Uint8Array(28).fill(9)) }));
+
+  it("refuses protocol parameters no Cardano network has used (a bad chain API answer), before building", () => {
+    const bad: Partial<typeof PP>[] = [
+      { maxTxSize: 2_000 },
+      { maxTxSize: 4_000_000 },
+      { maxValueSize: 200 },
+      { minFeeA: 44_000 },
+      { minFeeB: 50_000_000 },
+      { coinsPerUtxoByte: 4_310_000n },
+    ];
+    for (const over of bad) {
+      const error = thrown(() => planPayout(base({ protocolParams: { ...PP, ...over } })));
+      expect(error.code, JSON.stringify(over, (_, v) => (typeof v === "bigint" ? `${v}` : v))).toBe("INVALID_INPUT");
+      expect(error.message).toMatch(/looks wrong/);
+    }
+    expect(planPayout(base()).txs).toHaveLength(1);
+  });
+
+  it("a TX fee is bounded both ways: at least the minimum, at most minimum + dust + a few bytes, and no change-sized dust burnt", () => {
+    const changeBytes = 67;
+    const minFee = 200_000n;
+    const slack = BigInt(PP.minFeeA) * 128n;
+    expect(feeProblem({ fee: minFee, minFee, dustToFee: 0n }, PP, changeBytes)).toBeNull();
+    expect(feeProblem({ fee: minFee + 500_000n + slack, minFee, dustToFee: 500_000n }, PP, changeBytes)).toBeNull();
+    expect(feeProblem({ fee: minFee - 1n, minFee, dustToFee: 0n }, PP, changeBytes)).toMatch(/too low/);
+    expect(feeProblem({ fee: minFee + slack + 1n, minFee, dustToFee: 0n }, PP, changeBytes)).toMatch(/above what it needs/);
+    expect(feeProblem({ fee: minFee + ada(2), minFee, dustToFee: ada(2) }, PP, changeBytes)).toMatch(/could be change/);
+    // Every TX a real plan builds is inside the bounds (verifyPlan checks each one).
+    const plan = planPayout(base({ utxos: Array.from({ length: 50 }, () => utxo(r, w.address(0), ada(3))), recipients: makeRecipients(r, 40, () => 2_000_000) }));
+    expect(plan.txs.length).toBeGreaterThan(0);
+  });
+
+  it("leaves out recipients at a Byron or script-payment address (unsupported-address) and pays the rest", () => {
+    const recipients = makeRecipients(r, 4, () => 2_000_000);
+    recipients[0].address = byronLikeAddress(r);
+    recipients[1].address = scriptAddress;
+    expect([isPayableAddress(recipients[0].address), isPayableAddress(recipients[1].address), isPayableAddress(recipients[2].address)]).toEqual([false, false, true]);
+    const plan = planPayout(base({ recipients }));
+    expect(plan.skipped).toEqual([
+      { stakeKey: recipients[0].stakeKey, reason: "unsupported-address" },
+      { stakeKey: recipients[1].stakeKey, reason: "unsupported-address" },
+    ]);
+    expect(plan.txs.flatMap((t) => t.recipients.map((x) => x.stakeKey))).toEqual([recipients[2].stakeKey, recipients[3].stakeKey]);
+    expect(thrown(() => planPayout(base({ recipients: recipients.slice(0, 2) }))).code).toBe("NOTHING_TO_PAY");
+  });
+
+  it("spends an ADA-only UTxO before an NFT-heavy one that frees more ADA but costs far more bytes", () => {
+    const pol = policy(r);
+    const nfts: PlannerAssets = {};
+    for (let i = 0; i < 30; i += 1) nfts[nftUnit(r, pol)] = 1n;
+    const heavy = utxo(r, w.address(0), ada(60), nfts);
+    const plain = utxo(r, w.address(0), ada(8));
+    const plan = planPayout(base({ utxos: [heavy, plain], recipients: makeRecipients(r, 1, () => 3_000_000) }));
+    expect(plan.txs[0].inputs).toEqual([plain]);
+  });
+
+  it("a wallet with enough plain ADA isn't refused as RECIPIENT_TOO_LARGE because its NFT-heavy UTxOs hold more ADA each", () => {
+    const utxos: PlannerUtxo[] = [];
+    for (let i = 0; i < 20; i += 1) {
+      const pol = policy(r);
+      const assets: PlannerAssets = {};
+      for (let j = 0; j < 60; j += 1) assets[nftUnit(r, pol)] = 1n;
+      utxos.push(utxo(r, w.address(0), ada(60), assets));
+    }
+    for (let i = 0; i < 25; i += 1) utxos.push(utxo(r, w.address(0), ada(50)));
+    const plan = planPayout(base({ utxos, recipients: makeRecipients(r, 1, () => 1_100_000_000) }));
+    expect(plan.txs).toHaveLength(1);
+    expect(plan.txs[0].inputs.every((u) => !Object.keys(u.assets).length)).toBe(true);
   });
 });

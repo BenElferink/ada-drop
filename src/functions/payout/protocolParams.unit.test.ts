@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchChain, fetchIsTxOnChain, fetchUtxoSpentState } from "./protocolParams";
+import { fetchChain, fetchIsTxOnChain, fetchProtocolParams, fetchUtxoSpentState } from "./protocolParams";
 
 const HASH = "ab".repeat(32);
 const respond = (status: number, body: unknown = "", headers: Record<string, string> = {}) =>
@@ -74,5 +74,16 @@ describe("chain lookups under a rate limit (#156)", () => {
     await fetchChain(`/api/transaction/${HASH}`, async (ms) => void zero.push(ms));
     expect(zero.length).toBeGreaterThan(0);
     expect(zero.every((ms) => ms === 5_000)).toBe(true);
+  });
+});
+
+describe("protocol parameters (#156)", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("are read fresh for every plan (never from the browser cache), with the max block size", async () => {
+    const answer = respond(200, { maxTxSize: 16384, maxValueSize: 5000, minFeeA: 44, minFeeB: 155381, coinsPerUtxoByte: "4310", maxBlockBodySize: 90112 });
+    vi.stubGlobal("fetch", answer);
+    await expect(fetchProtocolParams()).resolves.toMatchObject({ maxTxSize: 16384, coinsPerUtxoByte: 4310n, maxBlockBodySize: 90112 });
+    expect(answer.mock.calls[0][1]).toMatchObject({ cache: "no-store" });
   });
 });

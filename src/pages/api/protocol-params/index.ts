@@ -12,8 +12,9 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<ProtocolParamsR
 
   try {
     const params = await blockfrost.epochsLatestParameters()
-    // Parameters change at most once per epoch; a short cache keeps them fresh enough.
-    res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600')
+    // Never cached: right after an epoch boundary, old parameters can price a TX below the new
+    // minimum fee and the node rejects it. One read per plan is cheap.
+    res.setHeader('Cache-Control', 'no-store')
     return res.status(200).json(toProtocolParamsResponse(params))
   } catch (error) {
     console.error(error)

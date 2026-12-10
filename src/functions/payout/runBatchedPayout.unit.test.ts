@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
+import * as Address from "@evolution-sdk/evolution/Address";
+import * as Credential from "@evolution-sdk/evolution/Credential";
 import type { PayoutRecipient, StakeKey } from "@/@types";
 import { MAINNET_PROTOCOL_PARAMS as PP } from "./fixtures/mainnetProtocolParams";
 import { createMockLedger, testWallet, type MockWalletOptions } from "./fixtures/mockCip30Ledger";
-import { ada, makeRecipients, nftUnit, policy, rng } from "./fixtures/plannerWallets";
+import { ada, byronLikeAddress, makeRecipients, nftUnit, policy, rng } from "./fixtures/plannerWallets";
 import type { PlannerAssets } from "./planTypes";
 import { DEFAULT_EXPIRY_GRACE_MS, DEFAULT_TTL_SECONDS, getUnpaidRecipients, runBatchedPayout } from "./runBatchedPayout";
 import type { BatchSubmittedInfo, RunBatchedPayoutParams, UnresolvedPayoutTx } from "./types";
@@ -857,5 +859,160 @@ describe("runBatchedPayout: review fixes (#156)", { timeout: 60_000 }, () => {
     expect(second.ended).toBe(true);
     expect(ledger.paidTo(dev.address)).toHaveLength(1);
     expectPaidExactlyOnce(ledger, recipients, "lovelace");
+  });
+});
+
+describe("runBatchedPayout: batching and chaining (#156)", { timeout: 60_000 }, () => {
+  /** Records every wait the runner asks for. */
+  const waits = () => {
+    const calls: number[] = [];
+    return { calls, wait: async (ms: number) => void calls.push(ms) };
+  };
+
+  it("a wallet that takes at most N TXs per signTxs call (-1 InvalidRequest): the chain is signed in halves, still in bulk", async () => {
+    const recipients = lovelaceRecipients(600);
+    const { ledger, run } = setup({ recipients, wallet: { bulkLimit: 2 } });
+    const result = await run();
+    expect(result.error).toBeUndefined();
+    expect(result.ended).toBe(true);
+    expect(result.txHashes.length).toBeGreaterThanOrEqual(3);
+    expect(ledger.signCalls.every((c) => c.kind === "bulk")).toBe(true);
+    expect(ledger.signCalls[0].txs).toBe(result.txHashes.length);
+    expect(result.signing.sequentialFallback).toBe(false);
+    expect(result.signing.maxTxsPerApproval).toBe(2);
+    expectPaidExactlyOnce(ledger, recipients, "lovelace");
+  });
+
+  it("the user declines TX k after approving TXs 0..k-1: those are sent and recorded, then the run stops with no other prompt", async () => {
+    const recipients = lovelaceRecipients(600);
+    const { ledger, run } = setup({ recipients, wallet: { cip103: false, decline: (call) => call === 3 } });
+    const result = await run();
+    expect(result.errorCode).toBe("USER_DECLINED");
+    expect(ledger.signCalls).toHaveLength(3);
+    expect(ledger.blocks).toHaveLength(2);
+    expect(result.txHashes).toEqual(ledger.blocks.map((b) => b.hash));
+    expect(result.unresolvedTxs).toEqual([]);
+    expect(result.ended).toBe(false);
+    expect(result.paidRecipients.length).toBeGreaterThan(0);
+    for (const p of result.paidRecipients) expect(ledger.paidTo(recipients.find((x) => x.stakeKey === p.stakeKey)!.address)).toHaveLength(1);
+  });
+
+  it("never more unconfirmed bytes in flight than about two blocks (the node's mempool): the oldest is confirmed first", async () => {
+    const recipients = lovelaceRecipients(600);
+    const { ledger, run } = setup({ recipients, params: { getProtocolParams: async () => ({ ...PP, maxBlockBodySize: PP.maxTxSize }) } });
+    const result = await run();
+    expect(result.error).toBeUndefined();
+    expect(result.ended).toBe(true);
+    expect(result.txHashes.length).toBeGreaterThanOrEqual(3);
+    // Walk the events: submits add a TX in flight, the runner's confirmations take it out.
+    const inFlight = new Set<string>();
+    let most = 0;
+    for (const e of ledger.events) {
+      if (e.startsWith("submit:")) inFlight.add(e.slice(7));
+      if (e.startsWith("confirm:")) inFlight.delete(e.slice(8));
+      most = Math.max(most, inFlight.size);
+    }
+    expect(most).toBeLessThanOrEqual(2);
+    expectPaidExactlyOnce(ledger, recipients, "lovelace");
+  });
+
+  it("after a confirmation the run waits once for the chain to settle before planning again, not after every TX", async () => {
+    const recipients = lovelaceRecipients(600);
+    const happy = setup({ recipients });
+    const w1 = waits();
+    expect((await happy.run({ wait: w1.wait, chainSettleMs: 30_000 })).ended).toBe(true);
+    expect(w1.calls.filter((ms) => ms === 30_000)).toHaveLength(0);
+
+    // One UTxO, a wallet that can't sign chained inputs: one plan per TX, each after a settle.
+    const { ledger, run } = setup({ recipients: lovelaceRecipients(900), shapes: [{ lovelace: ada(2_000) }], wallet: { unknownInputs: "omit" } });
+    const w2 = waits();
+    const result = await run({ wait: w2.wait, chainSettleMs: 30_000 });
+    expect(result.ended).toBe(true);
+    const plans = ledger.signCalls.length;
+    expect(plans).toBeGreaterThanOrEqual(3);
+    expect(w2.calls.filter((ms) => ms === 30_000)).toHaveLength(plans - 1);
+  });
+
+  it("a wallet slow to list the change this run confirmed: waits for it (bounded), then plans with the known change anyway", async () => {
+    const recipients = lovelaceRecipients(500);
+    // Lists the new change only from its 4th getUtxos call on.
+    const late = setup({ recipients, shapes: [{ lovelace: ada(2_000) }], wallet: { unknownInputs: "omit", hideNewOutputs: (call) => call <= 3 } });
+    const w1 = waits();
+    const lateResult = await late.run({ wait: w1.wait, changeWaitMs: 60_000, changePollMs: 5_000 });
+    expect(lateResult.error).toBeUndefined();
+    expect(lateResult.ended).toBe(true);
+    expect(w1.calls.filter((ms) => ms === 5_000)).toHaveLength(2);
+    expectPaidExactlyOnce(late.ledger, recipients, "lovelace");
+
+    // Never lists it: after 60 s the run plans with the change it knows was confirmed.
+    const never = setup({ recipients, shapes: [{ lovelace: ada(2_000) }], wallet: { unknownInputs: "omit", hideNewOutputs: () => true } });
+    const w2 = waits();
+    const neverResult = await never.run({ wait: w2.wait, changeWaitMs: 60_000, changePollMs: 5_000 });
+    expect(neverResult.error).toBeUndefined();
+    expect(neverResult.ended).toBe(true);
+    const rounds = never.ledger.signCalls.length - 1;
+    expect(w2.calls.filter((ms) => ms === 5_000)).toHaveLength(rounds * 12);
+    expectPaidExactlyOnce(never.ledger, recipients, "lovelace");
+  });
+
+  it("refuses settings that would loop forever: a TTL inside the send margin, a zero change poll", async () => {
+    const { ledger, run } = setup({ recipients: lovelaceRecipients(10) });
+    expect((await run({ ttlSeconds: 60 })).errorCode).toBe("INVALID_INPUT");
+    expect((await run({ changeWaitMs: 60_000, changePollMs: 0 })).errorCode).toBe("INVALID_INPUT");
+    expect(ledger.signCalls).toHaveLength(0);
+  });
+
+  it("recipients at a Byron or script-payment address are listed as unpayable; the rest are paid and the run ends", async () => {
+    const recipients = lovelaceRecipients(10);
+    recipients[0].address = byronLikeAddress(rng(5));
+    recipients[1].address = Address.toBech32(new Address.Address({ networkId: 0, paymentCredential: Credential.makeScriptHash(new Uint8Array(28).fill(3)) }));
+    const { ledger, run } = setup({ recipients });
+    const result = await run();
+    expect(result.error).toBeUndefined();
+    expect(result.ended).toBe(true);
+    expect(result.unpayableRecipients).toEqual([recipients[0].stakeKey, recipients[1].stakeKey]);
+    expect(result.paidRecipients.map((p) => p.stakeKey)).toEqual(recipients.slice(2).map((r) => r.stakeKey));
+    for (const r of recipients.slice(0, 2)) expect(ledger.paidTo(r.address)).toHaveLength(0);
+  });
+});
+
+describe("runBatchedPayout: the service-fee wallet on the list (#156)", { timeout: 60_000 }, () => {
+  const devOf = (row: PayoutRecipient) => ({ stakeKey: row.stakeKey, address: row.address, lovelace: 5_000_000 });
+
+  for (const tokenId of ["lovelace", TOKEN]) {
+    for (const where of ["TX 0", "a later TX"] as const) {
+      it(`${tokenId === "lovelace" ? "ADA" : "token"} payout, its payout in ${where}: it gets both its payout and the fee, as separate outputs`, async () => {
+        const recipients = tokenId === "lovelace" ? lovelaceRecipients(600) : makeRecipients(rng(2), 400, () => 1_000, { networkId: 0 });
+        const row = where === "TX 0" ? recipients[0] : recipients[recipients.length - 1];
+        const dev = devOf(row);
+        const { ledger, run } = setup({ recipients, tokenId, params: { devFee: dev } });
+        const result = await run();
+        expect(result.error).toBeUndefined();
+        expect(result.ended).toBe(true);
+        expect(result.devFeePaid).toBe(true);
+        expect(result.paidRecipients.some((p) => p.stakeKey === row.stakeKey)).toBe(true);
+        const outs = ledger.paidTo(dev.address);
+        expect(outs).toHaveLength(2);
+        const fee = outs.find((o) => !Object.keys(o.assets).length && o.lovelace === BigInt(dev.lovelace))!;
+        expect(fee.txHash).toBe(result.txHashes[0]);
+        const payout = outs.find((o) => o !== fee)!;
+        if (tokenId === "lovelace") expect(payout.lovelace).toBe(BigInt(row.payout));
+        else expect(payout.assets[tokenId]).toBe(BigInt(row.payout));
+        expect(payout.txHash === result.txHashes[0]).toBe(where === "TX 0");
+        expect(result.txHashes.length).toBeGreaterThan(1);
+      });
+    }
+  }
+
+  it("resume where the fee was already paid: its payout is sent, the fee isn't sent again", async () => {
+    const recipients = lovelaceRecipients(20);
+    const row = recipients[3];
+    const dev = devOf(row);
+    const { ledger, run } = setup({ recipients, params: { devFee: dev, devFeePaid: true } });
+    const result = await run();
+    expect(result.ended).toBe(true);
+    const outs = ledger.paidTo(dev.address);
+    expect(outs).toHaveLength(1);
+    expect(outs[0].lovelace).toBe(BigInt(row.payout));
   });
 });
