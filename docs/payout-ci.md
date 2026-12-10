@@ -1,7 +1,7 @@
 # Payout CI (Cardano preprod)
 
-Live regression coverage for ADA Drop payouts: the size-measured planner (`planPayout`, #64) and
-`runBatchedPayout` (#146), which gets a whole planned chain signed in one wallet approval
+Live regression coverage for ADA Drop payouts: the size-measured planner (`planPayout`, [#64](https://github.com/BenElferink/ada-drop/issues/64)) and
+`runBatchedPayout` ([#146](https://github.com/BenElferink/ada-drop/issues/146)), which gets a whole planned chain signed in one wallet approval
 (CIP-103 `signTxs`) and falls back to one `signTx` per TX when it must.
 
 ## What runs where
@@ -78,7 +78,7 @@ case where spending one input forces the planner to split change. The fixture su
 and splits only what is missing, so after the first run it is three reads and no TX. The first run
 spends about 300 tADA moved to the fixture (kept there) plus a few tADA of fees, in ~10 chained TXs.
 It is run by `npm run test:payout:testnet` (`preprodFixture.testnet.test.ts`), and the fully packed
-payout tests (#146) pay from it.
+payout tests ([#146](https://github.com/BenElferink/ada-drop/issues/146)) pay from it.
 
 ## Chain provider
 

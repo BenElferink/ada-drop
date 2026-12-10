@@ -11,9 +11,6 @@ export type PoolId = string
 export type DrepId = string
 export type TransactionId = string
 
-export type OnScrollParams = { isTop: boolean; isBottom: boolean; clientHeight: number; scrollHeight: number; scrollTop: number }
-export type OnScroll = (params: OnScrollParams) => void
-
 export interface FormRef<T = any> {
   getData: () => T
   validate: () => Promise<boolean>
@@ -51,8 +48,4 @@ export interface SnapshotProgressCounts {
   pool?: ProgressCounts
   drep?: ProgressCounts
   delegator?: ProgressCounts
-}
-
-export interface PayoutProgressCounts {
-  batch?: ProgressCounts
 }
