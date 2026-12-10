@@ -14,8 +14,8 @@ export enum AmountType {
  */
 export const hasDecimalComma = (text: string) => /,(?!\d{3}(?!\d))/.test(text)
 
-/** What the amount field accepts: commas and a `%` are ignored, as before. */
-export const cleanAmountText = (text: string) => text.replace('%', '').replaceAll(',', '')
+/** What the amount field accepts: commas and `%` signs are ignored, wherever they are. */
+export const cleanAmountText = (text: string) => text.replaceAll('%', '').replaceAll(',', '')
 
 /** A percent is read to 0.01%: 12.5% is 1250 hundredths of a percent, 100% is 10,000. */
 export const PERCENT_DECIMALS = 2

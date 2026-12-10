@@ -93,6 +93,10 @@ describe('#133 percent text', () => {
     expect(percentText('150')).toBe('100')
     expect(percentText('-5')).toBe('0')
     expect(percentText('29%')).toBe('29')
+    // every `%` is ignored like every comma (code scanning 23); `25%%` used to read as not a number
+    expect(percentText('25%%')).toBe('25')
+    expect(toTokenAmount('25%%', AmountType.Percent, 0, 1000)).toEqual(toTokenAmount('25', AmountType.Percent, 0, 1000))
+    expect(toTokenAmount('1,000%%', AmountType.Fixed, 0, 5000)).toEqual(toTokenAmount('1000', AmountType.Fixed, 0, 5000))
   })
 
   it('a fixed amount is shown as a percent to 0.01% on switching', () => {
