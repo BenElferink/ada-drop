@@ -300,7 +300,7 @@ describe('history queue, without a chain (#178)', () => {
     let payer = 'stake_test1first'
     let airdropId: string | null = null
     const ids = ['air-first', 'air-second']
-    const record = vi.fn(async () => undefined)
+    const record = vi.fn(async (_target: { id: string }, _txHash: string) => undefined)
     const q = createHistoryQueue(
       { tokenId: 'lovelace', method: 'custom', batches: [], save: () => undefined, payer: () => payer, airdropId: () => airdropId, setAirdropId: (id) => (airdropId = id) },
       { record, completeRecord: vi.fn(async () => undefined), tokenFor: () => TOKEN, newId: () => ids.shift()! },
