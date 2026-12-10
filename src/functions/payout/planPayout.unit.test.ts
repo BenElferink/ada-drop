@@ -514,6 +514,22 @@ describe("planPayout errors and rules", { timeout: 60_000 }, () => {
     expect(plan.txs[0].inputs).toEqual([utxos[2]]);
   });
 
+  it("requiredInputs: TX 0 spends every one of them, even when the wallet doesn't list them (#156)", () => {
+    const big = utxo(r, w.address(0), ada(1000));
+    const small = utxo(r, w.address(0), ada(5));
+    // Alone, the planner would take only the big UTxO.
+    expect(planPayout(base({ utxos: [big, small] })).txs[0].inputs).toEqual([big]);
+    const plan = planPayout(base({ utxos: [big], requiredInputs: [small] }));
+    expect(plan.txs[0].inputs.map((u) => `${u.txHash}#${u.outputIndex}`)).toContain(`${small.txHash}#${small.outputIndex}`);
+    const both = planPayout(base({ utxos: [big, small], requiredInputs: [small, big] }));
+    expect(both.txs[0].inputs).toHaveLength(2);
+  });
+
+  it("requiredInputs the wallet can't spend (reference script) are refused (#156)", () => {
+    const refScript = { ...utxo(r, w.address(0), ada(10)), hasScriptRef: true };
+    expect(code(() => planPayout(base({ requiredInputs: [refScript] })))).toMatchObject({ code: "INVALID_INPUT" });
+  });
+
   it("measures a bootstrap witness for Byron inputs", () => {
     const byron = byronLikeAddress(r);
     const utxos = [utxo(r, byron, ada(100))];

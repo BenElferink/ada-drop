@@ -31,9 +31,13 @@ export type DevFee = {
 };
 
 /**
- * A TX whose submit errored and that wasn't seen on chain. It may still land until it expires, so
- * its recipients are not planned again before then. Plain data: the caller keeps it (across a
- * reload too) and passes it back as `unresolvedTxs`.
+ * A TX that was handed to the wallet but isn't known to be in a block: its submit errored, or its
+ * confirmation failed or timed out (with every TX sent after it). It may still land until it
+ * expires, so its recipients are not planned again before then. Plain data: the caller keeps it
+ * (across a reload too) and passes it back as `unresolvedTxs`.
+ *
+ * `onBeforeSubmit` hands the caller this same form before every submit, so a reload mid-submit
+ * can restore it without reading the TX's outputs.
  */
 export type UnresolvedPayoutTx = {
   txHash: string;
@@ -47,6 +51,32 @@ export type UnresolvedPayoutTx = {
   /** Local-clock estimate of when `ttlSlot` passes (display, and entries without `ttlSlot`). */
   expiresAt: number;
 };
+
+/**
+ * Thrown (or rejected) by `wallet.submitTx` or `onBeforeSubmit` when the TX was certainly not
+ * handed to the network, e.g. the caller couldn't save its progress first. The run stops with
+ * `NOT_SUBMITTED` and the TX is neither retried nor kept as unresolved.
+ */
+export type NotSubmittedError = Error & { notSubmitted: true };
+
+/** Whether `error` (or an error in its `cause` chain) says the TX never left the page. */
+export const isNotSubmittedError = (error: unknown): boolean => {
+  let current: unknown = error;
+  for (let depth = 0; current != null && typeof current === "object" && depth < 6; depth += 1) {
+    if ((current as { notSubmitted?: unknown }).notSubmitted === true) return true;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return false;
+};
+
+/** Where an input of an unresolved TX stands on chain. */
+export type UtxoSpentState =
+  /** In a block and unspent: the TX that spends it hasn't landed. */
+  | { status: "unspent" }
+  /** Spent by `by` (the unresolved TX itself when it landed). */
+  | { status: "spent"; by: string }
+  /** The TX that creates it isn't in a block (an unconfirmed parent's change). */
+  | { status: "no-output" };
 
 export type BatchSubmittedInfo = {
   txHash: string;
@@ -96,9 +126,24 @@ export type RunBatchedPayoutParams = {
   settleMs?: number;
   /** Poll interval while watching (default 10 s). */
   settlePollMs?: number;
+  /**
+   * Where an input (`txHash#index`) of an expired unresolved TX stands, checked before the TX is
+   * dropped: an unspent input proves it never landed. Default: `GET /api/utxo/<ref>`.
+   */
+  getUtxoSpentState?: (ref: string) => Promise<UtxoSpentState>;
   /** Waits between polls (tests). */
   wait?: (ms: number) => Promise<unknown>;
+  /**
+   * Resolves once the TX is in a block. A rejection (failure or timeout) leaves its fate unknown:
+   * it and every TX sent after it go to `unresolvedTxs`, and their recipients count as unpaid.
+   */
   confirmTx: (txHash: string) => Promise<void>;
+  /**
+   * Called before every `submitTx`, with the TX in the form `unresolvedTxs` takes (stake keys,
+   * inputs, `ttlSlot`). Persist it here: if the page reloads mid-submit, pass it back as an
+   * unresolved TX. A throw stops the run with `NOT_SUBMITTED` before the wallet is called.
+   */
+  onBeforeSubmit?: (tx: UnresolvedPayoutTx) => void | Promise<void>;
   onBatchSubmitted?: (info: BatchSubmittedInfo) => void | Promise<void>;
   onStatus?: (info: {
     title: string;
@@ -115,7 +160,10 @@ export type RunBatchedPayoutParams = {
  * - `SUBMIT_FAILED`: the wallet couldn't submit a TX, or an unresolved TX may still land; see
  *   `unresolvedTxs`
  * - `WALLET_ERROR`: reading UTxOs or the change address failed
- * - `CHAIN_ERROR`: protocol parameters or a confirmation failed
+ * - `CHAIN_ERROR`: protocol parameters or a confirmation failed (an unconfirmed TX is returned in
+ *   `unresolvedTxs`)
+ * - `NOT_SUBMITTED`: a TX was certainly not sent (`onBeforeSubmit` threw, or the wallet's submit
+ *   threw a `NotSubmittedError`). Nothing about it needs checking: fix the cause and run again
  */
 export type PayoutErrorCode =
   | PayoutPlanErrorCode
@@ -123,7 +171,8 @@ export type PayoutErrorCode =
   | "SIGN_FAILED"
   | "SUBMIT_FAILED"
   | "WALLET_ERROR"
-  | "CHAIN_ERROR";
+  | "CHAIN_ERROR"
+  | "NOT_SUBMITTED";
 
 export type SigningStats = {
   /** CIP-103 `signTxs` calls (each covered a whole planned chain). */
@@ -137,6 +186,7 @@ export type SigningStats = {
 };
 
 export type RunBatchedPayoutResult = {
+  /** Every recipient is paid and confirmed, and no TX is unresolved. */
   ended: boolean;
   txHashes: string[];
   recipients: PayoutRecipient[];

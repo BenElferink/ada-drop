@@ -1,4 +1,5 @@
 import type { PlannerProtocolParams } from "./planTypes";
+import type { UtxoSpentState } from "./types";
 
 /** JSON shape of `GET /api/protocol-params` (bigints as decimal strings). */
 export type ProtocolParamsResponse = {
@@ -66,11 +67,33 @@ export const fetchTipSlot = async (): Promise<number> => {
   return slot;
 };
 
-/** Browser default for `isTxOnChain`: the app's transaction route (404 = not in a block yet). */
+/** Same as the server's `CHAIN_NOT_FOUND_HEADER` (kept here so this module stays client-safe). */
+const CHAIN_NOT_FOUND_HEADER = "X-Chain-Not-Found";
+
+/**
+ * A 404 our route marked as the chain API's own "not found". Any other 404 (a misrouted request, a
+ * missing route) proves nothing, so it's an error, never "not on chain".
+ */
+const isChainNotFoundResponse = (res: Response) => res.status === 404 && res.headers.get(CHAIN_NOT_FOUND_HEADER) === "1";
+
+/** Browser default for `isTxOnChain`: the app's transaction route, uncached. */
 export const fetchIsTxOnChain = async (txHash: string): Promise<boolean> => {
-  const res = await fetch(`/api/transaction/${encodeURIComponent(txHash)}`);
-  if (res.status === 404) return false;
+  const res = await fetch(`/api/transaction/${encodeURIComponent(txHash)}`, { cache: "no-store" });
+  if (isChainNotFoundResponse(res)) return false;
   if (!res.ok) throw new Error(`Could not look up transaction ${txHash} (${res.status})`);
   const data = (await res.json()) as { block?: string | null };
   return !!data.block;
+};
+
+/** Browser default for `getUtxoSpentState`: `GET /api/utxo/<tx hash>/<index>`, uncached. */
+export const fetchUtxoSpentState = async (ref: string): Promise<UtxoSpentState> => {
+  const match = /^([0-9a-f]{64})#(\d+)$/.exec(ref);
+  if (!match) throw new Error(`Not a UTxO reference: ${ref}`);
+  const res = await fetch(`/api/utxo/${match[1]}/${match[2]}`, { cache: "no-store" });
+  if (isChainNotFoundResponse(res)) return { status: "no-output" };
+  if (!res.ok) throw new Error(`Could not look up UTxO ${ref} (${res.status})`);
+  const { spentBy } = (await res.json()) as { spentBy?: unknown };
+  if (spentBy === null) return { status: "unspent" };
+  if (typeof spentBy === "string" && /^[0-9a-f]{64}$/.test(spentBy)) return { status: "spent", by: spentBy };
+  throw new Error(`The UTxO lookup for ${ref} gave no answer`);
 };

@@ -45,6 +45,11 @@ export type PlanPayoutParams = {
   ttl?: bigint;
   /** Bytes kept free below `maxTxSize` (default `SIZE_MARGIN_BYTES`). */
   sizeMarginBytes?: number;
+  /**
+   * UTxOs the first TX must spend (added to the pool if missing). Replacing a TX whose fate is
+   * unknown: spending its inputs makes the two mutually exclusive on chain.
+   */
+  requiredInputs?: readonly PlannerUtxo[];
 };
 
 export type PlannedRecipient = {
