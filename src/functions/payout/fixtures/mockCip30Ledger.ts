@@ -41,6 +41,10 @@ export type MockWalletOptions = {
   staleView?: boolean;
   /** Per sign request (1-based, a bulk call counts once): decline it. */
   decline?: (call: number) => boolean;
+  /** Most TXs one `signTxs` call takes; more is refused as InvalidRequest (-1), as Gero does past 10. */
+  bulkLimit?: number;
+  /** Per `getUtxos` call (1-based): leave out the outputs of TXs in blocks (a backend slow to index them). */
+  hideNewOutputs?: (call: number) => boolean;
 };
 
 type LedgerTx = { hash: string; inputs: string[]; outputs: PlannerUtxo[]; fee: bigint };
@@ -57,6 +61,7 @@ export const createMockLedger = (opts: MockWalletOptions) => {
   const events: string[] = [];
   const signCalls: { kind: "bulk" | "single"; txs: number }[] = [];
   let submitAttempts = 0;
+  let getUtxosCalls = 0;
 
   const decode = (cbor: string): LedgerTx & { tx: Transaction.Transaction } => {
     const tx = Transaction.fromCBORHex(cbor);
@@ -89,7 +94,9 @@ export const createMockLedger = (opts: MockWalletOptions) => {
   const walletUtxos = () => {
     const spent = mempoolSpent();
     const listed = opts.staleView ? [...utxoSet.values(), ...spentInBlocks.values()] : [...utxoSet.values()];
-    return listed.filter((u) => !spent.has(utxoRef(u)) && keyByHash.has(keyOf(u.address) ?? ""));
+    getUtxosCalls += 1;
+    const hidden = opts.hideNewOutputs?.(getUtxosCalls) ? new Set(blocks.map((b) => b.hash)) : new Set<string>();
+    return listed.filter((u) => !spent.has(utxoRef(u)) && !hidden.has(u.txHash) && keyByHash.has(keyOf(u.address) ?? ""));
   };
 
   const signOne = (cbor: string): string => {
@@ -186,6 +193,7 @@ export const createMockLedger = (opts: MockWalletOptions) => {
     signTxs: async (requests: readonly TxSignatureRequest[]) => {
       signCalls.push({ kind: "bulk", txs: requests.length });
       events.push(`sign:${requests.length}`);
+      if (opts.bulkLimit && requests.length > opts.bulkLimit) throw { code: -1, info: `At most ${opts.bulkLimit} transactions per request` };
       declineIfAsked();
       return requests.map((r) => signOne(r.cbor));
     },

@@ -9,6 +9,7 @@ export type ProtocolParamsResponse = {
   minFeeA: number;
   minFeeB: number;
   coinsPerUtxoByte: string;
+  maxBlockBodySize?: number;
 };
 
 /** Blockfrost `epochs/latest/parameters` → the planner's fields. */
@@ -18,6 +19,7 @@ export const toProtocolParamsResponse = (p: {
   min_fee_a: number;
   min_fee_b: number;
   coins_per_utxo_size: string | null;
+  max_block_size?: number | null;
 }): ProtocolParamsResponse => {
   if (p.max_val_size == null || p.coins_per_utxo_size == null) throw new Error("Protocol parameters are incomplete");
   return {
@@ -26,6 +28,7 @@ export const toProtocolParamsResponse = (p: {
     minFeeA: Number(p.min_fee_a),
     minFeeB: Number(p.min_fee_b),
     coinsPerUtxoByte: String(p.coins_per_utxo_size),
+    ...(p.max_block_size ? { maxBlockBodySize: Number(p.max_block_size) } : {}),
   };
 };
 
@@ -35,6 +38,7 @@ export const fromProtocolParamsResponse = (r: ProtocolParamsResponse): PlannerPr
   minFeeA: r.minFeeA,
   minFeeB: r.minFeeB,
   coinsPerUtxoByte: BigInt(r.coinsPerUtxoByte),
+  ...(r.maxBlockBodySize ? { maxBlockBodySize: r.maxBlockBodySize } : {}),
 });
 
 /** Evolution provider parameters (the preprod harness) → the planner's fields. */
@@ -52,9 +56,12 @@ export const fromEvolutionProtocolParams = (p: {
   coinsPerUtxoByte: BigInt(p.coinsPerUtxoByte),
 });
 
-/** Browser default: the app's own API route, read before every plan (CDN-cached for minutes; parameters change per epoch). */
+/**
+ * Browser default: the app's own API route, read before every plan and never cached (a plan built
+ * with the last epoch's parameters right after a boundary can be rejected).
+ */
 export const fetchProtocolParams = async (): Promise<PlannerProtocolParams> => {
-  const res = await fetch("/api/protocol-params");
+  const res = await fetch("/api/protocol-params", { cache: "no-store" });
   if (!res.ok) throw new Error(`Could not read the protocol parameters (${res.status}): ${await res.text().catch(() => "")}`.trim());
   return fromProtocolParamsResponse((await res.json()) as ProtocolParamsResponse);
 };

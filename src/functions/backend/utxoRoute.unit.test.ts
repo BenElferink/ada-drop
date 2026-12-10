@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { NextApiRequest, NextApiResponse } from 'next'
 
-const chain = vi.hoisted(() => ({ txsUtxos: vi.fn(), txs: vi.fn() }))
+const chain = vi.hoisted(() => ({ txsUtxos: vi.fn(), txs: vi.fn(), epochsLatestParameters: vi.fn() }))
 vi.mock('@/utils/blockfrost', () => ({ default: chain }))
 
 import utxoRoute from '@/pages/api/utxo/[tx_hash]/[output_index]'
 import txRoute from '@/pages/api/transaction/[transaction_id]/index'
+import paramsRoute from '@/pages/api/protocol-params/index'
 
 const HASH = 'ab'.repeat(32)
 
@@ -53,6 +54,16 @@ describe('chain routes the payout decides on (#156)', () => {
     const bad = await call(utxoRoute as never, { tx_hash: 'xyz', output_index: '0' })
     expect(bad.status).toBe(400)
     expect(chain.txsUtxos).not.toHaveBeenCalled()
+  })
+
+  it('protocol-params: never cached, and carries the max block size (#156)', async () => {
+    chain.epochsLatestParameters.mockResolvedValue({
+      max_tx_size: 16384, max_val_size: '5000', min_fee_a: 44, min_fee_b: 155381, coins_per_utxo_size: '4310', max_block_size: 90112,
+    })
+    const out = await call(paramsRoute as never, {})
+    expect(out.status).toBe(200)
+    expect(out.headers['cache-control']).toBe('no-store')
+    expect(out.body).toMatchObject({ maxTxSize: 16384, maxBlockBodySize: 90112 })
   })
 
   it('transaction: the chain\'s not-found 404 carries the marker header and is not cached', async () => {

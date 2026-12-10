@@ -2,7 +2,7 @@ import * as Address from "@evolution-sdk/evolution/Address";
 import { MIN_LOVELACES_PER_WALLET } from "@/constants/common";
 import type { PayoutRecipient, StakeKey } from "@/@types";
 import { cip30UtxosToPlannerUtxos } from "./cip30Utxos";
-import { planPayout } from "./planPayout";
+import { isPayableAddress, planPayout } from "./planPayout";
 import { PayoutPlanError, type PlannedTx, type PlannerUtxo } from "./planTypes";
 import { fetchIsTxOnChain, fetchProtocolParams, fetchTipSlot, fetchUtxoSpentState } from "./protocolParams";
 import { sleep } from "@/functions/sleep";
@@ -97,6 +97,9 @@ export const runBatchedPayout = async (
     settlePollMs = 10_000,
     wait = sleep,
     expiryGraceMs = DEFAULT_EXPIRY_GRACE_MS,
+    chainSettleMs = 30_000,
+    changeWaitMs = 60_000,
+    changePollMs = 5_000,
   } = params;
   const unresolved: UnresolvedPayoutTx[] = (params.unresolvedTxs ?? []).map((u) => ({ ...u, recipients: [...u.recipients] }));
 
@@ -113,6 +116,12 @@ export const runBatchedPayout = async (
   const spentByUs = new Set<string>();
   /** TXs sent this run and not confirmed yet, in the order they were sent. */
   const inFlight = new Map<string, UnresolvedPayoutTx>();
+  /** Every TX this run sent, by hash (sizes for the in-flight limit, change once confirmed). */
+  const plannedByHash = new Map<string, PlannedTx>();
+  /** Change of TXs this run confirmed: the wallet should list it before the next plan. */
+  const ownChange = new Map<string, PlannerUtxo>();
+  /** Something was confirmed since the last settle wait. */
+  let confirmedSinceSettle = false;
   /**
    * TXs whose submit failed and that are replaced instead of waited for: the next plan's first TX
    * spends all their inputs, so they can't land once it does (`replacementHash`).
@@ -127,11 +136,14 @@ export const runBatchedPayout = async (
     replacementHash = undefined;
   };
 
+  /** Rows the planner leaves out for their address (Byron, script payment part): never paid. */
+  const unpayable = new Set(recipients.filter((r) => !isPayableAddress(r.address)).map((r) => r.stakeKey));
+
   /** Unpaid rows, counting a stake key as paid when any of its rows is (as the planner does). */
   const unpaidCount = () => {
     const paid = new Set(paidStakeKeys);
     for (const r of recipients) if (r.txHash) paid.add(r.stakeKey);
-    return getUnpaidRecipients(recipients, tokenId, paid).length;
+    return getUnpaidRecipients(recipients, tokenId, paid).filter((r) => !unpayable.has(r.stakeKey)).length;
   };
 
   const result = (stop?: StopPayout): RunBatchedPayoutResult => {
@@ -146,6 +158,7 @@ export const runBatchedPayout = async (
       devFeePaid,
       signing: { ...signing },
       unresolvedTxs: unresolved.map((u) => ({ ...u, recipients: [...u.recipients] })),
+      unpayableRecipients: recipients.filter((r) => unpayable.has(r.stakeKey) && !r.txHash && !paidStakeKeys.has(r.stakeKey)).map((r) => r.stakeKey),
       ...(stop ? { error: stop.message, errorCode: stop.code, errorCause: stop.original ?? stop } : {}),
     };
   };
@@ -251,6 +264,8 @@ export const runBatchedPayout = async (
         );
       }
       inFlight.delete(hash);
+      confirmedSinceSettle = true;
+      for (const c of plannedByHash.get(hash)?.change ?? []) ownChange.set(refOf(c), c);
       if (hash === replacementHash) {
         // The replacement spent the replaced TXs' inputs: they can never land now.
         replacing = [];
@@ -260,6 +275,12 @@ export const runBatchedPayout = async (
   };
 
   const refOf = (u: { txHash: string; outputIndex: number }) => `${u.txHash}#${u.outputIndex}`;
+
+  /** One wait for the wallet's backend to see what was confirmed, before planning or resending. */
+  const settleChain = async () => {
+    if (confirmedSinceSettle && chainSettleMs > 0) await wait(chainSettleMs);
+    confirmedSinceSettle = false;
+  };
   const markSpent = (refs: readonly string[] | undefined) => {
     for (const ref of refs ?? []) spentByUs.add(ref);
   };
@@ -289,16 +310,23 @@ export const runBatchedPayout = async (
     batchCount: number,
     expiresAt: number,
     ttlSlot: number,
+    mempoolBytes: number,
   ): Promise<{ sent: number; failedAt?: number; error?: unknown; expired?: boolean; replace?: number; notSubmitted?: number }> => {
     let pending: string[] = [];
     let retried = -1;
     let lastError: unknown;
     let sent = 0;
+    const pendingBytes = () => pending.reduce((n, h) => n + (plannedByHash.get(h)?.size ?? 0), 0);
     for (let i = 0; i < signed.length; ) {
       const tx = txs[i];
       // Duplicate-pay guard: never send a TX that pays a stake key already paid.
       const repeat = tx.recipients.find((r) => paidStakeKeys.has(r.stakeKey));
       if (repeat) throw new StopPayout("INTERNAL", `Refusing to pay ${repeat.stakeKey} twice`);
+      // No more unconfirmed bytes than a node's mempool holds: wait for the oldest first.
+      while (pending.length && pendingBytes() + tx.size > mempoolBytes) {
+        await confirmAll([pending[0]]);
+        pending = pending.slice(1);
+      }
       if (now() > expiresAt - TTL_MARGIN_MS) {
         // TX i's first submit may already have reached the node: replace it (its inputs are spent
         // by the next plan's first TX), so it can never land as well.
@@ -337,11 +365,13 @@ export const runBatchedPayout = async (
           // Its inputs (the previous TX's change) are on chain now; the wallet may accept it.
           pending = [];
           retried = i;
+          await settleChain();
           continue;
         }
         return { sent, failedAt: i, error };
       }
       markSpent(entry.inputs);
+      plannedByHash.set(tx.txHash, tx);
       await markSubmitted(entry, batchCount);
       pending.push(tx.txHash);
       sent += 1;
@@ -461,20 +491,33 @@ export const runBatchedPayout = async (
   };
 
   let sequential = false;
+  /** Set when the user stopped signing after approving a prefix: thrown once that prefix is sent. */
+  let declined: StopPayout | null = null;
 
   try {
     await resolveEarlier();
     for (;;) {
       if (!unpaidCount()) return result();
+      if (declined) throw declined;
 
       // Fresh wallet state and parameters for every plan.
+      await settleChain();
       let utxos: PlannerUtxo[];
       let skippedUtxos = 0;
       let changeAddress: string;
       try {
-        const read = cip30UtxosToPlannerUtxos(await wallet.getUtxos());
-        // The wallet's view can lag the chain: leave out what this run already spent.
+        // The wallet's view can lag the chain: leave out what this run already spent, and wait
+        // (bounded) for the change this run confirmed; past that, plan with it anyway.
+        for (const ref of ownChange.keys()) if (spentByUs.has(ref)) ownChange.delete(ref);
+        let read = cip30UtxosToPlannerUtxos(await wallet.getUtxos());
+        for (let waited = 0; waited < changeWaitMs; waited += changePollMs) {
+          const listed = new Set(read.utxos.map(refOf));
+          if ([...ownChange.keys()].every((ref) => listed.has(ref))) break;
+          await wait(changePollMs);
+          read = cip30UtxosToPlannerUtxos(await wallet.getUtxos());
+        }
         utxos = read.utxos.filter((u) => !spentByUs.has(refOf(u)));
+        for (const [ref, u] of ownChange) if (!utxos.some((x) => refOf(x) === ref)) utxos.push(u);
         // A replaced TX's inputs are spent by the next TX, listed by the wallet yet or not.
         for (const r of replacing) {
           for (const input of r.inputs) if (!utxos.some((u) => refOf(u) === refOf(input))) utxos.push(input);
@@ -539,10 +582,7 @@ export const runBatchedPayout = async (
 
       let signedResult;
       try {
-        signedResult = await signPlannedTxs(wallet, toSign, {
-          bulk: !sequential,
-          networkId: changeAddress.startsWith("addr1") ? 1 : 0,
-        });
+        signedResult = await signPlannedTxs(wallet, toSign, { bulk: !sequential });
       } catch (error) {
         if (error instanceof PayoutSignError) throw new StopPayout("USER_DECLINED", error.message, error);
         throw error;
@@ -556,7 +596,10 @@ export const runBatchedPayout = async (
       }
 
       const { signed, stoppedAt } = signedResult;
-      if (stoppedAt && !sequential) {
+      if (stoppedAt?.reason === "declined") {
+        // TXs 0..k-1 were approved before the stop: send them, then stop (no other prompt).
+        declined = new StopPayout("USER_DECLINED", stoppedAt.wallet?.message ?? "Signing was declined", stoppedAt.wallet);
+      } else if (stoppedAt && !sequential) {
         // The wallet won't sign the whole chain: one TX per signature from here on.
         sequential = true;
         signing.sequentialFallback = true;
@@ -569,7 +612,9 @@ export const runBatchedPayout = async (
       }
 
       if (replacing.length) replacementHash = toSign[0].txHash;
-      const sent = await submitChain(toSign, signed, batchCount, expiresAt, ttlSlot);
+      // A node's mempool holds about two blocks: never more unconfirmed bytes than that in flight.
+      const mempoolBytes = protocolParams.maxBlockBodySize ? 2 * protocolParams.maxBlockBodySize : Number.POSITIVE_INFINITY;
+      const sent = await submitChain(toSign, signed, batchCount, expiresAt, ttlSlot, mempoolBytes);
       // Near the TTL: what wasn't sent is replanned with a fresh one.
       if (sent.expired) continue;
       if (sent.notSubmitted !== undefined) {

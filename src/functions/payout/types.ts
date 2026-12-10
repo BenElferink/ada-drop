@@ -122,6 +122,18 @@ export type RunBatchedPayoutParams = {
    * Default: `GET /api/transaction/<hash>`.
    */
   isTxOnChain?: (txHash: string) => Promise<boolean>;
+  /**
+   * After TXs were confirmed, waited once before the next plan or a resubmit, so the wallet's
+   * backend sees their change (default 30 s). Not waited after each confirmation.
+   */
+  chainSettleMs?: number;
+  /**
+   * Before planning again, how long to wait for change this run confirmed to show in the wallet's
+   * `getUtxos` (default 60 s, polled every `changePollMs`, default 5 s). Past that, the known change
+   * is planned with anyway.
+   */
+  changeWaitMs?: number;
+  changePollMs?: number;
   /** How long to watch for a TX whose submit failed before stopping (default 90 s). */
   settleMs?: number;
   /** Poll interval while watching (default 10 s). */
@@ -186,7 +198,7 @@ export type SigningStats = {
 };
 
 export type RunBatchedPayoutResult = {
-  /** Every recipient is paid and confirmed, and no TX is unresolved. */
+  /** Every payable recipient is paid and confirmed, and no TX is unresolved. */
   ended: boolean;
   txHashes: string[];
   recipients: PayoutRecipient[];
@@ -196,6 +208,11 @@ export type RunBatchedPayoutResult = {
   signing: SigningStats;
   /** TXs that may still land: keep them and pass them back as `unresolvedTxs` before retrying. */
   unresolvedTxs: UnresolvedPayoutTx[];
+  /**
+   * Unpaid recipients whose address can't be paid (Byron, or a script payment part). The rest of
+   * the list is paid without them, and `ended` doesn't wait for them: show them to the user.
+   */
+  unpayableRecipients: StakeKey[];
   /** Readable reason (a wallet's `info`, never "[object Object]"). */
   error?: string;
   errorCode?: PayoutErrorCode;

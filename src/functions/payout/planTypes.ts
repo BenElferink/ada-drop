@@ -28,6 +28,11 @@ export type PlannerProtocolParams = {
   minFeeA: number;
   minFeeB: number;
   coinsPerUtxoByte: bigint;
+  /**
+   * Largest block body, in bytes. A node's mempool holds about two blocks' worth: the payout keeps
+   * no more unconfirmed bytes than that in flight. Unknown (some providers): no limit.
+   */
+  maxBlockBodySize?: number;
 };
 
 export type PlanPayoutParams = {
@@ -86,7 +91,11 @@ export type PlannedTx = {
 
 export type SkippedRecipient = {
   stakeKey: StakeKey;
-  reason: "already-paid" | "below-min-lovelace";
+  /**
+   * `unsupported-address`: a Byron address, or one whose payment part is a script (funds sent
+   * there may need a script to move). Not paid; the rest of the list is.
+   */
+  reason: "already-paid" | "below-min-lovelace" | "unsupported-address";
 };
 
 export type PayoutPlan = {

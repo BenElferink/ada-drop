@@ -2,6 +2,8 @@
  * Exact serialization, size and fee helpers for the payout planner (Evolution SDK, no Mesh).
  * Pure: no wallet, browser or network.
  */
+import { blake2b } from "@noble/hashes/blake2.js";
+import { sha3_256 } from "@noble/hashes/sha3.js";
 import * as Address from "@evolution-sdk/evolution/Address";
 import * as AssetName from "@evolution-sdk/evolution/AssetName";
 import * as Assets from "@evolution-sdk/evolution/Assets";
@@ -118,6 +120,28 @@ const parseAddressUncached = (address: string): ParsedAddress | null => {
     return { kind: "byron", bytes };
   }
   return null;
+};
+
+/**
+ * The 28-byte root a Byron address commits to (`[tag24([root, attributes, type]), crc]`), or null
+ * if the bytes aren't shaped that way.
+ */
+export const byronAddressRoot = (bytes: Uint8Array): Uint8Array | null => {
+  if (bytes[0] !== 0x82 || bytes[1] !== 0xd8 || bytes[2] !== 0x18) return null;
+  const start = bytes[3] === 0x58 ? 5 : bytes[3] === 0x59 ? 6 : -1;
+  if (start < 0 || bytes[start] !== 0x83 || bytes[start + 1] !== 0x58 || bytes[start + 2] !== 0x1c) return null;
+  const root = bytes.slice(start + 3, start + 31);
+  return root.length === 28 ? root : null;
+};
+
+/**
+ * The address root a bootstrap witness's key belongs to: blake2b-224(sha3-256(cbor
+ * `[0, [0, publicKey ‖ chainCode], attributes]`)), `attributes` being the witness's CBOR bytes.
+ */
+export const bootstrapWitnessRoot = (publicKey: Uint8Array, chainCode: Uint8Array, attributes: Uint8Array): Uint8Array => {
+  const xpub = new Uint8Array([...publicKey, ...chainCode]);
+  const spending = new Uint8Array([0x83, 0x00, 0x82, 0x00, 0x58, xpub.length, ...xpub, ...attributes]);
+  return blake2b(sha3_256(spending), { dkLen: 28 });
 };
 
 // ---------------------------------------------------------------------------

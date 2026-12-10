@@ -35,6 +35,12 @@ describe('txConfirmation', () => {
     expect(get).toHaveBeenCalledTimes(3)
   })
 
+  it('returns as soon as the TX is in a block: no settle wait of its own (#156)', async () => {
+    get.mockResolvedValueOnce({ data: { block: 'b1' } })
+    await expect(txConfirmation('ab', { now, wait })).resolves.toEqual({ block: 'b1' })
+    expect(clock).toBe(0)
+  })
+
   it('gives up at the deadline for a TX that never lands', async () => {
     get.mockImplementation(async (uri: string) => {
       throw notFound(uri)
