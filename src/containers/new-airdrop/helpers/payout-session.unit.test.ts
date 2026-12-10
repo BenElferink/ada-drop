@@ -61,10 +61,12 @@ const pageLoad = (ctx: Ctx, overrides: Partial<RunBatchedPayoutParams> = {}, rec
       getTipSlot: async () => TIP,
       confirmTx: ctx.ledger.confirmTx,
       isTxOnChain: ctx.ledger.isTxOnChain,
+      getUtxoSpentState: ctx.ledger.utxoSpentState,
       settleMs: 30_000,
       settlePollMs: 10_000,
       wait: async () => undefined,
       onBatchSubmitted: session.onBatchSubmitted,
+      onTxConfirmed: session.onTxConfirmed,
       // as the payout step does: each TX saved in the run's own form before its submit (#158)
       onBeforeSubmit: session.onBeforeSubmit,
       ...overrides,
@@ -413,3 +415,87 @@ describe("payout session: the run's own form of each TX, saved before its submit
   })
 })
 
+describe('payout session: a reload before the sent TXs confirmed (#175)', { timeout: 60_000 }, () => {
+  /** A first page load whose run stops (the page closes) the moment it waits for a confirmation. */
+  const closeWhileConfirming = async (ctx: Ctx) => {
+    let closed!: () => void
+    const waiting = new Promise<void>((resolve) => (closed = resolve))
+    const first = pageLoad(ctx, {
+      confirmTx: () => {
+        closed()
+        return new Promise<void>(() => undefined)
+      },
+    })
+    void first.run()
+    await waiting
+    return first
+  }
+
+  it('the sent TXs drop out of the mempool: their wallets are not counted as paid, and the next run pays each once', async () => {
+    const ctx = setup()
+    await closeWhileConfirming(ctx)
+    const sent = ctx.ledger.mempool.map((t) => t.hash)
+    expect(sent.length).toBeGreaterThan(0)
+    // the node drops them, with every TX chained on them
+    for (const hash of sent) ctx.ledger.evict(hash)
+    expect(ctx.ledger.mempool).toHaveLength(0)
+
+    const second = pageLoad(ctx)
+    expect(second.session.paid).toHaveLength(0)
+    expect(second.session.devFeePaid).toBe(false)
+    expect(second.session.unresolvedTxs.map((u) => u.txHash)).toEqual(expect.arrayContaining(sent))
+    const result = await second.run()
+    expect(result.error).toBeUndefined()
+    expect(result.ended).toBe(true)
+    expectEachPaidOnce(ctx, ctx.recipients)
+  })
+
+  it('the sent TXs land after the reload: they are recorded once, and nobody is paid again', async () => {
+    const ctx = setup()
+    await closeWhileConfirming(ctx)
+    const sent = ctx.ledger.mempool.map((t) => t.hash)
+    ctx.ledger.mine()
+
+    const second = pageLoad(ctx)
+    expect(second.session.paid).toHaveLength(0)
+    const result = await second.run()
+    expect(result.error).toBeUndefined()
+    expect(result.ended).toBe(true)
+    for (const hash of sent) expect(ctx.ledger.blocks.filter((b) => b.hash === hash)).toHaveLength(1)
+    expectEachPaidOnce(ctx, ctx.recipients)
+  })
+
+  it('a chained TX the wallet refused while its parent was in the mempool is sent again as signed, not waited for until its TTL', async () => {
+    // one big UTxO: TX 1 spends TX 0's change, which this wallet won't submit before it is in a block
+    const ctx = setup({ rejectMempoolInputs: true })
+    await closeWhileConfirming(ctx)
+    const parents = ctx.ledger.mempool.map((t) => t.hash)
+    // the parent lands while the page is closed
+    ctx.ledger.mine()
+
+    const second = pageLoad(ctx)
+    const refused = second.session.unresolvedTxs.filter((u) => !parents.includes(u.txHash))
+    expect(refused).toHaveLength(1)
+    const result = await second.run()
+    expect(result.error).toBeUndefined()
+    expect(result.ended).toBe(true)
+    // the very TX signed before the reload landed
+    expect(ctx.ledger.blocks.filter((b) => b.hash === refused[0].txHash)).toHaveLength(1)
+    expectEachPaidOnce(ctx, ctx.recipients)
+  })
+
+  it('a saved TX whose input another TX spent meanwhile is not sent again, and waits as before', async () => {
+    const ctx = setup()
+    await closeWhileConfirming(ctx)
+    const sent = ctx.ledger.mempool.map((t) => t.hash)
+    for (const hash of sent) ctx.ledger.evict(hash)
+    // the chain says another TX spent their inputs (the wallet sent something else meanwhile)
+    const second = pageLoad(ctx, { getUtxoSpentState: async () => ({ status: 'spent', by: 'ff'.repeat(32) }) })
+    const submitsBefore = ctx.ledger.events.filter((e) => e.startsWith('submit:')).length
+    const result = await second.run()
+    expect(ctx.ledger.events.filter((e) => e.startsWith('submit:'))).toHaveLength(submitsBefore)
+    expect(result.errorCode).toBe('SUBMIT_FAILED')
+    expect(result.ended).toBe(false)
+    for (const r of ctx.recipients) expect(ctx.ledger.paidTo(r.address)).toHaveLength(0)
+  })
+})

@@ -105,10 +105,12 @@ const signAll = (ctx: Ctx, page: Page, opts: SignAllOptions = {}) =>
       settleMs: 30_000,
       settlePollMs: 10_000,
       wait: async () => undefined,
+      getUtxoSpentState: ctx.ledger.utxoSpentState,
       onBatchSubmitted: async (info) => {
         session.onBatchSubmitted(info)
         await opts.onBatchSubmitted?.(info)
       },
+      onTxConfirmed: session.onTxConfirmed,
     })
     session.applyResult(result)
     if (result.ended && !result.unresolvedTxs.length) session.finish()

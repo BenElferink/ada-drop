@@ -7,6 +7,7 @@ import { PayoutPlanError, type PlannedTx, type PlannerUtxo } from "./planTypes";
 import { fetchIsTxOnChain, fetchProtocolParams, fetchTipSlot, fetchUtxoSpentState } from "./protocolParams";
 import { sleep } from "@/functions/sleep";
 import { PayoutSignError, signPlannedTxs, walletErrorInfo } from "./signPlannedTxs";
+import { txHashOfCbor } from "./txMeasure";
 import {
   isNotSubmittedError,
   type PaidRecipient,
@@ -84,6 +85,7 @@ export const runBatchedPayout = async (
     tokenId,
     confirmTx,
     onBatchSubmitted,
+    onTxConfirmed,
     onStatus,
     devFee = null,
     getProtocolParams = fetchProtocolParams,
@@ -265,6 +267,7 @@ export const runBatchedPayout = async (
       }
       inFlight.delete(hash);
       confirmedSinceSettle = true;
+      await onTxConfirmed?.(hash);
       for (const c of plannedByHash.get(hash)?.change ?? []) ownChange.set(refOf(c), c);
       if (hash === replacementHash) {
         // The replacement spent the replaced TXs' inputs: they can never land now.
@@ -421,6 +424,44 @@ export const runBatchedPayout = async (
   };
 
   /**
+   * Sends a TX that may still land again, as the very bytes signed earlier (#175): a chained TX
+   * the wallet refused while its parent was unconfirmed, or one that dropped out of the mempool.
+   * Only while its TTL hasn't passed and every input is unspent in a block. The same hash can land
+   * only once, so this can't pay anyone twice. True once it is sent and confirmed; false (nothing
+   * changed) when it can't be sent now, and the caller waits as before.
+   */
+  const resendSaved = async (u: UnresolvedPayoutTx, tip: number): Promise<boolean> => {
+    if (!u.cbor || u.ttlSlot === undefined || tip >= u.ttlSlot || !u.inputs?.length || !u.recipients.length) return false;
+    try {
+      if (txHashOfCbor(u.cbor) !== u.txHash) return false;
+    } catch {
+      return false;
+    }
+    // anyone (or the fee) it pays already paid by another TX: sending it would pay them twice
+    if (u.recipients.some((r) => paidStakeKeys.has(r.stakeKey) || paidElsewhere(r.stakeKey, u.txHash))) return false;
+    if (u.devFee && devFeePaid) return false;
+    try {
+      const states = await Promise.all(u.inputs.map((ref) => getUtxoSpentState(ref)));
+      if (!states.every((state) => state.status === "unspent")) return false;
+    } catch {
+      return false;
+    }
+    const entry: UnresolvedPayoutTx = { ...u, recipients: u.recipients.map((r) => ({ ...r })) };
+    try {
+      await onBeforeSubmit?.(entry);
+      await wallet.submitTx(u.cbor);
+    } catch {
+      // refused, or not sent: it stays unresolved, and may still land until its TTL passes
+      return false;
+    }
+    unresolved.splice(unresolved.indexOf(u), 1);
+    markSpent(u.inputs);
+    await markSubmitted(entry, batchIndex + 1);
+    await confirmAll([u.txHash]);
+    return true;
+  };
+
+  /**
    * Settles earlier unresolved TXs before planning: records the ones that landed, drops the ones
    * past their TTL (and the grace) once the chain proves they're off it, and stops while any can
    * still land. Only a TX whose every recipient is already paid, and that carries no service fee,
@@ -475,6 +516,7 @@ export const runBatchedPayout = async (
           else unresolved.shift();
           continue;
         }
+        if (await resendSaved(u, tip)) continue;
       } else {
         until = u.expiresAt + expiryGraceMs;
         if (now() > until) {
