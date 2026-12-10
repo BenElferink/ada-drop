@@ -3,6 +3,7 @@ import blockfrost from '@/utils/blockfrost'
 import { normalizeDrepId } from '@/functions/normalizeDrepId'
 import { isChainNotFoundOrInvalid, isChainRateLimited, CHAIN_BUSY_RETRY_AFTER_SECONDS, CHAIN_BUSY_MESSAGE } from '@/functions/backend/chainError'
 import type { DrepDelegators } from '@/@types'
+import { allowChainRead } from '@/db/readLimit'
 
 export const config = {
   maxDuration: 300,
@@ -35,6 +36,7 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<DrepDelegators>
   try {
     switch (method) {
       case 'GET': {
+        if (!(await allowChainRead(req, res, 'drep-delegators'))) return
         // asc: a fixed order, so pages fetched side by side don't overlap or skip rows
         const delegators = await blockfrost.governance.drepsByIdDelegators(drepId, {
           count: DREP_DELEGATORS_PAGE_SIZE,

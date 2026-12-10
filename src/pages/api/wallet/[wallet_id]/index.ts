@@ -8,6 +8,8 @@ import { formatTokenAmountFromChain, splitTokenId } from '@/functions'
 import resolveWalletIdentifiers, { InvalidWalletIdentifierError } from '@/functions/backend/resolveWalletIdentifiers'
 import { decodeShelleyAddress } from '@/functions/backend/decodeShelleyAddress'
 import resolveTokenRegisteredMetadata from '@/functions/backend/resolveTokenRegisteredMetadata'
+import { isWalletId } from '@/functions/backend/routeIds'
+import { allowChainRead } from '@/db/readLimit'
 
 export const config = {
   maxDuration: 300,
@@ -15,6 +17,8 @@ export const config = {
     responseLimit: false,
   },
 }
+
+const INVALID_WALLET_MESSAGE = 'Please provide a valid wallet identifer: $handle / addr1... / stake1...'
 
 const handler = async (req: NextApiRequest, res: NextApiResponse<Wallet>) => {
   // Error bodies echo the requested id as plain text: never let a browser render them as HTML.
@@ -30,9 +34,12 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<Wallet>) => {
   const withTokens = !!query.with_tokens && query.with_tokens == 'true'
   const populateTokens = !!query.populate_tokens && query.populate_tokens == 'true'
 
+  if (!walletId || !isWalletId(walletId)) return res.status(400).end(INVALID_WALLET_MESSAGE)
+
   try {
     switch (method) {
       case 'GET': {
+        if (!(await allowChainRead(req, res, 'wallet'))) return
         const { stakeKey, addresses } = await resolveWalletIdentifiers(walletId)
 
         const populatedAddresses = []
@@ -148,7 +155,7 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<Wallet>) => {
     console.error(error)
 
     if (error instanceof InvalidWalletIdentifierError) {
-      return res.status(400).end('Please provide a valid wallet identifer: $handle / addr1... / stake1...')
+      return res.status(400).end(INVALID_WALLET_MESSAGE)
     }
 
     if (isChainNotFoundOrInvalid(error)) {

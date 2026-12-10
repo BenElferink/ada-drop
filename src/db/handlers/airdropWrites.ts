@@ -8,7 +8,7 @@ import { verifyAirdropTx } from '@/functions/backend/verifyAirdropTx'
 import { sleep } from '@/functions/sleep'
 import { WALLETS } from '@/constants'
 import { BLOCKFROST_RATE_LIMIT_RPS } from '@/constants/keys'
-import { clientIp, HttpError, jsonBody, writeRoute } from '../writeApi'
+import { clientIp, HttpError, ipBucket, jsonBody, writeRoute } from '../writeApi'
 import type { Db } from '../types'
 import { requireWriteToken } from '../writeAuth'
 import {
@@ -26,6 +26,8 @@ import {
   tokenExists,
   type AirdropOwner,
 } from '../queries/airdropWrites'
+
+export { ipBucket }
 
 /** How long the client should wait before re-posting a tx the chain hasn't indexed yet. */
 export const TX_NOT_INDEXED_RETRY_AFTER_SECONDS = 10
@@ -111,19 +113,6 @@ const chainBudgetWaitUnchecked = async (db: Db, req: NextApiRequest, creatorStak
     if (wait) return wait
   }
   return 0
-}
-
-/** An IPv4 address as is; an IPv6 address by its /64, which one client usually holds whole. */
-export const ipBucket = (ip: string): string => {
-  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(ip)
-  if (mapped) return mapped[1]
-  if (!ip.includes(':')) return ip
-  const addr = ip.toLowerCase().split('%')[0]
-  const [head, tail] = addr.split('::')
-  const left = head ? head.split(':') : []
-  const right = tail ? tail.split(':') : []
-  const groups = addr.includes('::') ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right] : left
-  return `${groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, '')).join(':')}::/64`
 }
 
 const ID_TAKEN = 'This airdrop id belongs to another airdrop'

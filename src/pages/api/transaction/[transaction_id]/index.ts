@@ -2,6 +2,7 @@ import type { NextApiRequest, NextApiResponse } from 'next'
 import blockfrost from '@/utils/blockfrost'
 import { CHAIN_NOT_FOUND_HEADER, CHAIN_NOT_FOUND_MESSAGE, isChainNotFound, isChainRateLimited, CHAIN_BUSY_RETRY_AFTER_SECONDS, CHAIN_BUSY_MESSAGE } from '@/functions/backend/chainError'
 import type { Transaction, Utxo } from '@/@types'
+import { isTxHash } from '@/functions/backend/routeIds'
 
 export const config = {
   maxDuration: 300,
@@ -21,7 +22,7 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<Transaction>) =
   const transactionId = query.transaction_id?.toString()
   const withUtxos = !!query.with_utxos && query.with_utxos == 'true'
 
-  if (!transactionId) return res.status(400).end()
+  if (!transactionId || !isTxHash(transactionId)) return res.status(400).end('Invalid transaction hash')
 
   try {
     switch (method) {

@@ -42,7 +42,7 @@ class Api {
         withRanks?: boolean
       }
     ): Promise<PolicyInfo> => {
-      const uri = `${this.baseUrl}/policy/${policyId}` + getQueryStringFromQueryOptions(queryOptions)
+      const uri = `${this.baseUrl}/policy/${encodeURIComponent(policyId)}` + getQueryStringFromQueryOptions(queryOptions)
 
       return getWithRetry<PolicyInfo>(uri)
     },
@@ -57,7 +57,7 @@ class Api {
     ): Promise<PolicyHolders> => {
       const { after, excludeTokens } = queryOptions
       const uri =
-        `${this.baseUrl}/policy/${policyId}/holders` +
+        `${this.baseUrl}/policy/${encodeURIComponent(policyId)}/holders` +
         getQueryStringFromQueryOptions({ after, excludeTokens: excludeTokens?.length ? excludeTokens.join(',') : undefined })
 
       return requestWithRetry<PolicyHolders>(uri)
@@ -89,7 +89,7 @@ class Api {
 
   stakePool = {
     getData: (poolId: string): Promise<PoolInfo> => {
-      const uri = `${this.baseUrl}/pool/${poolId}`
+      const uri = `${this.baseUrl}/pool/${encodeURIComponent(poolId)}`
 
       return getWithRetry<PoolInfo>(uri)
     },
@@ -99,7 +99,7 @@ class Api {
         page?: number
       }
     ): Promise<PoolDelegators> => {
-      const uri = `${this.baseUrl}/pool/${poolId}/delegators` + getQueryStringFromQueryOptions(queryOptions)
+      const uri = `${this.baseUrl}/pool/${encodeURIComponent(poolId)}/delegators` + getQueryStringFromQueryOptions(queryOptions)
 
       return getWithRetry<PoolDelegators>(uri)
     },
@@ -130,7 +130,7 @@ class Api {
         withUtxos?: boolean
       }
     ): Promise<Transaction> => {
-      const uri = `${this.baseUrl}/transaction/${transactionId}` + getQueryStringFromQueryOptions(queryOptions)
+      const uri = `${this.baseUrl}/transaction/${encodeURIComponent(transactionId)}` + getQueryStringFromQueryOptions(queryOptions)
 
       return getWithRetry<Transaction>(uri)
     },
