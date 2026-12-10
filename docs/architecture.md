@@ -13,55 +13,37 @@ only after checking them on mainnet.
 ## Components
 
 ```mermaid
-flowchart TB
+flowchart LR
     subgraph browser["Browser"]
-        direction TB
-        HOME["Home<br/>history, search, inspector"]
-        MODAL["New airdrop modal<br/>snapshot + payout"]
-        WALLET["Wallet extension<br/>CIP-30 via Weld"]
-        LS[("localStorage<br/>theme, write token,<br/>payout progress")]
+        HOME["Home<br/>history + inspector"]
+        MODAL["New airdrop<br/>snapshot + payout"]
+        WALLET["Wallet<br/>CIP-30 via Weld"]
     end
 
-    subgraph vercel["Vercel"]
-        direction TB
-        CHAINAPI["Chain routes<br/>/api/wallet, policy, token,<br/>pool, drep, transaction, ..."]
-        READAPI["Read API<br/>GET /api/airdrops*"]
-        WRITEAPI["Write API<br/>POST /api/airdrops*"]
-        CRON["Weekly cron<br/>/api/_cron/sync-tokens"]
+    subgraph vercel["Vercel · Next.js API routes"]
+        CHAIN["Chain routes"]
+        READ["Read API"]
+        WRITE["Write API"]
+        CRON["Weekly cron"]
     end
 
-    subgraph data["Data"]
-        NEON[("Neon Postgres")]
-        BF["Demeter<br/>Blockfrost API"]
-        KUPO["Demeter<br/>Kupo"]
-    end
+    NEON[("Neon Postgres")]
+    DEMETER["Demeter<br/>Blockfrost + Kupo"]
+    META["cnft.tools ranks,<br/>token registry"]
+    PUBLIC["ADA Handle, CSWAP,<br/>IPFS gateway"]
 
-    subgraph third["Third-party APIs"]
-        HANDLE["api.handle.me"]
-        CSWAP["api.cswap.trade"]
-        CNFT["cnft.tools<br/>rarity ranks"]
-        REG["Cardano token registry"]
-        IPFS["IPFS gateway"]
-    end
-
-    MODAL --> CHAINAPI
     MODAL <--> WALLET
-    MODAL --> WRITEAPI
-    MODAL <--> LS
-    MODAL --> HANDLE
-    MODAL --> CSWAP
-    HOME --> READAPI
-    HOME --> IPFS
-
-    CHAINAPI --> BF
-    CHAINAPI --> KUPO
-    CHAINAPI --> CNFT
-    CHAINAPI --> REG
-    READAPI --> NEON
-    WRITEAPI --> NEON
-    WRITEAPI --> BF
+    MODAL --> CHAIN
+    MODAL --> WRITE
+    MODAL --> PUBLIC
+    HOME --> READ
+    CHAIN --> DEMETER
+    CHAIN --> META
+    READ --> NEON
+    WRITE --> NEON
+    WRITE --> DEMETER
     CRON --> NEON
-    CRON --> BF
+    CRON --> DEMETER
 ```
 
 | Part | Where | Notes |
