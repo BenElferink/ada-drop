@@ -237,13 +237,10 @@ const ROWS: Record<string, Record<string, any>[]> = {
   'messy amounts': [
     { Amount: '₳1,000.5', Wallet: 'wallet1' },
     { Amount: '-3', Wallet: 'wallet2' },
-    { Amount: '.5', Wallet: 'wallet3' },
     { Amount: '1..2', Wallet: 'wallet4' },
     { Amount: '1.2.3', Wallet: 'wallet5' },
     { Amount: 'abc', Wallet: 'wallet6' },
     { Amount: '0', Wallet: 'wallet7' },
-    { Amount: '0.0000001', Wallet: 'wallet8' },
-    { Amount: 1e-7, Wallet: 'wallet9' },
     { Amount: '12 345', Wallet: 'wallet10' },
   ],
   'every wallet failure': [
@@ -281,9 +278,12 @@ const ROWS: Record<string, Record<string, any>[]> = {
 /** #121: script wallet rows are no longer recipients; every other row must match the old code. */
 const withoutScriptRows = (rows: Record<string, any>[]) => rows.filter((r) => !Object.values(r).includes('script'))
 
+/** #132: an amount with more decimals than the token has is refused now (the old code floored it, to 0 or a unit less). */
+const HAS_FRACTIONS = ['plain', 'messy amounts']
+
 describe('Upload File: the recipients and the problems are the old ones', () => {
   for (const decimals of [0, 6])
-    for (const [name, rows] of Object.entries(ROWS))
+    for (const [name, rows] of Object.entries(ROWS).filter(([name]) => decimals > 0 || !HAS_FRACTIONS.includes(name)))
       it(`${name} · ${decimals} decimals`, async () => {
         const seen: unknown[] = []
         const progress: number[][] = []
@@ -304,6 +304,42 @@ describe('Upload File: the recipients and the problems are the old ones', () => 
     const old = (await oldParse(withoutScriptRows(all), 6, getWallet)).recipients
     expect(now.recipients).toEqual(mergeByStakeKey(old).sort((a, b) => b.payout - a.payout))
     expect(now.errors).toEqual((await oldParse(all, 6, getWallet)).errors)
+  })
+
+  it('#132: amounts the token cannot hold exactly are refused, the other rows are as before', async () => {
+    const tooPrecise = (row: number, origin: string) => ({ row, type: StatusType.Error, message: 'Amount has decimals, but this token has none: round it in the sheet', origin })
+    const now = await parseRecipientRows(ROWS['messy amounts'], 0, { getWallet })
+    const old = await oldParse(ROWS['messy amounts'], 0, getWallet)
+    // '₳1,000.5', '1..2' and '1.2.3' were floored to 1000, 1 and 1
+    expect(old.recipients.map(({ payout }) => payout)).toEqual([12_345, 1000, 3, 1, 1])
+    expect(now.recipients).toEqual(old.recipients.filter(({ payout }) => payout === 12_345 || payout === 3))
+    expect(now.errors).toEqual(
+      [...old.errors, tooPrecise(1, '₳1,000.5'), tooPrecise(3, '1..2'), tooPrecise(4, '1.2.3')].sort((a, b) => a.row - b.row)
+    )
+
+    // a plain decimal is read as typed: the old cleaning dropped the leading dot of '.5' and paid 5 tokens
+    const half = [{ Amount: '.5', Wallet: 'wallet3' }]
+    expect((await oldParse(half, 6, getWallet)).recipients.map(({ payout }) => payout)).toEqual([5_000_000])
+    expect((await parseRecipientRows(half, 6, { getWallet })).recipients.map(({ payout }) => payout)).toEqual([500_000])
+    expect((await parseRecipientRows(half, 0, { getWallet })).errors).toEqual([tooPrecise(1, '.5')])
+
+    // a millionth of a token, as text or as a number cell (which the old code read as 17 tokens)
+    const tiny = [
+      { Amount: '0.0000001', Wallet: 'wallet8' },
+      { Amount: 1e-7, Wallet: 'wallet9' },
+    ]
+    expect((await oldParse(tiny, 6, getWallet)).recipients.map(({ payout }) => payout)).toEqual([17_000_000])
+    for (const decimals of [0, 6]) {
+      const message = decimals ? "Amount has more than 6 decimals, this token's maximum: round it in the sheet" : 'Amount has decimals, but this token has none: round it in the sheet'
+      expect(await parseRecipientRows(tiny, decimals, { getWallet })).toEqual({
+        recipients: [],
+        errors: [
+          { row: 1, type: StatusType.Error, message, origin: '0.0000001' },
+          { row: 2, type: StatusType.Error, message, origin: '1e-7' },
+        ],
+        skipped: [],
+      })
+    }
   })
 
   it('leaves a script wallet row out of the recipients and lists it as skipped (#121)', async () => {
