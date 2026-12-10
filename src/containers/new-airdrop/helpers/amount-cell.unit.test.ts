@@ -1,6 +1,6 @@
 // #132: a Custom List amount cell is read exactly, or refused with the reason; it is never rounded.
 import { describe, expect, it } from 'vitest'
-import { AMOUNT_INVALID, AMOUNT_TOO_LARGE, AMOUNT_TOO_PRECISE, readAmountCell } from './amount-cell'
+import { AMOUNT_DECIMAL_COMMA, AMOUNT_INVALID, AMOUNT_NEGATIVE, AMOUNT_TOO_LARGE, AMOUNT_TOO_PRECISE, readAmountCell } from './amount-cell'
 
 const units = (cell: unknown, decimals: number) => readAmountCell(cell, decimals).units
 const error = (cell: unknown, decimals: number) => readAmountCell(cell, decimals).error
@@ -53,7 +53,7 @@ describe('readAmountCell', () => {
   })
 
   it('refuses zero, negative, non-finite and non-numbers', () => {
-    for (const cell of [0, -0, -5, NaN, Infinity, -Infinity, '', '0', '0.000', '0e5', 'abc', 'e5', '.', '.e5', null, undefined, true, new Date(2026, 0, 1), {}, [5]])
+    for (const cell of [0, -0, NaN, Infinity, '', '0', '0.000', '0e5', 'abc', 'e5', '.', '.e5', null, undefined, true, new Date(2026, 0, 1), {}, [5]])
       expect(error(cell, 6), String(cell)).toBe(AMOUNT_INVALID)
   })
 
@@ -69,6 +69,9 @@ describe('readAmountCell', () => {
   it('keeps the old text cleaning: digits and the first dot', () => {
     for (const [text, want] of [
       ['₳1,000.29', 100_029],
+      ['1,000,000', 100_000_000],
+      ['$1,234,567.5 ADA', 123_456_750],
+      ['+5', 500],
       ['0.2.9', 29],
       ['..29', 2900],
       ['0..29', 29],
@@ -76,8 +79,27 @@ describe('readAmountCell', () => {
       ['$0.57 ADA', 57],
       ['5 ETH', 500],
       ['10 each', 1000],
-      ['-3', 300], // the old cleaning drops a text cell's minus sign: kept, out of #132's scope
     ] as const)
       expect(units(text, 2), text).toBe(want)
+  })
+
+  // #180: a sign or a decimal comma used to be cleaned away (`-5` paid 5, `1,5` paid 15, `1.234,56` paid 1.23456)
+  it('refuses a minus sign, in a number or a text cell', () => {
+    for (const cell of [-5, -0.5, -Infinity, '-5', '-3', ' -5 ', '−5', '–5', '—5', '‐5', '－5', '5-', '-5 ADA', 'ADA -5', '-1,000', '5 - 2', '-.5'])
+      expect(error(cell, 2), String(cell)).toBe(AMOUNT_NEGATIVE)
+    expect(AMOUNT_NEGATIVE).toBe('Amount has a minus sign: only positive amounts can be paid')
+  })
+
+  it('refuses a comma that could be a decimal comma', () => {
+    for (const text of ['1,5', '1.234,56', '1,50', '1,500', '12,345', '1,000,5', '1,0000', ',5', '5,', '1,000.000,5', '1 000,50', '5,5 ADA', '1,,000', '1.000,000'])
+      expect(error(text, 2), text).toBe(AMOUNT_DECIMAL_COMMA)
+    expect(AMOUNT_DECIMAL_COMMA).toBe('Amount has a comma that could mean decimals: write 1.5 for decimals, and 1500 or 1,000,000 for thousands')
+  })
+
+  it('keeps thousands commas that cannot be misread: two groups or more, or a dot after them', () => {
+    expect(units('1,000,000', 0)).toBe(1_000_000)
+    expect(units('12,345,678.9', 1)).toBe(123_456_789)
+    expect(units('1,500.5', 1)).toBe(15_005)
+    expect(units('1,500.', 0)).toBe(1500)
   })
 })

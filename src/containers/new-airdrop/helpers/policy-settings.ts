@@ -42,10 +42,22 @@ export const weightVisibility = (policies: Policy[], kindOf: (policyId: string) 
   return policies.map((obj) => showsWeight(kindOf(obj.policyId), count, obj))
 }
 
-/** A points row the snapshot uses: every field filled, none 0 (so a rank range starting at 0 is left out). */
-export const isTraitRowComplete = ({ category, trait, amount }: PolicyTraitOptions) => !!category && !!trait && !!amount
-export const isRankRowComplete = ({ minRange, maxRange, amount }: PolicyRankOptions) => !!minRange && !!maxRange && !!amount
-export const isWhaleRowComplete = ({ groupSize, amount }: PolicyWhaleOptions) => !!groupSize && !!amount
+/**
+ * A points, weight or range field's rule: a finite number of 0 or more, or `null` to leave the value as it was.
+ * `Infinity` and `1e999` are numbers too, so they are refused here, not at the plan step (#180).
+ */
+export const readNumberField = (v: string): number | null => {
+  const n = Number(v)
+  return Number.isFinite(n) && n >= 0 ? n : null
+}
+
+/** A finite number above 0. */
+const isPositive = (n: number) => Number.isFinite(n) && n > 0
+
+/** A points row the snapshot uses: every field filled, every number finite and above 0 (so a rank range starting at 0 is left out). */
+export const isTraitRowComplete = ({ category, trait, amount }: PolicyTraitOptions) => !!category && !!trait && isPositive(amount)
+export const isRankRowComplete = ({ minRange, maxRange, amount }: PolicyRankOptions) => isPositive(minRange) && isPositive(maxRange) && isPositive(amount)
+export const isWhaleRowComplete = ({ groupSize, amount }: PolicyWhaleOptions) => isPositive(groupSize) && isPositive(amount)
 
 /** A points list switched on starts with one empty row; switched off, it has none. */
 export const pointsRowsOnToggle = <Row>(on: boolean, init: Row): Row[] => (on ? [deepClone(init)] : [])
