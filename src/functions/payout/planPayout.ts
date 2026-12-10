@@ -627,12 +627,15 @@ export const preparePlan = (input: PlanPayoutParams): PreparedPlan => {
   return { ctx, queue, devPayment, pool, required, skipped };
 };
 
+/** Per-TX bytes besides the payment outputs: inputs, witnesses, change, and the CIP-20 message with its hash (#167). */
+const TX_OVERHEAD_BYTES = 400 + AIRDROP_AUXILIARY_DATA_HEX.length / 2 + 35;
+
 /** Fees for paying `payments` in full TXs, estimated from their output bytes plus per-TX overhead. */
 const estimateFees = (payments: readonly PreparedPayment[], ctx: BuildContext): bigint => {
   const { minFeeA, minFeeB } = ctx.params;
   const bytes = payments.reduce((s, p) => s + p.outputBytes, 0);
-  const txCount = Math.max(1, Math.ceil(bytes / (ctx.sizeLimit - 400)));
-  return BigInt(minFeeA) * BigInt(bytes + ctx.sizeMargin * txCount) + (BigInt(minFeeB) + BigInt(minFeeA) * 400n) * BigInt(txCount);
+  const txCount = Math.max(1, Math.ceil(bytes / (ctx.sizeLimit - TX_OVERHEAD_BYTES)));
+  return BigInt(minFeeA) * BigInt(bytes + ctx.sizeMargin * txCount) + (BigInt(minFeeB) + BigInt(minFeeA) * BigInt(TX_OVERHEAD_BYTES)) * BigInt(txCount);
 };
 
 const adaMessage = (shortfall: bigint) =>
