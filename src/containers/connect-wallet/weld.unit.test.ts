@@ -44,4 +44,9 @@ describe('mergeWallets', () => {
     expect(rows).toHaveLength(4)
     expect(rows.every((r) => !r.installed)).toBe(true)
   })
+
+  it("sends MetaMask (Weld's nufiSnap) to MetaMask's store page, not NuFi's (#158)", () => {
+    const rows = mergeWallets([{ ...cat('nufiSnap', 'MetaMask'), website: 'https://chrome.google.com/webstore/detail/nufi/x' }], [])
+    expect(rows[0].website).toBe('https://chromewebstore.google.com/detail/metamask/nkbihfbeogaeaoehlefnkodbefgpgknn')
+  })
 })

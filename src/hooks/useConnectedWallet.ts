@@ -51,6 +51,13 @@ const fetchTokens = async (assets?: WalletAsset[]): Promise<PopulatedToken[]> =>
   }
 }
 
+/**
+ * Shared by every mounted instance of the hook (the connect button and several steps): only the
+ * latest token read applies, and a balance change starts one read, not one per instance (#158).
+ */
+let fetchSeq = 0
+let seenBalance = { ownerKey: '', balance: '' }
+
 export const useConnectedWallet = (): UseConnectedWallet => {
   const lovelaces = useWallet((s) => (s.isConnected ? s.balanceLovelace : 0)) || 0
   const stakeKey = useStakeKey()
@@ -61,23 +68,33 @@ export const useConnectedWallet = (): UseConnectedWallet => {
   const cip30Api = useCip30Api()
   const apiRef = useRef(cip30Api)
   apiRef.current = cip30Api
-  const { tokens, addTokens, setAssets, resetForWallet, claimFetch, isFetching, setIsFetching } = useWalletStore()
+  const { tokens, addTokens, setTokens, setAssets, resetForWallet, claimFetch, isFetching, setIsFetching } = useWalletStore()
+  /** The wallet's whole balance (CBOR), refreshed by Weld every 30 s: a change means a top-up or a spend. */
+  const balanceEncoded = useWallet((s) => (s.isConnected ? s.balanceEncoded : '')) || ''
 
   const refetch = useCallback(
     async () => {
       const walletApi = apiRef.current
       if (!ownerKey || !walletApi) return
+      const seq = ++fetchSeq
+      // a newer read (or another account) took over: this one's results no longer apply
+      const current = () => seq === fetchSeq && useWalletStore.getState().ownerKey === ownerKey
       setIsFetching(true)
       try {
         const assets = cip30BalanceToAssets(await walletApi.getBalance())
-        if (useWalletStore.getState().ownerKey !== ownerKey) return
+        if (!current()) return
         setAssets(assets)
         const fetched = await fetchTokens(assets)
-        if (useWalletStore.getState().ownerKey === ownerKey) addTokens(fetched)
+        if (!current()) return
+        // tokens the wallet no longer holds are dropped (by the wallet's own balance, so a failed
+        // metadata lookup never drops a held token); ADA comes from Weld's balance
+        const held = new Set(assets.map((a) => a.unit))
+        setTokens(useWalletStore.getState().tokens.filter((t) => t.tokenId === 'lovelace' || held.has(t.tokenId)))
+        addTokens(fetched)
       } catch (error) {
         console.error(error)
       } finally {
-        if (useWalletStore.getState().ownerKey === ownerKey) setIsFetching(false)
+        if (current()) setIsFetching(false)
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -93,6 +110,17 @@ export const useConnectedWallet = (): UseConnectedWallet => {
   useEffect(() => {
     if (claimFetch(ownerKey)) refetch()
   }, [ownerKey, claimFetch, refetch])
+
+  // the balance changed after the first read (a top-up, or a payout): token balances are read again (#158)
+  useEffect(() => {
+    if (!ownerKey || !balanceEncoded) return
+    const seen = seenBalance
+    if (seen.ownerKey === ownerKey && seen.balance === balanceEncoded) return
+    seenBalance = { ownerKey, balance: balanceEncoded }
+    // the first balance of an account is read by the fetch above
+    if (seen.ownerKey !== ownerKey || !seen.balance) return
+    refetch()
+  }, [ownerKey, balanceEncoded, refetch])
 
   useEffect(() => {
     if (connected && !!lovelaces)

@@ -1,3 +1,4 @@
+import { bech32 } from 'bech32'
 import type { PayoutWallet, TxSignatureRequest } from '@/functions/payout'
 import { txHashOfCbor } from '@/functions/payout/txMeasure'
 import { changeAddressToBech32 } from '@/functions/payout/runBatchedPayout'
@@ -76,4 +77,27 @@ export const observePayoutWallet = (api: PayoutWallet, events: PayoutWalletEvent
   const direct = bulk(api.signTxs, api)
   if (direct) wrapped.signTxs = direct
   return wrapped
+}
+
+/**
+ * A CIP-30 reward address (hex, or already bech32) as a bech32 stake address. Null when it isn't a
+ * Shelley reward address (header 0xe_ key hash or 0xf_ script hash, 29 bytes).
+ */
+export const rewardAddressToBech32 = (raw: string): string | null => {
+  if (/^stake(_test)?1/.test(raw)) return raw
+  if (!/^[0-9a-f]{58}$/i.test(raw)) return null
+  const bytes = Uint8Array.from(raw.match(/../g)!.map((b) => parseInt(b, 16)))
+  const type = bytes[0] >> 4
+  if (type !== 0xe && type !== 0xf) return null
+  return bech32.encode((bytes[0] & 0x0f) === 1 ? 'stake' : 'stake_test', bech32.toWords(bytes), 1000)
+}
+
+/**
+ * Whether the wallet signs for the account the page shows (M5, #158): an account switched inside
+ * the wallet can keep the same API object while the page still names the old stake key.
+ */
+export const walletSignsFor = async (api: { getRewardAddresses?: () => Promise<string[]> }, stakeKey: string): Promise<boolean> => {
+  if (!stakeKey || typeof api.getRewardAddresses !== 'function') return false
+  const addresses = await api.getRewardAddresses()
+  return Array.isArray(addresses) && addresses.some((a) => rewardAddressToBech32(a) === stakeKey)
 }

@@ -1,6 +1,5 @@
 import React, { type Dispatch, forwardRef, type SetStateAction, useImperativeHandle, useMemo, useState } from 'react'
 import api from '@/utils/api'
-import { read, utils, writeFile } from 'xlsx'
 import { StatusType } from '@/@types/status'
 import { Button, Callout, FileDrop, Progress, Spinner, SummaryRow, TD, TH, THead, TR, Table, WarnIcon } from '@/ui'
 import { StepHeading } from '../components'
@@ -26,7 +25,9 @@ const EXAMPLE_ROWS = [
 const NO_PAYABLE_WALLET = 'No wallet in this file can receive a payout'
 
 /** A starter sheet with the two columns the step reads. */
-const downloadTemplate = () => {
+const downloadTemplate = async () => {
+  // xlsx is loaded only when a sheet is read or written (#158)
+  const { utils, writeFile } = await import('xlsx')
   const wb = utils.book_new()
   utils.book_append_sheet(wb, utils.json_to_sheet(EXAMPLE_ROWS), 'Recipients')
   writeFile(wb, 'ada-drop-custom-list.xlsx')
@@ -88,6 +89,7 @@ export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData,
 
     try {
       const buffer = await file.arrayBuffer()
+      const { read, utils } = await import('xlsx')
       const wb = read(buffer, { type: 'buffer' })
       const rows: Record<string, any>[] = utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]])
 
@@ -139,7 +141,7 @@ export const LoadFile = forwardRef<FormRef<Data>, LoadFileProps>(({ defaultData,
         }
         action={
           !started && (
-            <Button size='sm' onClick={downloadTemplate}>
+            <Button size='sm' onClick={() => void downloadTemplate()}>
               Download template
             </Button>
           )

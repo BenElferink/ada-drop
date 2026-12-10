@@ -31,11 +31,14 @@ export type PaidBatch = {
 }
 
 /**
+ * `entry`: the run's own account of the TX (`onBeforeSubmit`, #156): whom it pays by stake key,
+ * whether it carries the service fee, its inputs and TTL. Saved before the submit, and preferred
+ * on restore; records saved before it (#155) are read from `cbor` instead (#158).
  * `change`: the paying wallet's change address, so a reload can tell change from a payment (#155).
  * `fee`: whether its output 0 is the service fee (the first TX sent while the fee is unpaid): the
  * service wallet may also be on the list, and the fee is never its payout (#155).
  */
-export type InFlightTx = { txHash: string; cbor: string; at: number; change?: string; fee?: boolean }
+export type InFlightTx = { txHash: string; cbor?: string; at: number; change?: string; fee?: boolean; entry?: UnresolvedPayoutTx }
 
 /** What a finished payout paid, kept in its tombstone: a later page of this token asks before paying them again. */
 export type ClosedPayout = {
@@ -59,6 +62,8 @@ export type SavedPayout = {
   airdropId: string | null
   /** Paid TXs the server couldn't record yet. */
   unrecorded: PaidBatch[]
+  /** The TX that paid the service fee, for the receipt (records saved before #158 have none). */
+  feeTxHash?: string | null
   /**
    * Set when the payout finished or was started over: a tombstone, so a page opened before that
    * (another tab) can tell and won't pay it again. A page opened after it starts a new payout.
@@ -273,6 +278,7 @@ export const mergePayoutState = (mine: PayoutState, stored: PayoutState, base: P
     unresolvedTxs,
     inFlight: addForeign(mine.inFlight, stored.inFlight, base.inFlight, txId).filter((t) => !paidHashes.has(t.txHash) && !unresolvedHashes.has(t.txHash)),
     airdropId: pick(mine.airdropId, stored.airdropId, base.airdropId),
+    feeTxHash: pick(mine.feeTxHash ?? null, stored.feeTxHash ?? null, base.feeTxHash ?? null),
     unrecorded: addForeign(mine.unrecorded, stored.unrecorded, base.unrecorded, txId),
   }
 }
@@ -342,6 +348,17 @@ export const readInFlight = (
   tokenId: string,
   { match = recipientMatcher(recipients), payer = null }: { match?: ReturnType<typeof recipientMatcher>; payer?: string | null } = {},
 ): { unresolved: UnresolvedPayoutTx | null; listed: number; unknownOutputs: number } => {
+  // the run's own account, saved before the submit: exact, whatever the list became since (#158)
+  if (tx.entry) {
+    const listedKeys = new Set(recipients.map((r) => r.stakeKey))
+    const unresolved = { ...tx.entry, recipients: tx.entry.recipients.map((r) => ({ ...r })) }
+    return {
+      unresolved: unresolved.recipients.length || unresolved.devFee ? unresolved : null,
+      listed: unresolved.recipients.filter((r) => listedKeys.has(r.stakeKey)).length,
+      unknownOutputs: 0,
+    }
+  }
+  if (!tx.cbor) throw new Error('In-flight TX with neither its entry nor its CBOR')
   const decoded = Transaction.fromCBORHex(tx.cbor)
   const changeCredentials = new Set([tx.change ? stakeCredentialOfAddress(tx.change) : null, payer ? stakeCredentialOfStakeKey(payer) : null].filter((c): c is string => !!c))
   const paid: UnresolvedPayoutTx['recipients'] = []

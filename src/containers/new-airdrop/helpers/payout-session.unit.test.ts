@@ -6,7 +6,7 @@ import type { PayoutRecipient } from '@/@types'
 import { MAINNET_PROTOCOL_PARAMS as PP } from '@/functions/payout/fixtures/mainnetProtocolParams'
 import { createMockLedger, testWallet, type MockWalletOptions } from '@/functions/payout/fixtures/mockCip30Ledger'
 import { ada, makeRecipients, rng } from '@/functions/payout/fixtures/plannerWallets'
-import { runBatchedPayout, type RunBatchedPayoutParams } from '@/functions/payout'
+import { runBatchedPayout, type RunBatchedPayoutParams, type UnresolvedPayoutTx } from '@/functions/payout'
 import { createPayoutSession, PayoutNotSavedError } from './payout-session'
 import { observePayoutWallet } from './payout-wallet'
 import { payoutStoreKey } from './payout-store'
@@ -65,6 +65,8 @@ const pageLoad = (ctx: Ctx, overrides: Partial<RunBatchedPayoutParams> = {}, rec
       settlePollMs: 10_000,
       wait: async () => undefined,
       onBatchSubmitted: session.onBatchSubmitted,
+      // as the payout step does: each TX saved in the run's own form before its submit (#158)
+      onBeforeSubmit: session.onBeforeSubmit,
       ...overrides,
     })
     session.applyResult(result)
@@ -284,7 +286,9 @@ describe('payout session: reload safety (#147)', { timeout: 30_000 }, () => {
     const result = await page.run()
     expect(result.error).toBeDefined()
     for (const r of ctx.recipients) expect(ctx.ledger.paidTo(r.address)).toHaveLength(0)
-    expect(result).toMatchObject({ errorCode: 'NOT_SUBMITTED', unresolvedTxs: [] })
+    // with #156 the refused TX isn't kept as unresolved: nothing is left to save, and the stop says why
+    expect(result.errorCode).toBe('NOT_SUBMITTED')
+    expect(page.session.unresolvedTxs).toEqual([])
     // the TX never left the page, and says so (#155)
     expect(result.errorCause).toBeInstanceOf(PayoutNotSavedError)
     expect(result.errorCause).toMatchObject({ notSubmitted: true })
@@ -297,3 +301,115 @@ describe('payout session: reload safety (#147)', { timeout: 30_000 }, () => {
     expect(other.resumedFrom).toBeNull()
   })
 })
+
+describe('payout session: a TX whose confirmation failed (#156 contract, #158)', { timeout: 30_000 }, () => {
+  it("its wallets are not kept as paid, and the next run pays nobody twice once it landed", async () => {
+    const ctx = setup()
+    let confirms = 0
+    const first = pageLoad(ctx, {
+      confirmTx: async (txHash) => {
+        confirms += 1
+        await ctx.ledger.confirmTx(txHash)
+        // TX 2 reached the chain, but its confirmation timed out here
+        if (confirms === 2) throw new Error('confirmation timed out')
+      },
+    })
+    const result = await first.run()
+    expect(result.unresolvedTxs.length).toBeGreaterThan(0)
+    const maybe = new Set(result.unresolvedTxs.map((u) => u.txHash))
+    // none of the session's paid entries name a TX that may not have landed
+    expect(first.session.paid.filter((p) => maybe.has(p.txHash))).toEqual([])
+    expect(first.session.unresolvedTxs.map((u) => u.txHash).sort()).toEqual([...maybe].sort())
+
+    // a reload: the unresolved TXs are checked on chain (they landed), so their wallets aren't paid again
+    const second = pageLoad(ctx)
+    const after = await second.run()
+    expect(after.ended).toBe(true)
+    expectEachPaidOnce(ctx, ctx.recipients)
+  })
+
+  it("the fee TX's confirmation fails: the fee isn't kept as paid, and is paid once after the reload", async () => {
+    const ctx = setup()
+    let confirms = 0
+    const first = pageLoad(ctx, {
+      confirmTx: async (txHash) => {
+        confirms += 1
+        await ctx.ledger.confirmTx(txHash)
+        // TX 1 (with the service fee) reached the chain, but its confirmation timed out here
+        if (confirms === 1) throw new Error('confirmation timed out')
+      },
+    })
+    const result = await first.run()
+    expect(result.unresolvedTxs.some((u) => u.devFee)).toBe(true)
+    // the session follows the run: the TX that may not land holds the fee, not the flag
+    expect(first.session.devFeePaid).toBe(false)
+    expect(first.session.feeTxHash).toBeNull()
+
+    const second = pageLoad(ctx)
+    const after = await second.run()
+    expect(after.ended).toBe(true)
+    expectEachPaidOnce(ctx, ctx.recipients)
+  })
+})
+
+describe("payout session: the run's own form of each TX, saved before its submit (#156 contract, #158)", { timeout: 30_000 }, () => {
+  it('a reload after onBeforeSubmit, before the submit resolved: the exact recipients and the fee flag come back', async () => {
+    const ctx = setup()
+    // the service wallet is also on the list: its own payout is a recipient, the fee is apart
+    const dev = { stakeKey: ctx.devFee.stakeKey, address: ctx.devFee.address, payout: 3_000_000 } as PayoutRecipient
+    const recipients = [dev, ...ctx.recipients]
+    let saved!: UnresolvedPayoutTx
+    let reachedSubmit!: () => void
+    const submitting = new Promise<void>((resolve) => (reachedSubmit = resolve))
+    const first = pageLoad(
+      ctx,
+      {
+        onBeforeSubmit: (entry) => {
+          first.session.onBeforeSubmit(entry)
+          saved = structuredClone(entry)
+          reachedSubmit()
+          return new Promise<void>(() => undefined) // the page is gone before the submit resolves
+        },
+      },
+      recipients,
+    )
+    void first.run()
+    await submitting
+    expect(saved.devFee).toBe(true)
+    expect(saved.recipients.find((r) => r.stakeKey === dev.stakeKey)?.quantity).toBe(dev.payout)
+
+    // reload: that TX comes back as the run described it, not as read again from its CBOR
+    const second = pageLoad(ctx, {}, recipients)
+    expect(second.session.unresolvedTxs).toEqual([saved])
+    expect(second.session.devFeePaid).toBe(false)
+  })
+
+  it('a refused save in onBeforeSubmit: nothing is sent, and the run stops with NOT_SUBMITTED', async () => {
+    const ctx = setup()
+    const first = pageLoad(ctx, {
+      onBeforeSubmit: (entry) => {
+        refuseWrites = true
+        first.session.onBeforeSubmit(entry)
+      },
+    })
+    const result = await first.run()
+    expect(result.errorCode).toBe('NOT_SUBMITTED')
+    expect(ctx.ledger.paidTo(ctx.devFee.address)).toHaveLength(0)
+  })
+
+  it('the receipt names the fee TX after a reload and after Done', async () => {
+    const ctx = setup({ cip103: false, unknownInputs: 'throw', decline: (call) => call === 3 })
+    const first = pageLoad(ctx)
+    await first.run()
+    const feeTx = ctx.ledger.paidTo(ctx.devFee.address)[0].txHash
+    expect(first.session.feeTxHash).toBe(feeTx)
+
+    const second = pageLoad(ctx)
+    expect(second.session.feeTxHash).toBe(feeTx)
+    const result = await second.run()
+    expect(result.ended).toBe(true)
+    // finished (the saved record is gone): the receipt still names it
+    expect(second.session.feeTxHash).toBe(feeTx)
+  })
+})
+
