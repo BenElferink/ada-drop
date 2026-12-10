@@ -1,4 +1,5 @@
 import * as Address from "@evolution-sdk/evolution/Address";
+import * as Transaction from "@evolution-sdk/evolution/Transaction";
 import { MIN_LOVELACES_PER_WALLET } from "@/constants/common";
 import type { PayoutRecipient, StakeKey } from "@/@types";
 import { cip30UtxosToPlannerUtxos } from "./cip30Utxos";
@@ -7,6 +8,7 @@ import { PayoutPlanError, type PlannedTx, type PlannerUtxo } from "./planTypes";
 import { fetchIsTxOnChain, fetchProtocolParams, fetchTipSlot, fetchUtxoSpentState } from "./protocolParams";
 import { sleep } from "@/functions/sleep";
 import { PayoutSignError, signPlannedTxs, walletErrorInfo } from "./signPlannedTxs";
+import { txHashOfCbor } from "./txMeasure";
 import {
   isNotSubmittedError,
   type PaidRecipient,
@@ -84,6 +86,7 @@ export const runBatchedPayout = async (
     tokenId,
     confirmTx,
     onBatchSubmitted,
+    onTxConfirmed,
     onStatus,
     devFee = null,
     getProtocolParams = fetchProtocolParams,
@@ -265,6 +268,7 @@ export const runBatchedPayout = async (
       }
       inFlight.delete(hash);
       confirmedSinceSettle = true;
+      await onTxConfirmed?.(hash);
       for (const c of plannedByHash.get(hash)?.change ?? []) ownChange.set(refOf(c), c);
       if (hash === replacementHash) {
         // The replacement spent the replaced TXs' inputs: they can never land now.
@@ -335,7 +339,8 @@ export const runBatchedPayout = async (
         await confirmAll(pending);
         return { sent, expired: true };
       }
-      const entry = toUnresolved(tx, expiresAt, ttlSlot);
+      // with the signed bytes: after a reload, a TX that may still land can be sent again as is (#175)
+      const entry = { ...toUnresolved(tx, expiresAt, ttlSlot), cbor: signed[i] };
       // Outside the submit's try: a throw here means the wallet wasn't called this time. On a
       // retry, TX i's first submit may still have reached the node, so it isn't "not sent".
       try {
@@ -421,6 +426,73 @@ export const runBatchedPayout = async (
   };
 
   /**
+   * Sends a TX that may still land again, as the very bytes signed earlier (#175): a chained TX
+   * the wallet refused while its parent was unconfirmed, or one that dropped out of the mempool.
+   * Only while its TTL hasn't passed and every input is unspent in a block. The same hash can land
+   * only once, so this can't pay anyone twice. True once it is sent and confirmed; false (nothing
+   * changed) when it can't be sent now, and the caller waits as before.
+   */
+  const resendSaved = async (u: UnresolvedPayoutTx, tip: number): Promise<boolean> => {
+    // far enough from its TTL to be confirmed after the submit (as `submitChain` keeps it)
+    if (!u.cbor || u.ttlSlot === undefined || u.ttlSlot - tip <= TTL_MARGIN_MS / 1000 || !u.inputs?.length || !u.recipients.length) return false;
+    if (!sameAsThisList(u)) return false;
+    // anyone (or the fee) it pays already paid by another TX: sending it would pay them twice
+    if (u.recipients.some((r) => paidStakeKeys.has(r.stakeKey) || paidElsewhere(r.stakeKey, u.txHash))) return false;
+    if (u.devFee && devFeePaid) return false;
+    try {
+      const states = await Promise.all(u.inputs.map((ref) => getUtxoSpentState(ref)));
+      if (!states.every((state) => state.status === "unspent")) return false;
+    } catch {
+      return false;
+    }
+    const entry: UnresolvedPayoutTx = { ...u, recipients: u.recipients.map((r) => ({ ...r })) };
+    try {
+      await onBeforeSubmit?.(entry);
+    } catch (error) {
+      throw new StopPayout("NOT_SUBMITTED", `Transaction ${u.txHash} was not sent: ${walletErrorInfo(error).message}`, error);
+    }
+    try {
+      await wallet.submitTx(u.cbor);
+    } catch (error) {
+      if (isNotSubmittedError(error)) {
+        throw new StopPayout("NOT_SUBMITTED", `Transaction ${u.txHash} was not sent: ${walletErrorInfo(error).message}`, error);
+      }
+      // refused: it stays unresolved, and may still land until its TTL passes
+      return false;
+    }
+    unresolved.splice(unresolved.indexOf(u), 1);
+    markSpent(u.inputs);
+    await markSubmitted(entry, batchIndex + 1);
+    await confirmAll([u.txHash]);
+    return true;
+  };
+
+  /**
+   * A saved TX pays what this list asks for: every wallet in it is on the list with the same
+   * amount, and the service fee it carries (output 0) is this payout's, to the same address. A
+   * list changed since (wallets removed, an amount fixed, so a new fee) is planned afresh instead.
+   */
+  const sameAsThisList = (u: UnresolvedPayoutTx): boolean => {
+    let tx: Transaction.Transaction;
+    try {
+      if (txHashOfCbor(u.cbor!) !== u.txHash) return false;
+      tx = Transaction.fromCBORHex(u.cbor!);
+    } catch {
+      return false;
+    }
+    const payoutOf = new Map(recipients.map((r) => [r.stakeKey, r.payout]));
+    if (u.recipients.some((r) => payoutOf.get(r.stakeKey) !== r.quantity)) return false;
+    if (!u.devFee) return true;
+    const fee = tx.body.outputs[0];
+    if (!devFee || !fee) return false;
+    try {
+      return Address.toBech32(fee.address) === devFee.address && fee.assets.lovelace === BigInt(devFee.lovelace) && !Object.keys(fee.assets.multiAsset ?? {}).length;
+    } catch {
+      return false;
+    }
+  };
+
+  /**
    * Settles earlier unresolved TXs before planning: records the ones that landed, drops the ones
    * past their TTL (and the grace) once the chain proves they're off it, and stops while any can
    * still land. Only a TX whose every recipient is already paid, and that carries no service fee,
@@ -475,6 +547,7 @@ export const runBatchedPayout = async (
           else unresolved.shift();
           continue;
         }
+        if (await resendSaved(u, tip)) continue;
       } else {
         until = u.expiresAt + expiryGraceMs;
         if (now() > until) {
@@ -653,8 +726,9 @@ export const runBatchedPayout = async (
         // A submit error doesn't prove the TX stayed off chain (a timeout after the node took it).
         // Replanning its recipients then could pay them twice, so first watch for it.
         const failed = toSign[sent.failedAt];
-        // Kept as unresolved first, so no throw below can lose it; removed only once it landed.
-        const entry = toUnresolved(failed, expiresAt, ttlSlot);
+        // Kept as unresolved first, so no throw below can lose it; removed only once it landed. With
+        // its signed bytes: a later run sends it again as is once its parent is in a block (#175).
+        const entry = { ...toUnresolved(failed, expiresAt, ttlSlot), cbor: signed[sent.failedAt] };
         // A failed replacement doesn't free the TXs it replaced: unless it lands (confirmAll then
         // drops them), result() returns them as unresolved too.
         unresolved.push(entry);

@@ -65,7 +65,9 @@ const run = async (ctx: Ctx, session: PayoutSession, overrides: Partial<RunBatch
     settleMs: 30_000,
     settlePollMs: 10_000,
     wait: async () => undefined,
+    getUtxoSpentState: ctx.ledger.utxoSpentState,
     onBatchSubmitted: session.onBatchSubmitted,
+    onTxConfirmed: session.onTxConfirmed,
     ...overrides,
   })
   session.applyResult(result)

@@ -50,6 +50,12 @@ export type UnresolvedPayoutTx = {
   ttlSlot?: number;
   /** Local-clock estimate of when `ttlSlot` passes (display, and entries without `ttlSlot`). */
   expiresAt: number;
+  /**
+   * The signed TX as it was handed to the wallet's submit. While its inputs are unspent and its
+   * TTL hasn't passed, the next run sends these same bytes again instead of waiting (#175): the
+   * same hash can land only once.
+   */
+  cbor?: string;
 };
 
 /**
@@ -156,7 +162,13 @@ export type RunBatchedPayoutParams = {
    * unresolved TX. A throw stops the run with `NOT_SUBMITTED` before the wallet is called.
    */
   onBeforeSubmit?: (tx: UnresolvedPayoutTx) => void | Promise<void>;
+  /**
+   * A TX was submitted: its recipients count as paid for this run. It may still drop out of the
+   * mempool until `onTxConfirmed`, so keep it as a TX that may still land until then (#175).
+   */
   onBatchSubmitted?: (info: BatchSubmittedInfo) => void | Promise<void>;
+  /** `confirmTx` resolved for this TX: it is in a block, and its recipients are paid for good. */
+  onTxConfirmed?: (txHash: string) => void | Promise<void>;
   onStatus?: (info: {
     title: string;
     message: string;

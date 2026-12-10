@@ -1,6 +1,7 @@
 import type { PayoutRecipient } from '@/@types'
 import {
   DEFAULT_EXPIRY_GRACE_MS,
+  DEFAULT_TTL_SECONDS,
   type BatchSubmittedInfo,
   type PaidRecipient,
   type RunBatchedPayoutParams,
@@ -165,6 +166,8 @@ export const createPayoutSession = ({
   }
   /** Unresolved TXs handed to the run (`runParams`): `runBatchedPayout` settles those itself. */
   let handedToRun = new Set<string>()
+  /** TXs this page's run saved, sent or confirmed since `runParams`: its result accounts for them. */
+  let touchedByRun = new Set<string>()
 
   /** Wallets on this list a payout that finished lately paid; `ask` until the user chose. */
   const recentlyPaid: RecentlyPaid | null = (() => {
@@ -254,6 +257,23 @@ export const createPayoutSession = ({
     } catch {
       return null
     }
+  }
+
+  /**
+   * Whom the tombstone keeps: the wallets paid, and those of a TX that may still land (sent while
+   * the page was closed, or by another tab), so a page opened later asks before paying them (or
+   * the fee) again (#175).
+   */
+  const paidOrMayLand = () => {
+    const have = new Set(state.paid.map((p) => p.stakeKey))
+    const mayLand: PaidRecipient[] = []
+    for (const u of state.unresolvedTxs)
+      for (const r of u.recipients)
+        if (!have.has(r.stakeKey)) {
+          have.add(r.stakeKey)
+          mayLand.push({ stakeKey: r.stakeKey, txHash: u.txHash, quantity: r.quantity })
+        }
+    return { paid: [...state.paid, ...mayLand], devFeePaid: state.devFeePaid || state.unresolvedTxs.some((u) => u.devFee) }
   }
 
   const canDiscard = () =>
@@ -364,6 +384,7 @@ export const createPayoutSession = ({
     /** What `runBatchedPayout` (and the plan preview) is told about earlier progress. */
     runParams: (): Pick<RunBatchedPayoutParams, 'paidStakeKeys' | 'paidRecipients' | 'devFeePaid' | 'unresolvedTxs'> => {
       handedToRun = new Set(state.unresolvedTxs.map((u) => u.txHash))
+      touchedByRun = new Set()
       return {
         paidStakeKeys: new Set(state.paid.map((p) => p.stakeKey)),
         paidRecipients: state.paid.map((p) => ({ ...p })),
@@ -386,6 +407,7 @@ export const createPayoutSession = ({
       if (checkClosedElsewhere()) throw new PayoutClosedElsewhereError()
       pruneInFlight()
       checkNotPaidElsewhere(entry.txHash, new Set(entry.recipients.map((r) => r.stakeKey)))
+      touchedByRun.add(entry.txHash)
       const saved = { ...entry, recipients: entry.recipients.map((r) => ({ ...r })), ...(entry.inputs ? { inputs: [...entry.inputs] } : {}) }
       const existing = state.inFlight.find((t) => t.txHash === entry.txHash)
       const before = existing ? { ...existing } : null
@@ -404,30 +426,66 @@ export const createPayoutSession = ({
       // the run plans the fee (output 0) only while it is unpaid, and only once: it starts from this
       // page's devFeePaid, and a TX of it that lands reaches it here first (`onBatchSubmitted`)
       const entry = state.inFlight.find((t) => t.txHash === txHash)?.entry
-      const fee = !!devFeeAddress && !state.devFeePaid && !state.inFlight.some((t) => t.txHash !== txHash && t.fee !== false)
+      const fee =
+        !!devFeeAddress &&
+        !state.devFeePaid &&
+        !state.inFlight.some((t) => t.txHash !== txHash && t.fee !== false) &&
+        !state.unresolvedTxs.some((u) => u.txHash !== txHash && u.devFee)
       // the run's own account when `onBeforeSubmit` saved it (exact); else read from the CBOR
       checkNotPaidElsewhere(txHash, entry ? new Set(entry.recipients.map((r) => r.stakeKey)) : stakeKeysOf(cbor, change, fee))
-      // saved by `onBeforeSubmit` already: that form is the exact one, and is kept
-      const known = state.inFlight.some((t) => t.txHash === txHash)
-      if (!known) state.inFlight.push({ txHash, cbor, at: now(), fee, ...(change ? { change } : {}) })
+      // saved by `onBeforeSubmit` already: that form is the exact one, and is kept, with the signed
+      // bytes next to it (a resumed run may send them again, #175)
+      const known = state.inFlight.find((t) => t.txHash === txHash)
+      const before = known ? { ...known } : null
+      touchedByRun.add(txHash)
+      // the run's form carries the signed bytes already (kept once, not twice)
+      if (known && !known.entry?.cbor) Object.assign(known, { cbor, ...(change ? { change } : {}) })
+      else if (!known) state.inFlight.push({ txHash, cbor, at: now(), fee, ...(change ? { change } : {}) })
       // this page sends now: the related records it took in are retired once this is saved
       mayRetire = true
       if (persist() === 'failed') {
-        if (!known) state.inFlight = state.inFlight.filter((t) => t.txHash !== txHash)
+        state.inFlight = before ? state.inFlight.map((t) => (t.txHash === txHash ? before : t)) : state.inFlight.filter((t) => t.txHash !== txHash)
         throw new PayoutNotSavedError()
       }
     },
 
+    /**
+     * A TX went out. It isn't paid yet: until it is in a block (`onTxConfirmed`) it can drop out
+     * of the mempool, so it is kept as a TX that may still land, with its signed bytes. A reload
+     * before then checks it on chain, and sends it again if it can, instead of counting its
+     * wallets as paid (#175).
+     */
     onBatchSubmitted: (info: BatchSubmittedInfo) => {
+      touchedByRun.add(info.txHash)
+      const inFlight = state.inFlight.find((t) => t.txHash === info.txHash)
       const tx = unresolvedFor(info.txHash)
-      // a TX we can't read is assumed to carry the fee: a resumed run never pays it twice
-      const carriesFee = tx ? tx.devFee : true
-      if (carriesFee && !state.devFeePaid) setFeeTxHash(info.txHash)
-      state.devFeePaid ||= carriesFee
-      const have = new Set(state.paid.map((p) => p.stakeKey))
-      state.paid = [...state.paid, ...info.allPaidRecipients.filter((p) => !have.has(p.stakeKey)).map((p) => ({ ...p }))]
+      const cbor = inFlight?.entry?.cbor ?? tx?.cbor
+      const entry: UnresolvedPayoutTx = tx
+        ? { ...tx, recipients: tx.recipients.map((r) => ({ ...r })), ...(cbor ? { cbor } : {}) }
+        : {
+            // a TX we can't read is assumed to carry the fee: a resumed run never pays it twice
+            txHash: info.txHash,
+            recipients: info.batchRecipients.map(({ stakeKey, quantity }) => ({ stakeKey, quantity })),
+            devFee: true,
+            expiresAt: (inFlight?.at ?? now()) + DEFAULT_TTL_SECONDS * 1000,
+          }
+      state.unresolvedTxs = [...state.unresolvedTxs.filter((u) => u.txHash !== info.txHash), entry]
       state.inFlight = state.inFlight.filter((t) => t.txHash !== info.txHash)
-      state.unresolvedTxs = state.unresolvedTxs.filter((u) => u.txHash !== info.txHash)
+      mayRetire = true
+      persist()
+    },
+
+    /** A TX is in a block: its wallets (and the fee, if it carried it) are paid for good. */
+    onTxConfirmed: (txHash: string) => {
+      touchedByRun.add(txHash)
+      const tx = state.unresolvedTxs.find((u) => u.txHash === txHash)
+      if (!tx) return
+      if (tx.devFee && !state.devFeePaid) setFeeTxHash(txHash)
+      state.devFeePaid ||= tx.devFee
+      const have = new Set(state.paid.map((p) => p.stakeKey))
+      state.paid = [...state.paid, ...tx.recipients.filter((r) => !have.has(r.stakeKey)).map((r) => ({ stakeKey: r.stakeKey, txHash, quantity: r.quantity }))]
+      state.unresolvedTxs = state.unresolvedTxs.filter((u) => u.txHash !== txHash)
+      state.inFlight = state.inFlight.filter((t) => t.txHash !== txHash)
       mayRetire = true
       persist()
     },
@@ -445,8 +503,22 @@ export const createPayoutSession = ({
       // the fee may not land (that TX, kept unresolved with `devFee`, keeps it from being planned twice)
       state.devFeePaid = result.devFeePaid
       if (feeTxHash && maybe.has(feeTxHash)) setFeeTxHash(null)
-      state.unresolvedTxs = result.unresolvedTxs.map((u) => ({ ...u, recipients: [...u.recipients] }))
-      state.inFlight = []
+      // the run's TXs as it left them, with the signed bytes this page saved for them (#175); TXs
+      // another writer sent meanwhile (no run locks) stay, so their wallets aren't planned again
+      const fromRun = new Set([...handedToRun, ...touchedByRun, ...result.unresolvedTxs.map((u) => u.txHash), ...result.paidRecipients.map((p) => p.txHash)])
+      const savedCbor = new Map([
+        // only a run's own saved entry: a record read back from its bytes isn't known exactly
+        ...state.inFlight.flatMap((t) => (t.entry?.cbor ? [[t.txHash, t.entry.cbor] as const] : [])),
+        ...state.unresolvedTxs.flatMap((u) => (u.cbor ? [[u.txHash, u.cbor] as const] : [])),
+      ])
+      state.unresolvedTxs = [
+        ...result.unresolvedTxs.map((u) => {
+          const cbor = u.cbor ?? savedCbor.get(u.txHash)
+          return { ...u, recipients: [...u.recipients], ...(cbor ? { cbor } : {}) }
+        }),
+        ...state.unresolvedTxs.filter((u) => !fromRun.has(u.txHash)),
+      ]
+      state.inFlight = state.inFlight.filter((t) => !fromRun.has(t.txHash))
       persist()
     },
 
@@ -467,7 +539,7 @@ export const createPayoutSession = ({
      */
     finish: () => {
       keepPendingHistory(tokenId, state.unrecorded)
-      const paid = { paid: state.paid, devFeePaid: state.devFeePaid }
+      const paid = paidOrMayLand()
       state = emptyPayoutState()
       base = emptyPayoutState()
       seenClosed.set(key, closeSavedPayout(key, 'finished', now(), paid))
@@ -499,7 +571,7 @@ export const createPayoutSession = ({
       if (!canDiscard()) return 'busy'
       if (JSON.stringify([state.paid, state.devFeePaid, state.unresolvedTxs, state.inFlight].map((x) => (Array.isArray(x) ? x.length : x))) !== seen) return 'changed'
       keepPendingHistory(tokenId, state.unrecorded, false)
-      const paid = { paid: state.paid, devFeePaid: state.devFeePaid }
+      const paid = paidOrMayLand()
       state = emptyPayoutState()
       base = emptyPayoutState()
       // the tombstone keeps whom it paid (related records included): a page of any of those lists

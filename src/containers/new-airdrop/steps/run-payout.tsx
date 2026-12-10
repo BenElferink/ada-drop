@@ -602,6 +602,8 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           // a new signing round (the first, or a replan after a refused chain)
           if (title === "Waiting for your wallet") dispatchTx({ type: "round", batchCount });
         },
+        // a sent TX counts as paid in the saved payout only once it is in a block (#175)
+        onTxConfirmed: session.onTxConfirmed,
         onBatchSubmitted: async (info) => {
           session.onBatchSubmitted(info);
           setProcessedRecipients((prev) => withPaid(prev, info.allPaidRecipients));

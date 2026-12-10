@@ -351,7 +351,8 @@ export const readInFlight = (
   // the run's own account, saved before the submit: exact, whatever the list became since (#158)
   if (tx.entry) {
     const listedKeys = new Set(recipients.map((r) => r.stakeKey))
-    const unresolved = { ...tx.entry, recipients: tx.entry.recipients.map((r) => ({ ...r })) }
+    // with the signed bytes, when they were saved at the submit: a resumed run can send them again (#175)
+    const unresolved = { ...tx.entry, recipients: tx.entry.recipients.map((r) => ({ ...r })), ...(tx.cbor ? { cbor: tx.cbor } : {}) }
     return {
       unresolved: unresolved.recipients.length || unresolved.devFee ? unresolved : null,
       listed: unresolved.recipients.filter((r) => listedKeys.has(r.stakeKey)).length,
@@ -404,6 +405,8 @@ export const readInFlight = (
       devFee,
       ...(ttl !== undefined ? { ttlSlot: Number(ttl) } : {}),
       expiresAt: tx.at + DEFAULT_TTL_SECONDS * 1000,
+      // no signed bytes: whom it pays is read back here, not known exactly, so it is never sent
+      // again (only a run's own saved entry is, #175)
     },
     listed,
     unknownOutputs,
