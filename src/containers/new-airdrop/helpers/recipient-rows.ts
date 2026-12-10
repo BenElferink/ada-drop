@@ -1,6 +1,7 @@
 import { StatusType } from '@/@types/status'
 import { readAmountCell } from './amount-cell'
 import { ApiRequestError } from '@/functions/getWithRetry'
+import { CHAIN_API_CONCURRENCY } from '@/constants'
 import type { PayoutRecipient, Wallet } from '@/@types'
 
 export interface RowError {
@@ -23,6 +24,50 @@ interface ParseOptions {
   onSkip?: (skipped: RowError) => void
   /** After each row: rows done and rows in the sheet. */
   onRow?: (current: number, max: number) => void
+  /** Wallet lookups in flight at once: each is a chain API call, so it stays within its rate limit. */
+  concurrency?: number
+}
+
+type Lookup = { wallet: Wallet; error?: undefined } | { wallet?: undefined; error: unknown }
+
+/** The row's wallet cell: the first wallet column, as the row loop reads it. */
+const walletCellOf = (row: Record<string, any>): string | undefined => {
+  for (const [objKey, keyVal] of Object.entries(row)) {
+    if (WALLET_COLUMNS.includes(objKey?.toString().trim().toLowerCase())) return keyVal?.toString().trim()
+  }
+  return undefined
+}
+
+/**
+ * Looks every row's wallet up ahead of the row loop, `concurrency` at a time and in row order (#184: one at a time
+ * took ~5 min for 600 rows). The loop still reads the rows one by one, so problems and progress come in row order.
+ */
+const lookUpAhead = (rows: Record<string, any>[], getWallet: ParseOptions['getWallet'], concurrency: number): (Promise<Lookup> | undefined)[] => {
+  const cells = rows.map(walletCellOf)
+  const lookups: (Promise<Lookup> | undefined)[] = []
+  let running = 0
+  const queue: (() => void)[] = []
+  const next = () => {
+    if (running >= concurrency) return
+    const start = queue.shift()
+    if (start) start()
+  }
+  cells.forEach((cell, i) => {
+    if (cell === undefined) return
+    lookups[i] = new Promise<Lookup>((resolve) => {
+      queue.push(() => {
+        running++
+        getWallet(cell)
+          .then((wallet) => resolve({ wallet }), (error: unknown) => resolve({ error }))
+          .finally(() => {
+            running--
+            next()
+          })
+      })
+    })
+  })
+  for (let k = 0; k < concurrency; k++) next()
+  return lookups
 }
 
 /** A row whose wallet column isn't a $handle, an address or a stake key. */
@@ -36,7 +81,12 @@ export const SCRIPT_WALLET_SKIPPED = 'Script wallet, not paid'
  * Each row reads the first amount column and the first wallet column it meets. Recipients are the rows with a payout,
  * largest first. A row whose wallet is a script address is never a recipient: it is listed in `skipped` instead.
  */
-export const parseRecipientRows = async (rows: Record<string, any>[], decimals: number, { getWallet, onError, onSkip, onRow }: ParseOptions) => {
+export const parseRecipientRows = async (
+  rows: Record<string, any>[],
+  decimals: number,
+  { getWallet, onError, onSkip, onRow, concurrency = CHAIN_API_CONCURRENCY }: ParseOptions
+) => {
+  const lookups = lookUpAhead(rows, getWallet, Math.max(1, concurrency))
   const payload: PayoutRecipient[] = []
   const errors: RowError[] = []
   const skipped: RowError[] = []
@@ -76,7 +126,9 @@ export const parseRecipientRows = async (rows: Record<string, any>[], decimals: 
           detectedKeys['wallet'] = true
 
           try {
-            const { stakeKey, addresses } = await getWallet(val)
+            const lookup = await lookups[i]!
+            if (lookup.error !== undefined || !lookup.wallet) throw lookup.error
+            const { stakeKey, addresses } = lookup.wallet
 
             if (addresses[0].address.indexOf('addr1') !== 0) {
               fail({ row: i + 1, type: StatusType.Error, message: 'Address is not on Cardano', origin: addresses[0].address })

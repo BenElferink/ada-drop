@@ -27,7 +27,7 @@ const setup = (cip103 = true) => {
   return { ledger, common };
 };
 
-describe("previewPayout (#147)", { timeout: 30_000 }, () => {
+describe("previewPayout (#147)", () => {
   it("shows exactly the chain runBatchedPayout then signs and sends", async () => {
     const { ledger, common } = setup();
     const preview = await previewPayout(common);

@@ -99,7 +99,7 @@ describe("getUnpaidRecipients", () => {
   });
 });
 
-describe("runBatchedPayout with bulk signing", { timeout: 30_000 }, () => {
+describe("runBatchedPayout with bulk signing", () => {
   it("signs the whole chain in one CIP-103 call and pays every recipient once", async () => {
     const recipients = lovelaceRecipients(600);
     const { ledger, submitted, run } = setup({ recipients });
@@ -148,7 +148,7 @@ describe("runBatchedPayout with bulk signing", { timeout: 30_000 }, () => {
   });
 });
 
-describe("runBatchedPayout fallbacks", { timeout: 30_000 }, () => {
+describe("runBatchedPayout fallbacks", () => {
   it("without CIP-103: one signTx per TX, chain still sent in one go", async () => {
     const recipients = lovelaceRecipients(500);
     const { ledger, run } = setup({ recipients, wallet: { cip103: false } });
@@ -484,7 +484,7 @@ describe("runBatchedPayout fallbacks", { timeout: 30_000 }, () => {
   });
 });
 
-describe("runBatchedPayout resume after reload", { timeout: 30_000 }, () => {
+describe("runBatchedPayout resume after reload", () => {
   it("a second run with the stored txHashes pays only the rest, each recipient once", async () => {
     const recipients = lovelaceRecipients(600);
     let allowSubmits = 2;
