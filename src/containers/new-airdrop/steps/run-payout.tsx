@@ -42,8 +42,11 @@ import {
   payoutTotals,
   receiptRows,
   sortPayoutRows,
+  statusAfterReceipt,
   walletsLabel as walletsLabelOf,
 } from "../helpers/payout-display";
+
+const RECEIPT_ERROR_TITLE = "Error downloading receipt";
 import { initialTxProgress, isSent, sentTxs, txProgressReducer } from "../helpers/tx-progress";
 import { verifyMinRequiredAda } from "../helpers/verify-min-required-ada";
 import { verifyMinRequiredBalance } from "../helpers/verify-min-required-balance";
@@ -579,6 +582,8 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
         tokenId: defaultData.tokenId,
         ...session.runParams(),
         devFee: devFeeParams,
+        // each TX is saved in the run's own (stake-key) form before its submit (#156, #158)
+        onBeforeSubmit: session.onBeforeSubmit,
         confirmTx: async (txHash) => {
           dispatchTx({ type: "confirming", txHash });
           setStatus({
@@ -818,7 +823,8 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           wb,
           `ADA Drop - receipt (${new Date().toLocaleDateString()}).xlsx`,
         );
-        setStatus({ type: StatusType.Info, title: "", message: "" });
+        // a warning or an error about the payout (history not saved, paid with an error) stays
+        setStatus((prev) => statusAfterReceipt(prev, RECEIPT_ERROR_TITLE, { type: StatusType.Info, title: "", message: "" }));
       } catch (error: any) {
         const errMsg =
           error?.response?.data ||
@@ -827,7 +833,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           "UNKNOWN ERROR";
         setStatus({
           type: StatusType.Error,
-          title: "Error downloading receipt",
+          title: RECEIPT_ERROR_TITLE,
           message: errMsg,
         });
       }

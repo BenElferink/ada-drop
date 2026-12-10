@@ -1,7 +1,7 @@
 // #158: the payout step's numbers are the numbers the payout sends.
 import { describe, expect, it } from 'vitest'
 import type { PayoutRecipient } from '@/@types'
-import { countOnList, formatPayoutAmount, onListOnly, payoutTotals, receiptRows, sortPayoutRows, walletsLabel } from './payout-display'
+import { countOnList, formatPayoutAmount, onListOnly, payoutTotals, receiptRows, sortPayoutRows, statusAfterReceipt, walletsLabel } from './payout-display'
 
 const r = (n: number, payout: number, txHash?: string): PayoutRecipient => ({ stakeKey: `stake${n}`, address: `addr${n}`, payout, ...(txHash ? { txHash } : {}) })
 const ADA = { tokenId: 'lovelace', ticker: 'ADA', decimals: 6 }
@@ -67,3 +67,15 @@ describe('receiptRows', () => {
     expect(receiptRows([r(1, 5_000_000)], ADA, { ...fee, paid: false })).toHaveLength(1)
   })
 })
+
+describe('statusAfterReceipt', () => {
+  const cleared = { type: 'info', title: '', message: '' }
+  it("keeps a warning about the payout (history not saved) after the receipt downloads", () => {
+    const warning = { type: 'warning', title: '', message: 'Payout finished, but 1 transaction(s) could not be saved to the airdrop history' }
+    expect(statusAfterReceipt(warning, 'Error downloading receipt', cleared)).toBe(warning)
+  })
+  it("clears only the receipt's own earlier error", () => {
+    expect(statusAfterReceipt({ type: 'error', title: 'Error downloading receipt', message: 'x' }, 'Error downloading receipt', cleared)).toBe(cleared)
+  })
+})
+

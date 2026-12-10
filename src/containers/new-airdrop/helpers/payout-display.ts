@@ -113,3 +113,10 @@ export const receiptRows = (
     })
   return rows
 }
+
+/**
+ * The status shown once a receipt downloaded: only the receipt's own earlier error is cleared. A
+ * warning or error about the payout (history not saved, paid with an error) stays (#158).
+ */
+export const statusAfterReceipt = <S extends { title: string }>(prev: S, receiptErrorTitle: string, cleared: S): S =>
+  prev.title === receiptErrorTitle ? cleared : prev
