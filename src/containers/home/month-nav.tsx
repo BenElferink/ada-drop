@@ -1,7 +1,7 @@
 'use client'
 
 import type { AirdropMonthCount } from '@/@types'
-import { DiscordIcon, XIcon } from '@/icons/social'
+import { DiscordIcon, GitHubIcon, XIcon } from '@/icons/social'
 import { Select, cn } from '@/ui'
 import { monthLabel, totalCount } from './format'
 
@@ -14,6 +14,7 @@ interface Props {
 const SOCIALS = [
   { label: 'X', Icon: XIcon, href: 'https://x.com/intent/follow?screen_name=BadFoxMC' },
   { label: 'Discord', Icon: DiscordIcon, href: 'https://discord.gg/H72xVv7fHd' },
+  { label: 'GitHub', Icon: GitHubIcon, href: 'https://github.com/BenElferink/ada-drop' },
 ]
 
 export const MonthNav = ({ months, value, onChange }: Props) => {
