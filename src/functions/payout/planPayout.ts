@@ -7,8 +7,11 @@
  * - TX k+1 may spend TX k's change; every hash is known before signing, so the whole plan exists
  *   before the first signature.
  */
+import { blake2b } from "@noble/hashes/blake2.js";
 import * as Address from "@evolution-sdk/evolution/Address";
 import * as Assets from "@evolution-sdk/evolution/Assets";
+import * as AuxiliaryDataHash from "@evolution-sdk/evolution/AuxiliaryDataHash";
+import * as Metadata from "@evolution-sdk/evolution/Metadata";
 import * as Transaction from "@evolution-sdk/evolution/Transaction";
 import type * as TransactionBody from "@evolution-sdk/evolution/TransactionBody";
 import * as TransactionHash from "@evolution-sdk/evolution/TransactionHash";
@@ -28,9 +31,11 @@ import {
 import {
   SIZE_MARGIN_BYTES,
   TX_CODEC,
+  auxiliaryDataHexOfCbor,
   bodyHash,
   cborHeadLen,
   encodedValueSize,
+  hexToBytes,
   makeBody,
   makeOutput,
   minFeeForSize,
@@ -51,6 +56,7 @@ import {
   valueSize,
   witnessNeeds,
 } from "./txMeasure";
+import { AIRDROP_AUXILIARY_DATA_HEX, AIRDROP_TX_MESSAGE, CIP20_LABEL } from "./txMessage";
 
 const LOVELACE = "lovelace";
 const MAX_U64 = 2n ** 64n - 1n;
@@ -836,6 +842,7 @@ const verifyPlan = (
     if (txHashOfCbor(planned.cbor) !== planned.txHash) fail(`TX ${planned.index} hash mismatch`);
     if (Transaction.toCBORHex(tx, TX_CODEC) !== planned.cbor) fail(`TX ${planned.index} is not canonical CBOR`);
     if (tx.witnessSet.vkeyWitnesses?.length || tx.witnessSet.bootstrapWitnesses?.length) fail("unsigned TX carries witnesses");
+    checkAirdropMessage(planned, tx, fail);
     let balance: PlannerAssets = {};
     let lovelace = 0n;
     for (const ref of tx.body.inputs) {
@@ -913,6 +920,23 @@ const verifyPlan = (
   if (devPayment && devCount !== 1) fail("dev fee not paid exactly once");
   if (!devPayment && devCount) fail("unexpected dev fee");
   if (paid.size !== recipients.length || [...paid.values()].some((n) => n !== 1)) fail("a recipient is not paid exactly once");
+};
+
+/**
+ * The TX carries exactly the CIP-20 airdrop message (#167): its auxiliary data bytes are the
+ * expected ones, decode to `{ 674: { msg: [AIRDROP_TX_MESSAGE] } }`, and the body's
+ * `auxiliary_data_hash` is the blake2b-256 of those bytes as they appear in the TX.
+ */
+const checkAirdropMessage = (planned: PlannedTx, tx: Transaction.Transaction, fail: (message: string) => never) => {
+  const auxHex = auxiliaryDataHexOfCbor(planned.cbor);
+  if (auxHex !== AIRDROP_AUXILIARY_DATA_HEX) fail(`TX ${planned.index} does not carry the airdrop message`);
+  const metadata = tx.auxiliaryData?.metadata;
+  const msg = metadata && Metadata.size(metadata) === 1 ? Metadata.get(metadata, CIP20_LABEL) : undefined;
+  const lines = msg instanceof Map && msg.size === 1 ? msg.get("msg") : undefined;
+  if (!Array.isArray(lines) || lines.length !== 1 || lines[0] !== AIRDROP_TX_MESSAGE) fail(`TX ${planned.index} message is not the airdrop message`);
+  const hash = tx.body.auxiliaryDataHash;
+  const actual = Array.from(blake2b(hexToBytes(auxHex), { dkLen: 32 }), (b) => b.toString(16).padStart(2, "0")).join("");
+  if (!hash || AuxiliaryDataHash.toHex(hash) !== actual) fail(`TX ${planned.index} auxiliary data hash mismatch`);
 };
 
 /** Native assets of an output, keyed by unit. */
