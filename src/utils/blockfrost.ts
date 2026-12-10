@@ -1,4 +1,4 @@
-import { BLOCKFROST_API_KEY, BLOCKFROST_API_URL, BLOCKFROST_RATE_LIMIT_RPS } from '@/constants'
+import { BLOCKFROST_API_KEY, BLOCKFROST_API_URL, BLOCKFROST_RATE_LIMIT_RPS } from '@/constants/keys'
 import { BlockFrostAPI } from '@blockfrost/blockfrost-js'
 
 const RETRY_STATUS_CODES = [408, 413, 429, 500, 502, 503, 504, 520, 521, 522, 524]

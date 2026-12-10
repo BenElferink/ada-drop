@@ -10,13 +10,13 @@ export default defineConfig({
     hookTimeout: 120_000,
     fileParallelism: false,
     // .env / .env.local from the main checkout and this dir (shell env wins), e.g. PREPROD_TEST_WALLET_MNEMONIC
-    env: readTestnetEnv(__dirname),
+    env: readTestnetEnv(import.meta.dirname),
   },
   resolve: {
     alias: {
-      "@": path.resolve(__dirname, "./src"),
-      // As in vitest.config.ts: tests run server code directly.
-      "server-only": path.resolve(__dirname, "./src/db/testing/server-only-stub.ts"),
+      "@": path.resolve(import.meta.dirname, "./src"),
+      // As in vitest.config.mts: tests run server code directly.
+      "server-only": path.resolve(import.meta.dirname, "./src/db/testing/server-only-stub.ts"),
     },
   },
 });

@@ -1,4 +1,6 @@
 import type { AirdropMethodCode, AirdropMonthCount, AirdropTokenInfo } from '@/@types'
+import { IPFS_GATEWAY_URL } from '@/constants/public'
+import { formatIpfsReference } from '@/functions/formatIpfsReference'
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 
@@ -33,3 +35,26 @@ export const methodLabel = (method: AirdropMethodCode | null): string =>
 export const tickerLabel = (token: AirdropTokenInfo): string => token.ticker || token.name || `${token.id.slice(0, 8)}…`
 
 export const shortKey = (key: string): string => (key.length > 20 ? `${key.slice(0, 12)}…${key.slice(-7)}` : key)
+
+/**
+ * Token thumbnail for the history view, or '' for the letter mark. Token metadata is written by token minters, so an
+ * arbitrary image URL would make every viewer's browser call a host of the minter's choosing (leaking the viewer's IP).
+ * Only IPFS content (through our gateway), inline `data:image/` and same-origin paths load.
+ */
+export const historyImageUrl = (thumb: string): string => {
+  if (!thumb) return ''
+  if (thumb.startsWith('data:')) return thumb.startsWith('data:image/') ? thumb : ''
+  if (thumb.startsWith('/')) return thumb.startsWith('//') ? '' : thumb
+  if (/^[a-z][a-z0-9+.-]*:/i.test(thumb) && !thumb.startsWith('ipfs:')) {
+    // an https gateway link (…/ipfs/<cid>/…) is served from our gateway instead; any other host is dropped
+    try {
+      const { protocol, pathname, search } = new URL(thumb)
+      const match = protocol === 'https:' && pathname.match(/^\/ipfs\/(.+)$/)
+      return match ? `${IPFS_GATEWAY_URL}${match[1]}${search}` : ''
+    } catch {
+      return ''
+    }
+  }
+  const { url } = formatIpfsReference(thumb)
+  return url.startsWith(IPFS_GATEWAY_URL) ? url : ''
+}
