@@ -138,6 +138,8 @@ export const retryPendingHistory = async ({ record = recordAirdropTx, completeRe
   const run = async () => {
     const pending = loadPendingHistory()
     if (!pending.length) return
+    // the token each batch had when this run read it: a batch proven again meanwhile keeps its new one
+    const seenToken = new Map(pending.map((b) => [b.txHash, b.writeToken ?? null]))
     const done = new Set<string>()
     const waiting = new Set<string>()
     const toComplete = new Map<string, string>()
@@ -170,7 +172,7 @@ export const retryPendingHistory = async ({ record = recordAirdropTx, completeRe
     // a batch kept meanwhile by another payout stays as it was
     const left = loadPendingHistory()
       .filter((b) => !done.has(b.txHash))
-      .map((b) => (waiting.has(b.txHash) && !b.needsProof ? { ...b, needsProof: true } : b))
+      .map((b) => (waiting.has(b.txHash) && !b.needsProof && (b.writeToken ?? null) === seenToken.get(b.txHash) ? { ...b, needsProof: true } : b))
     savePendingHistory(left)
     for (const [id, writeToken] of toComplete) {
       if (left.some((b) => b.airdropId === id)) continue

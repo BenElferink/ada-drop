@@ -1403,6 +1403,9 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
             if (!session || !stakeKey) return;
             session.takeOverPayer(stakeKey);
             authRef.current = null;
+            // the new payer is asked for its own proof
+            proofDeclinedRef.current = false;
+            setHistoryNote(null);
             setSessionTick((n) => n + 1);
           }}
           onDeny={() => setConfirmTakeOver(false)}

@@ -502,6 +502,28 @@ describe('airdrop history not recorded at finish (M4)', () => {
     expect(waitingForProof('stake_test1me')).toEqual([])
   })
 
+  it('a batch proven again while a load-time retry runs keeps its new token (#135)', async () => {
+    const old = Date.now() - 7 * 3600_000
+    keepPendingHistory('lovelace', [
+      batch('s1', 'stake_test1x', { airdropId: 'a1', creator: 'stake_test1me', writeToken: tok('a1', 'stake_test1me') }),
+      batch('s2', 'stake_test1y', { airdropId: 'a2', creator: 'stake_test1me', writeToken: tok('a2', 'stake_test1me', old) }),
+    ])
+    let release!: () => void
+    const slow = new Promise<void>((resolve) => (release = resolve))
+    const running = retryPendingHistory({ record: async () => slow.then(() => Promise.reject(new Error('offline'))) })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    // meanwhile the payer proves s2's airdrop again (its own retry finds the lock held)
+    const fresh = tok('a2', 'stake_test1me')
+    await proveWaitingHistory({}, 'stake_test1me', 'localhost:3000', {
+      prove: async () => ({ ok: true as const, reused: false, auth: { airdropId: 'a2', writeToken: fresh } }),
+      retry: async () => undefined,
+    })
+    release()
+    await running
+    expect(loadPendingHistory().find((b) => b.txHash === 's2')).toMatchObject({ writeToken: fresh, needsProof: false })
+    expect(waitingForProof('stake_test1me').map((b) => b.txHash)).toEqual([])
+  })
+
   it('a declined re-proof keeps the batches waiting and stops asking', async () => {
     keepPendingHistory('lovelace', [batch('x1', 'stake_test1x', { airdropId: null, creator: 'stake_test1me' })])
     keepPendingHistory('lovelace', [batch('x2', 'stake_test1y', { airdropId: null, creator: 'stake_test1me' })])
