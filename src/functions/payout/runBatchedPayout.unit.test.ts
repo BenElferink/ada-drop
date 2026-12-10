@@ -251,6 +251,7 @@ describe("runBatchedPayout fallbacks", () => {
     const waiting = await run(resume(first));
     expect(waiting.errorCode).toBe("SUBMIT_FAILED");
     expect(waiting.error).toContain("may still reach the chain");
+    expect(waiting.error).toContain("Sign all works again as soon as it confirms");
     expect(waiting.unresolvedTxs).toEqual(resume(first).unresolvedTxs);
     expect(ledger.signCalls.length).toBe(signsBefore);
     expect(waiting.txHashes).toEqual([firstHash]);

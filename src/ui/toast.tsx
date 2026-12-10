@@ -59,8 +59,10 @@ const ICON: Record<ToastTone, ReactNode> = {
 /** Mount once near the app root. */
 export function Toaster() {
   const list = useSyncExternalStore(subscribe, () => items, () => EMPTY)
+  // Below the New Airdrop modal (z-[999]) and its popups: a toast never covers the modal's buttons (#198).
+  // Native <dialog>s sit in the top layer, above any z-index, as they already did.
   return (
-    <div aria-live='polite' className='console pointer-events-none fixed right-4 bottom-4 z-[10000] flex w-[min(360px,calc(100vw-32px))] flex-col gap-2 bg-transparent'>
+    <div aria-live='polite' className='console pointer-events-none fixed right-4 bottom-4 z-[998] flex w-[min(360px,calc(100vw-32px))] flex-col gap-2 bg-transparent'>
       {list.map((t) => (
         <div
           key={t.id}

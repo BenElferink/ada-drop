@@ -34,7 +34,7 @@ class CardanoTokenRegistry {
       try {
         const { data } = await axios.get<FetchedTokenMetadata>(uri, {
           headers: {
-            'Accept-Encoding': 'application/json',
+            Accept: 'application/json',
           },
         })
 

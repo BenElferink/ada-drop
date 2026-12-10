@@ -558,7 +558,7 @@ export const runBatchedPayout = async (
       }
       throw new StopPayout(
         "SUBMIT_FAILED",
-        `Transaction ${u.txHash} may still reach the chain until about ${timeOf(until)}. Continue after that, so its recipients aren't paid twice.`,
+        `Transaction ${u.txHash} may still reach the chain until about ${timeOf(until)}. Sign all works again as soon as it confirms, or after that time at the latest, so its recipients aren't paid twice.`,
       );
     }
   };
