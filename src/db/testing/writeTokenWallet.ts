@@ -50,13 +50,14 @@ export interface TokenOptions {
   signData?: TestSigner['signData']
 }
 
-/** A write token signed by `signer` for an airdrop of `tokenId`. */
-export const writeTokenFor = async (signer: TestSigner, options: TokenOptions = {}): Promise<{ token: string; airdropId: string }> => {
-  const airdropId = options.airdropId ?? newAirdropId()
-  const token = await makeAirdropWriteToken(
-    { site: options.site ?? TEST_SITE, airdropId, creatorStakeKey: signer.stakeKey, tokenId: options.tokenId ?? 'lovelace', method: options.method === undefined ? 'holders' : options.method },
-    options.signData ?? signer.signData,
-    options.now,
-  )
-  return { token, airdropId }
+/**
+ * A write token signed by `signer` (it covers all of the signer's airdrops), plus an airdrop to use
+ * it for: `airdropId` (new by default), `tokenId` and `method`, which go in each request's body.
+ */
+export const writeTokenFor = async (
+  signer: TestSigner,
+  options: TokenOptions = {},
+): Promise<{ token: string; airdropId: string; tokenId: string; method: AirdropMethodCode | null }> => {
+  const token = await makeAirdropWriteToken({ site: options.site ?? TEST_SITE, creatorStakeKey: signer.stakeKey }, options.signData ?? signer.signData, options.now)
+  return { token, airdropId: options.airdropId ?? newAirdropId(), tokenId: options.tokenId ?? 'lovelace', method: options.method === undefined ? 'holders' : options.method }
 }

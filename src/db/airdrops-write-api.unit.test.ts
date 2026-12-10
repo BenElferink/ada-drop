@@ -64,16 +64,24 @@ beforeEach(async () => {
 /** A new airdrop's id and write token (nothing is stored until its first tx). */
 const newAirdrop = async (tokenId = TOKEN, signer = CREATOR, method: 'holders' | null = 'holders') => {
   const { token: writeToken, airdropId } = await writeTokenFor(signer, { tokenId, method })
-  return { id: airdropId, writeToken }
+  return { id: airdropId, writeToken, tokenId, method }
 }
+
+type Target = { id: string; writeToken?: string; tokenId?: string; method?: string | null }
 
 const checkToken = (writeToken?: string, ip?: string) =>
   callRoute<Record<string, unknown>>(listRoute, { method: 'POST', body: {}, headers: writeToken ? bearer(writeToken) : {}, ip })
 
-const postTx = (a: { id: string; writeToken?: string }, txHash: string, recipients: { stakeKey: string; qty: string | number }[], ip?: string) =>
-  callRoute<Record<string, unknown>>(txsRoute, { method: 'POST', query: { airdrop_id: a.id }, body: { txHash, recipients }, headers: a.writeToken ? bearer(a.writeToken) : {}, ip })
+const postTx = (a: Target, txHash: string, recipients: { stakeKey: string; qty: string | number }[], ip?: string) =>
+  callRoute<Record<string, unknown>>(txsRoute, {
+    method: 'POST',
+    query: { airdrop_id: a.id },
+    body: { tokenId: a.tokenId ?? TOKEN, method: a.method === undefined ? 'holders' : a.method, txHash, recipients },
+    headers: a.writeToken ? bearer(a.writeToken) : {},
+    ip,
+  })
 
-const complete = (a: { id: string; writeToken?: string }) =>
+const complete = (a: Target) =>
   callRoute<Record<string, unknown>>(completeRoute, { method: 'POST', query: { airdrop_id: a.id }, body: {}, headers: a.writeToken ? bearer(a.writeToken) : {} })
 
 const claim = (...items: [number, string | number][]) => items.map(([stake, qty]) => ({ stakeKey: stakeKeyOf(stake), qty }))
@@ -98,10 +106,10 @@ const tampered = (writeToken: string, change: Record<string, string | null>) => 
 describe('write token lifetime (#135)', () => {
   it('lasts 24 hours: accepted at 23h59m, refused at 24h', async () => {
     const issued = Date.parse('2026-12-10T10:00:00.000Z')
-    const { token: t, airdropId } = await writeTokenFor(testSigner(1), { now: issued })
+    const { token: t } = await writeTokenFor(testSigner(1), { now: issued })
     expect(WRITE_TOKEN_TTL_MS).toBe(24 * 3600_000)
-    expect(verifyWriteToken(t, { site: TEST_SITE, airdropId, now: issued + 23 * 3600_000 + 59 * 60_000 }).airdropId).toBe(airdropId)
-    expect(() => verifyWriteToken(t, { site: TEST_SITE, airdropId, now: issued + 24 * 3600_000 })).toThrow(/expired/)
+    expect(verifyWriteToken(t, { site: TEST_SITE, now: issued + 23 * 3600_000 + 59 * 60_000 }).creatorStakeKey).toBe(testSigner(1).stakeKey)
+    expect(() => verifyWriteToken(t, { site: TEST_SITE, now: issued + 24 * 3600_000 })).toThrow(/expired/)
   })
 })
 
@@ -110,7 +118,7 @@ describe('POST /api/airdrops (write token check)', () => {
     const a = await newAirdrop()
     const r = await checkToken(a.writeToken)
     expect(r.status).toBe(200)
-    expect(r.body.id).toBe(a.id)
+    expect(r.body.creatorStakeKey).toBe(CREATOR.stakeKey)
     expect(Date.parse(r.body.expiresAt as string)).toBeGreaterThan(Date.now() + WRITE_TOKEN_TTL_MS - 60_000)
     expect(await rowCounts()).toEqual(NO_ROWS)
     expect(tokenRow).not.toHaveBeenCalled()
@@ -133,9 +141,9 @@ describe('POST /api/airdrops (write token check)', () => {
         "for another key signing with the creator's address in the header",
         async () => (await writeTokenFor(CREATOR, { signData: (p) => OTHER.signData(p, Buffer.from([0xe1, ...CREATOR.credential]).toString('hex')) })).token,
       ],
-      ['for a claim changed after signing (token)', async () => tampered((await newAirdrop()).writeToken, { tokenId: 'lovelace' })],
       ['for a claim changed after signing (stake key)', async () => tampered((await newAirdrop()).writeToken, { creatorStakeKey: OTHER.stakeKey })],
-      ['for a claim changed after signing (method)', async () => tampered((await newAirdrop()).writeToken, { method: null })],
+      ['for a claim changed after signing (time)', async () => tampered((await newAirdrop()).writeToken, { issuedAt: new Date().toISOString() })],
+      ['for a claim changed after signing (site)', async () => tampered((await newAirdrop()).writeToken, { site: 'localhost:3001' })],
       ['for a stale token', async () => (await writeTokenFor(CREATOR, { now: Date.now() - WRITE_TOKEN_TTL_MS - 1000 })).token],
       ['for a token issued in the future', async () => (await writeTokenFor(CREATOR, { now: Date.now() + 60 * 60_000 })).token],
       ['for a testnet key', async () => (await writeTokenFor(testSigner(1, 0))).token],
@@ -155,13 +163,6 @@ describe('POST /api/airdrops (write token check)', () => {
     expect((await checkToken(writeToken)).status).toBe(200)
   })
 
-  it("answers 409 when the airdrop id is someone else's", async () => {
-    const mine = await newAirdrop()
-    chain.txs.set(hash(1), payoutTx(hash(1), FROM, TOKEN, [{ stake: A, qty: '100' }]))
-    expect((await postTx(mine, hash(1), claim([A, '100']))).status).toBe(201)
-    const theirs = await writeTokenFor(OTHER, { airdropId: mine.id, tokenId: TOKEN })
-    expect((await checkToken(theirs.token)).status).toBe(409)
-  })
 
   it('rate limits checks per IP', async () => {
     const a = await newAirdrop()
@@ -457,13 +458,34 @@ describe('write auth on /txs and /complete (#135)', () => {
     expect((await postTx(await newAirdrop(), hash(1), claim([A, '100']))).status).toBe(201)
   })
 
-  it('answers 401 for a token of another airdrop (a replayed proof)', async () => {
+  it("one wallet token records into each of that wallet's airdrops", async () => {
     const a = await recordedAirdrop()
     const b = await newAirdrop()
     chain.txs.set(hash(2), payoutTx(hash(2), FROM, TOKEN, [{ stake: B, qty: '5' }]))
-    expect((await postTx({ id: a.id, writeToken: b.writeToken }, hash(2), claim([B, '5']))).status).toBe(401)
-    expect((await complete({ id: a.id, writeToken: b.writeToken })).status).toBe(401)
+    // b's token is the same wallet's proof: it records into a as well
+    expect((await postTx({ id: a.id, writeToken: b.writeToken }, hash(2), claim([B, '5']))).status).toBe(201)
+    expect((await complete({ id: a.id, writeToken: b.writeToken })).status).toBe(200)
+  })
+
+  it('answers 400 for a bad airdrop id, token or method in the request, storing nothing', async () => {
+    const a = await newAirdrop()
+    chain.txs.set(hash(1), payoutTx(hash(1), FROM, TOKEN, [{ stake: A, qty: '100' }]))
+    for (const bad of [{ id: 'short' }, { id: 'x'.repeat(21) }, { tokenId: 'nope' }, { method: 'airdrop-all' }]) {
+      expect((await postTx({ ...a, ...bad }, hash(1), claim([A, '100']))).status).toBe(400)
+    }
+    expect(await rowCounts()).toEqual(NO_ROWS)
     expect(chain.getTxOutputs).not.toHaveBeenCalled()
+  })
+
+  it("answers 409 for another wallet's token on the creator's airdrop, before any chain lookup", async () => {
+    const a = await recordedAirdrop()
+    const theirs = await writeTokenFor(OTHER)
+    chain.getTxOutputs.mockClear()
+    chain.txs.set(hash(2), payoutTx(hash(2), FROM, TOKEN, [{ stake: B, qty: '5' }]))
+    expect((await postTx({ id: a.id, writeToken: theirs.token }, hash(2), claim([B, '5']))).status).toBe(409)
+    expect((await complete({ id: a.id, writeToken: theirs.token })).status).toBe(409)
+    expect(chain.getTxOutputs).not.toHaveBeenCalled()
+    expect(await rowOf(a.id)).toMatchObject({ txCount: 1, status: 'active' })
   })
 
   it('answers 401 for an expired token, and records again with a fresh proof for the same airdrop', async () => {
@@ -476,13 +498,11 @@ describe('write auth on /txs and /complete (#135)', () => {
     expect(await rowOf(a.id)).toMatchObject({ txCount: 2, totalQty: '105' })
   })
 
-  it("answers 409 when the token's token or method differ from the stored airdrop", async () => {
+  it("answers 409 when the request's token or method differ from the stored airdrop", async () => {
     const a = await recordedAirdrop()
     chain.txs.set(hash(2), payoutTx(hash(2), FROM, 'lovelace', [{ stake: B, qty: 5_000_000 }]))
-    const otherToken = await writeTokenFor(CREATOR, { airdropId: a.id, tokenId: 'lovelace' })
-    expect((await postTx({ id: a.id, writeToken: otherToken.token }, hash(2), claim([B, 5_000_000]))).status).toBe(409)
-    const otherMethod = await writeTokenFor(CREATOR, { airdropId: a.id, tokenId: TOKEN, method: null })
-    expect((await postTx({ id: a.id, writeToken: otherMethod.token }, hash(2), claim([B, 5_000_000]))).status).toBe(409)
+    expect((await postTx({ id: a.id, writeToken: a.writeToken, tokenId: 'lovelace' }, hash(2), claim([B, 5_000_000]))).status).toBe(409)
+    expect((await postTx({ id: a.id, writeToken: a.writeToken, method: null }, hash(2), claim([B, 5_000_000]))).status).toBe(409)
     expect(chain.getTxOutputs).not.toHaveBeenCalled()
   })
 

@@ -136,7 +136,7 @@ describe.skipIf(skip)("payout recording on Cardano preprod", () => {
     const mainnetToken = await writeTokenFor(testSigner(5, 1), { site: "localhost:3000" });
     const refusedToken = await checkAirdropWriteToken(testnetToken.token, { fetch: routeFetch }).catch((e) => e);
     expect(refusedToken).toMatchObject({ status: 401 });
-    expect(await checkAirdropWriteToken(mainnetToken.token, { fetch: routeFetch })).toMatchObject({ id: mainnetToken.airdropId });
+    expect(await checkAirdropWriteToken(mainnetToken.token, { fetch: routeFetch })).toMatchObject({ creatorStakeKey: testSigner(5, 1).stakeKey });
 
     const outcomes: Promise<unknown>[] = [];
     const submitted: string[] = [];
@@ -158,8 +158,8 @@ describe.skipIf(skip)("payout recording on Cardano preprod", () => {
           submitted.push(txHash);
           console.log(`Submitted https://preprod.cardanoscan.io/transaction/${txHash}`);
           outcomes.push(
-            attempt(recordAirdropTx(testnetToken.airdropId, txHash, batchRecipients, { fetch: routeFetch, writeToken: testnetToken.token })),
-            attempt(recordAirdropTx(mainnetToken.airdropId, txHash, batchRecipients, { fetch: routeFetch, writeToken: mainnetToken.token })),
+            attempt(recordAirdropTx({ id: testnetToken.airdropId, tokenId: "lovelace", method: testnetToken.method }, txHash, batchRecipients, { fetch: routeFetch, writeToken: testnetToken.token })),
+            attempt(recordAirdropTx({ id: mainnetToken.airdropId, tokenId: "lovelace", method: mainnetToken.method }, txHash, batchRecipients, { fetch: routeFetch, writeToken: mainnetToken.token })),
           );
         },
       });

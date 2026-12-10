@@ -1,3 +1,5 @@
+import type { AirdropMethodCode } from './airdrops-api'
+
 // Request and response shapes of the /api/airdrops write routes (#54). Quantities are on-chain base
 // units as decimal strings. Errors are `ApiErrorResponse` (`{ error }`).
 
@@ -15,15 +17,17 @@ export interface AirdropWriteErrorResponse {
 
 /**
  * POST /api/airdrops with `Authorization: Bearer <write token>` → 200: the token is valid for this
- * airdrop until `expiresAt` (ISO time). Nothing is stored until the airdrop's first tx is verified.
+ * stake key's airdrops until `expiresAt` (ISO time). Stores nothing.
  */
 export interface AirdropWriteTokenResponse {
-  id: string
+  creatorStakeKey: string
   expiresAt: string
 }
 
-/** POST /api/airdrops/:id/txs */
+/** POST /api/airdrops/:id/txs, with the creator's write token */
 export interface AirdropTxRecordRequest {
+  tokenId: string
+  method: AirdropMethodCode | null
   txHash: string
   recipients: { stakeKey: string; qty: string }[]
 }

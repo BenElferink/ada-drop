@@ -1,6 +1,8 @@
 import React, { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { useConnectedWalletKey } from '@/containers/connect-wallet/weld'
+import { useConnectedWalletKey, useStakeKey } from '@/containers/connect-wallet/weld'
+import { useWalletDrawer } from '@/containers/connect-wallet/store'
+import { forgetWalletProof, MIN_TOKEN_LIFE_MS, walletProofState } from '@/containers/connect-wallet/write-token'
 import { useKeyDown } from '@/hooks/useKeyDown'
 import { INIT_AIRDROP_SETTINGS } from '@/constants'
 import { HoldersJourney } from './journeys/holders'
@@ -18,7 +20,6 @@ import { UNPICKED_STEPS, flowOf, isBackLocked } from './flows'
 import { createStepGuard } from './helpers/step-guard'
 import { usePayoutRunning } from './helpers/payout-running'
 import { retryPendingHistory } from './helpers/payout-history'
-import { PendingHistoryNotice } from './pending-history-notice'
 
 interface NewAirdropProps {
   /** The button that opens the flow; `start` opens it. The caller checks the wallet. */
@@ -55,7 +56,18 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
     void retryPendingHistory()
   }, [])
 
-  const start = () => setIsOpen(true)
+  // The airdrop history needs the wallet's proof for the whole payout: one that expires within the
+  // hour is signed again first, through connect (#135).
+  const stakeKey = useStakeKey()
+  const requestReconnect = useWalletDrawer((s) => s.requestReconnect)
+  const start = () => {
+    if (stakeKey && walletProofState(stakeKey, { minLifeMs: MIN_TOKEN_LIFE_MS }) === 'missing') {
+      forgetWalletProof(stakeKey)
+      requestReconnect("Your wallet's confirmation expires within the hour. Connect again and sign it, then start the airdrop.")
+      return
+    }
+    setIsOpen(true)
+  }
 
   const [step, setStep] = useState(1)
   const incrementStep = () => setStep((prev) => prev + 1)
@@ -206,10 +218,7 @@ export const NewAirdrop = ({ renderTrigger, onFinished }: NewAirdropProps) => {
                 <SummaryLayout>
                   <div className='mx-auto flex w-full max-w-[680px] flex-col items-center gap-4'>
                     {step === 1 ? (
-                      <>
-                        <PendingHistoryNotice />
-                        <AirdropMethod ref={formRef} defaultData={settings} onPick={onPick} />
-                      </>
+                      <AirdropMethod ref={formRef} defaultData={settings} onPick={onPick} />
                     ) : settings.airdropMethod === AirdropMethodType.Holders ? (
                       <HoldersJourney
                         ref={formRef}

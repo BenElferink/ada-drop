@@ -26,7 +26,8 @@ import {
   completeAirdropRecord,
   recordAirdropTx,
 } from "@/functions/recordAirdropTx";
-import { batchWriteAuth, canComplete, MIN_TOKEN_LIFE_MS, proveCreator, tokenFits, type AirdropAuth, type DataSigningApi } from "../helpers/payout-proof";
+import { newAirdropId } from "@/functions/airdropWriteProof";
+import { NO_TOKEN_NOTE, walletProofState, walletWriteToken } from "@/containers/connect-wallet/write-token";
 import { deepClone } from "@/functions/deepClone";
 import { describePayoutError } from "../helpers/payout-errors";
 import { CLOSED_ELSEWHERE_MESSAGE, createPayoutSession, type PayoutSession } from "../helpers/payout-session";
@@ -183,15 +184,8 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       session?.payer && stakeKey && session.payer !== stakeKey ? session.payer : null;
     /** An earlier TX this page can't read may still land until then. */
     const blockedUntil = session?.isBlocked() ? session.blockedUntil : 0;
-    /**
-     * This payout's airdrop id and the paying wallet's write token for it (#135), proven once before
-     * the signing. The server creates the airdrop with its first verified TX. Null: not recorded.
-     */
-    const authRef = useRef<AirdropAuth | null>(null);
-    /** Why this payout isn't saved to the airdrop history (the wallet didn't confirm it). */
-    const [historyNote, setHistoryNote] = useState<string | null>(null);
-    /** The wallet declined the proof for this payout: Sign all doesn't ask again on this page. */
-    const proofDeclinedRef = useRef(false);
+    /** Server-side airdrop record for this run — created with the first paid batch. */
+    const airdropIdRef = useRef<string | null>(null);
     /** Batch recordings run one after another, in the background of the payout. */
     const recordingRef = useRef<Promise<void>>(Promise.resolve());
     /** Batches the server couldn't record yet; retried when the payout stops. */
@@ -211,10 +205,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           devFeeAddress: WALLETS["ADDRESSES"]["DEV"],
           runLockHeld,
         });
-        // proven again (or reused, if it fits the payer) when Sign all starts
-        authRef.current = null;
-        proofDeclinedRef.current = false;
-        setHistoryNote(null);
+        airdropIdRef.current = next.airdropId;
         unrecordedRef.current = [...next.unrecorded];
         setSession(next);
         setDevFeePaidAtOpen(next.devFeePaid);
@@ -480,37 +471,40 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       tokenInfo,
     ]);
 
-    // The server verifies each tx on-chain before storing it (#54), with the payer's write token (#135).
+    // The server verifies each tx on-chain before storing it (#54), with its creator's write token,
+    // signed when that wallet connected (#135). The airdrop is created with its first verified tx.
     const recordBatch = useCallback(
       async (batch: PaidBatch, timeoutMs?: number) => {
         const { txHash, recipients } = batch;
         // a retried batch goes in the record of the wallet that paid it, not this one's (#155)
-        // its own id and token, or this run's proof if it is this payer's (never another wallet's)
-        const { creator, airdropId, writeToken } = batchWriteAuth(batch, stakeKey ?? "", authRef.current);
+        const creator = batch.creator ?? stakeKey;
+        const own = creator === stakeKey;
+        let airdropId = batch.airdropId ?? (own ? airdropIdRef.current : null);
         // A payout to the creator's own wallet can't be told apart from change, so it isn't claimed.
         const claimed = recipients.filter((r) => r.stakeKey !== creator);
         if (!claimed.length) return;
 
-        const keep = () => {
-          unrecordedRef.current.push({
-            txHash,
-            recipients,
-            airdropId,
-            creator,
-            method: batch.method ?? METHOD_CODES[defaultData.airdropMethod] ?? null,
+        if (!airdropId) {
+          airdropId = newAirdropId();
+          if (own) {
+            airdropIdRef.current = airdropId;
+            session?.setAirdropId(airdropId);
+          }
+        }
+        const method = batch.method ?? METHOD_CODES[defaultData.airdropMethod] ?? null;
+        // only its creator's token, and only while that wallet's is live in this browser
+        const writeToken = creator ? walletWriteToken(creator) : null;
+        try {
+          if (!writeToken) throw new Error("No write token for this wallet: kept until it connects again");
+          await recordAirdropTx({ id: airdropId, tokenId: defaultData.tokenId, method }, txHash, claimed, {
+            timeoutMs,
             writeToken,
           });
-          session?.setUnrecorded(unrecordedRef.current);
-        };
-        // not proven (the wallet didn't confirm): kept, never dropped, until a proof for it
-        if (!airdropId || !writeToken) return keep();
-
-        try {
-          await recordAirdropTx(airdropId, txHash, claimed, { timeoutMs, writeToken });
           console.log("Airdrop tx recorded", airdropId, txHash);
         } catch (error) {
           console.error("Error recording airdrop tx:", txHash, error);
-          keep();
+          unrecordedRef.current.push({ txHash, recipients, airdropId, creator, method });
+          session?.setUnrecorded(unrecordedRef.current);
         }
       },
       [defaultData, stakeKey, session],
@@ -544,9 +538,14 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
         }
         session?.setUnrecorded(unrecordedRef.current);
 
-        const auth = authRef.current;
-        if (complete && canComplete(unrecordedRef.current, auth, stakeKey ?? "")) {
-          await completeAirdropRecord(auth.airdropId, { writeToken: auth.writeToken }).catch((error) =>
+        const writeToken = stakeKey ? walletWriteToken(stakeKey) : null;
+        if (
+          complete &&
+          airdropIdRef.current &&
+          writeToken &&
+          !unrecordedRef.current.length
+        ) {
+          await completeAirdropRecord(airdropIdRef.current, { writeToken }).catch((error) =>
             console.error("Error completing airdrop record:", error),
           );
         }
@@ -657,7 +656,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       const unrecorded = await finishRecording(true);
       session.finish();
       setStatus(
-        unrecorded && !authRef.current
+        unrecorded && stakeKey && walletProofState(stakeKey) === "unsupported"
           ? { type: StatusType.Warning, title: "", message: "Payout finished. It isn't saved to the airdrop history (see the note above)." }
           : unrecorded
           ? {
@@ -676,6 +675,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       tokenInfo,
       queueRecordBatch,
       finishRecording,
+      stakeKey,
     ]);
 
     const startPayout = useCallback(async (): Promise<void> => {
@@ -733,42 +733,6 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           return;
         }
         session.setPayer(stakeKey);
-
-        // one wallet confirmation for the airdrop history, before the payout's signing (#135)
-        const scope = {
-          creatorStakeKey: stakeKey,
-          tokenId: defaultData.tokenId,
-          method: METHOD_CODES[defaultData.airdropMethod] ?? null,
-          site: window.location.host,
-        };
-        const savedAuth = { airdropId: session.airdropId, writeToken: session.writeToken };
-        if (tokenFits(savedAuth, scope, MIN_TOKEN_LIFE_MS) || !proofDeclinedRef.current) {
-          if (!tokenFits(savedAuth, scope, MIN_TOKEN_LIFE_MS))
-            setStatus({
-              type: StatusType.Info,
-              title: "Confirm in your wallet",
-              message: "Sign the message your wallet shows, so this airdrop's history can be saved. It can't move funds.",
-            });
-          const proof = await proveCreator(cip30Api as unknown as DataSigningApi, scope, savedAuth);
-          if (proof.ok) {
-            authRef.current = proof.auth;
-            session.setAirdropId(proof.auth.airdropId, proof.auth.writeToken);
-            setHistoryNote(null);
-          } else {
-            authRef.current = null;
-            proofDeclinedRef.current = true;
-            setHistoryNote(proof.message);
-          }
-          // the account may have been switched while the wallet was open (M5, #158)
-          const stillSignsForShown = await walletSignsFor(
-            cip30Api as unknown as { getRewardAddresses?: () => Promise<string[]> },
-            stakeKey,
-          ).catch(() => false);
-          if (!stillSignsForShown) {
-            refuse("Your wallet is signing with another account than the one shown. Reconnect the wallet (or switch it back), then Sign all again.");
-            return;
-          }
-        }
         // the list is final from here on (a refusal above leaves it editable)
         setRanOnce(true);
         await runLocked(walletPromise, session, withPaid(processedRecipients, session.paid));
@@ -787,7 +751,6 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       session,
       stakeKey,
       defaultData.tokenId,
-      defaultData.airdropMethod,
       processedRecipients,
       runLocked,
     ]);
@@ -1249,9 +1212,9 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
           </Callout>
         )}
 
-        {!!historyNote && (
+        {!!stakeKey && walletProofState(stakeKey) === "unsupported" && (
           <Callout className="w-full" tone="warn" title="Airdrop history">
-            {historyNote}
+            {NO_TOKEN_NOTE}
           </Callout>
         )}
 
@@ -1402,10 +1365,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
             setConfirmTakeOver(false);
             if (!session || !stakeKey) return;
             session.takeOverPayer(stakeKey);
-            authRef.current = null;
-            // the new payer is asked for its own proof
-            proofDeclinedRef.current = false;
-            setHistoryNote(null);
+            airdropIdRef.current = null;
             setSessionTick((n) => n + 1);
           }}
           onDeny={() => setConfirmTakeOver(false)}

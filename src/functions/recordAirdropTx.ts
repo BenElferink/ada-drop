@@ -1,5 +1,6 @@
 import type {
   AirdropCompleteResponse,
+  AirdropMethodCode,
   AirdropTxRecordResponse,
   AirdropWriteErrorResponse,
   AirdropWriteTokenResponse,
@@ -13,7 +14,7 @@ export interface RecordOptions {
   timeoutMs?: number
   sleep?: (ms: number) => Promise<unknown>
   fetch?: typeof fetch
-  /** The airdrop's write token (#135, see airdropWriteProof.ts), sent as `Authorization: Bearer`. */
+  /** The creator wallet's write token (#135, see airdropWriteProof.ts), sent as `Authorization: Bearer`. */
   writeToken?: string
 }
 
@@ -78,27 +79,35 @@ const postUntilDone = async <T>(url: string, payload: unknown, options: RecordOp
 }
 
 /**
- * Checks the creator's write token with the server before the payout's signing (#135). Resolves
- * with the airdrop id and when the token expires; rejects (AirdropRecordError 401) if the server
- * refuses it. Stores nothing: the airdrop is created with its first verified tx.
+ * Checks a wallet's write token with the server (#135). Resolves with its stake key and when it
+ * expires; rejects (AirdropRecordError 401) if the server refuses it. Stores nothing.
  */
 export const checkAirdropWriteToken = async (writeToken: string, options?: Omit<RecordOptions, 'writeToken'>): Promise<AirdropWriteTokenResponse> =>
   postUntilDone<AirdropWriteTokenResponse>('/api/airdrops', {}, { ...options, writeToken })
 
+/** Which airdrop a tx is recorded in: its id (see newAirdropId), and the token and method it pays. */
+export interface AirdropTarget {
+  id: string
+  tokenId: string
+  method: AirdropMethodCode | null
+}
+
 /**
- * Records one submitted payout tx and the recipients it paid, with `options.writeToken`. Resolves once
- * the server has verified the tx on-chain and stored it (or had it already); rejects if the tx doesn't
- * match the claim or the token is refused. The airdrop's first recorded tx creates it.
+ * Records one submitted payout tx and the recipients it paid, with its creator's `options.writeToken`.
+ * Resolves once the server has verified the tx on-chain and stored it (or had it already); rejects if
+ * the tx doesn't match the claim or the token is refused. The airdrop's first recorded tx creates it.
  */
 export const recordAirdropTx = async (
-  airdropId: string,
+  airdrop: AirdropTarget,
   txHash: string,
   recipients: { stakeKey: string; quantity: number | string }[],
   options?: RecordOptions,
 ): Promise<void> => {
   await postUntilDone<AirdropTxRecordResponse>(
-    `/api/airdrops/${encodeURIComponent(airdropId)}/txs`,
+    `/api/airdrops/${encodeURIComponent(airdrop.id)}/txs`,
     {
+      tokenId: airdrop.tokenId,
+      method: airdrop.method,
       txHash,
       recipients: recipients.map(({ stakeKey, quantity }) => ({
         stakeKey,

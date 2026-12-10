@@ -9,21 +9,18 @@ import {
   WRITE_TOKEN_MAX_FUTURE_MS,
   type AirdropWriteClaim,
 } from '@/functions/airdropWriteProof'
-import { AIRDROP_METHODS, type AirdropMethod } from './schema'
-import { isMainnetStakeKey, isTokenId } from './queries/airdropWrites'
+import { isMainnetStakeKey } from './queries/airdropWrites'
 import { HttpError } from './writeApi'
 
 // Server side of the airdrop write token (#135, see src/functions/airdropWriteProof.ts). Pure CPU:
 // it runs before any database read or chain lookup, so an unauthenticated write costs nothing.
 
-const AIRDROP_ID_RE = /^[A-Za-z0-9_-]{20}$/
 const NONCE_RE = /^[0-9a-f]{32}$/
 const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 const SITE_RE = /^(?:[a-z0-9.-]{1,253}|\[[0-9a-f:.]{2,45}\])(?::\d{1,5})?$/
 const HEX_RE = /^(?:[0-9a-f]{2})+$/
 
-export interface VerifiedWriteClaim extends Omit<AirdropWriteClaim, 'method'> {
-  method: AirdropMethod | null
+export interface VerifiedWriteClaim extends AirdropWriteClaim {
   expiresAt: number
 }
 
@@ -58,26 +55,22 @@ export const bearerToken = (req: NextApiRequest): string => {
 /**
  * Checks a write token against the request: a valid wallet signature by the claimed mainnet stake
  * key over the exact message, made for this site, not expired and not issued in the future.
- * `airdropId`, when given, must be the token's airdrop. Throws WriteAuthError (401) otherwise.
+ * Throws WriteAuthError (401) otherwise. Which airdrops the key may write is up to the route.
  */
-export const verifyWriteToken = (raw: string, { site, airdropId, now = Date.now() }: { site: string; airdropId?: string; now?: number }): VerifiedWriteClaim => {
+export const verifyWriteToken = (raw: string, { site, now = Date.now() }: { site: string; now?: number }): VerifiedWriteClaim => {
   if (!raw) fail('A write token is required')
   const token = decodeAirdropWriteToken(raw) ?? fail('The write token is malformed')
   const { claim } = token
 
-  if (!AIRDROP_ID_RE.test(claim.airdropId)) fail('The write token is malformed')
   if (!isMainnetStakeKey(claim.creatorStakeKey) || claim.creatorStakeKey !== claim.creatorStakeKey.toLowerCase()) {
     fail('The write token must be signed by a mainnet stake key')
   }
-  if (!isTokenId(claim.tokenId)) fail('The write token is malformed')
-  if (claim.method !== null && !AIRDROP_METHODS.includes(claim.method as AirdropMethod)) fail('The write token is malformed')
   if (!NONCE_RE.test(claim.nonce) || !ISO_RE.test(claim.issuedAt) || !SITE_RE.test(claim.site)) fail('The write token is malformed')
   if (token.signature.length > 4096 || token.key.length > 512 || !HEX_RE.test(token.signature) || !HEX_RE.test(token.key)) {
     fail('The write token is malformed')
   }
 
   if (!site || claim.site !== site) fail('The write token was made for another site')
-  if (airdropId !== undefined && claim.airdropId !== airdropId) fail('The write token is for another airdrop')
 
   const issued = Date.parse(claim.issuedAt)
   const expiresAt = airdropWriteTokenExpiry(claim)
@@ -92,9 +85,9 @@ export const verifyWriteToken = (raw: string, { site, airdropId, now = Date.now(
   })
   if (!ok) fail("The write token's signature does not match its stake key")
 
-  return { ...claim, method: claim.method as AirdropMethod | null, expiresAt }
+  return { ...claim, expiresAt }
 }
 
 /** verifyWriteToken for this request's bearer token and site. */
-export const requireWriteToken = (req: NextApiRequest, airdropId?: string, now?: number): VerifiedWriteClaim =>
-  verifyWriteToken(bearerToken(req), { site: requestSite(req), airdropId, now })
+export const requireWriteToken = (req: NextApiRequest, now?: number): VerifiedWriteClaim =>
+  verifyWriteToken(bearerToken(req), { site: requestSite(req), now })

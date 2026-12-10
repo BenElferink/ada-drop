@@ -131,11 +131,12 @@ recorded before the method was stored.
 The payout step records each payout transaction through these routes; the browser has no database access.
 Previews share the production database, so nothing is stored without proof (see [`AGENTS.md`](./AGENTS.md)):
 
-- **Write token.** Before the payout's signing, the creator's wallet signs one CIP-30 `signData` message from its
-  reward address, naming the site, a new airdrop id, the stake key, the token, the method, a nonce and the time.
-  That signed message is the airdrop's write token (`Authorization: Bearer`); the server re-checks it on every
-  write before any database read or chain lookup. It lasts 24 hours and only works for its own airdrop. Mainnet
-  stake keys only. Helpers: [`src/functions/airdropWriteProof.ts`](./src/functions/airdropWriteProof.ts).
+- **Write token.** When a wallet connects, it signs one CIP-30 `signData` message from its reward address, naming
+  the site, the stake key, a nonce and the time. That signed message is the wallet's write token
+  (`Authorization: Bearer`); the server re-checks it on every write before any database read or chain lookup.
+  It lasts 24 hours and works only for airdrops that stake key creates: each request names its airdrop id, token
+  and method, and an existing airdrop must be that stake key's, with the same token and method. Mainnet stake keys
+  only. Helpers: [`src/functions/airdropWriteProof.ts`](./src/functions/airdropWriteProof.ts).
   As with any CIP-8 message, a wallet shows the requesting site's origin, not the `site` line: sign ADA Drop
   messages only on ADA Drop.
 - **No row without a verified tx.** The airdrop row is created in the same database transaction as its first tx,
@@ -145,24 +146,26 @@ Previews share the production database, so nothing is stored without proof (see 
   the creator (change) and, on ADA airdrops, the service fee wallet (which may also be a claimed recipient).
   The creator can't be claimed.
 
-In the app, Sign all asks the wallet for this message once, before the payout's first signature, and keeps the
-token with the payout's saved progress, so a reload can still record; a resumed payout reuses it while it has an
-hour left. If the wallet declines (or can't sign, or doesn't answer within 3 minutes), the payout still runs, with a
-note that it isn't saved to the history. Batches that couldn't be recorded are kept in the browser with their token
-and retried on every load. One without a usable token (declined, expired, or refused with `401`/`403`) is never
-dropped: when its wallet next opens New airdrop, a note offers to confirm and save it (one prompt per airdrop)
-([`payout-proof.ts`](./src/containers/new-airdrop/helpers/payout-proof.ts),
-[`payout-history.ts`](./src/containers/new-airdrop/helpers/payout-history.ts)).
+In the app, connecting a wallet signs this message right after the wallet is enabled, and the token is kept in the
+browser per stake key ([`write-token.ts`](./src/containers/connect-wallet/write-token.ts)). A declined signature
+cancels the connect. A wallet restored on reload, or switched to another account, without a live token is treated
+as disconnected: connecting again signs again; New airdrop also asks for that when the token has less than an hour
+left, so it can't expire mid-payout. A wallet that can't sign data (no `signData`, or an error that isn't a decline,
+as with some hardware wallets) connects without a token: its payouts run, with a note that they aren't saved to the
+history. The payout step itself asks the wallet for nothing but its transactions. Batches that couldn't be recorded
+are kept in the browser and retried on every load and whenever a wallet connects, each with its own payer's token;
+one whose payer has no live token here, or whose token is refused (`401`/`403`), waits until that wallet connects
+again and is never dropped for that ([`payout-history.ts`](./src/containers/new-airdrop/helpers/payout-history.ts)).
 
 The client helper is [`src/functions/recordAirdropTx.ts`](./src/functions/recordAirdropTx.ts); types are
 in [`src/@types/airdrops-write-api.ts`](./src/@types/airdrops-write-api.ts). Every route answers `401` without a
-valid write token for the airdrop.
+valid write token.
 
 | Route | Body | Answers |
 |---|---|---|
-| `POST /api/airdrops` | `{}` | `200 { id, expiresAt }`: the write token is valid. Stores nothing. `409` the id belongs to another airdrop. |
-| `POST /api/airdrops/:id/txs` | `{ txHash, recipients: [{ stakeKey, qty }] }` (1–250 recipients, `qty` a positive base-unit string) | `201` recorded (the first one creates the airdrop) · `200` already recorded with the same recipients (idempotent on `txHash`) · `202 { retryAfter }` not on-chain yet, retry · `422` the tx doesn't match the claim, nothing stored · `409` recorded under another airdrop or with other recipients, or the id belongs to another airdrop |
-| `POST /api/airdrops/:id/complete` | `{}` | `200` status `completed` · `409` no verified tx yet (no airdrop exists). Later txs are still recorded. |
+| `POST /api/airdrops` | `{}` | `200 { creatorStakeKey, expiresAt }`: the write token is valid. Stores nothing. |
+| `POST /api/airdrops/:id/txs` | `{ tokenId, method, txHash, recipients: [{ stakeKey, qty }] }` (`:id` 20 URL-safe characters, 1–250 recipients, `qty` a positive base-unit string) | `201` recorded (the first one creates the airdrop) · `200` already recorded with the same recipients (idempotent on `txHash`) · `202 { retryAfter }` not on-chain yet, retry · `400` a bad id, token or method · `422` the tx doesn't match the claim, nothing stored · `409` recorded under another airdrop or with other recipients, or the id belongs to another creator (or another token or method) |
+| `POST /api/airdrops/:id/complete` | `{}` | `200` status `completed` · `409` no verified tx yet (no airdrop exists), or another creator's airdrop. Later txs are still recorded. |
 
 Writes are never cached. Bodies are capped (64 kB for txs) and each IP is limited per minute (10 token checks,
 30 tx posts, 30 completes) in each server instance's memory. The chain calls those writes make are also counted in

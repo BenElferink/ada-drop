@@ -69,11 +69,11 @@ const options = { fetch: routeFetch, sleep: async () => undefined };
 const CREATOR = testSigner(1);
 const DEV = 99;
 
-/** Signs the creator's write token and checks it with the server, as the payout step does before signing. */
+/** Signs the creator's write token (as connecting the wallet does) and checks it with the server; a new airdrop id. */
 const proveCreator = async (method: "holders" | "custom") => {
   const { token: writeToken, airdropId } = await writeTokenFor(CREATOR, { tokenId: TOKEN, method });
-  expect(await checkAirdropWriteToken(writeToken, options)).toMatchObject({ id: airdropId });
-  return { airdropId, writeOptions: { ...options, writeToken } };
+  expect(await checkAirdropWriteToken(writeToken, options)).toMatchObject({ creatorStakeKey: CREATOR.stakeKey });
+  return { airdropId, target: { id: airdropId, tokenId: TOKEN, method }, writeOptions: { ...options, writeToken } };
 };
 
 /**
@@ -138,7 +138,7 @@ describe("payout → verified airdrop record (mocked chain)", () => {
   });
 
   it("records each batch as it is submitted and lists the completed airdrop", async () => {
-    const { airdropId, writeOptions } = await proveCreator("holders");
+    const { airdropId, target, writeOptions } = await proveCreator("holders");
     expect((await callRoute(detailRoute, { query: { airdrop_id: airdropId } })).status).toBe(404); // nothing stored yet
     const recordings: Promise<void>[] = [];
 
@@ -149,7 +149,7 @@ describe("payout → verified airdrop record (mocked chain)", () => {
       tokenId: TOKEN,
       devFee: { address: baseAddressOf(DEV), stakeKey: stakeKeyOf(DEV), lovelace: 2_500_000 },
       onBatchSubmitted: ({ txHash, batchRecipients }) => {
-        recordings.push(recordAirdropTx(airdropId, txHash, batchRecipients, writeOptions));
+        recordings.push(recordAirdropTx(target, txHash, batchRecipients, writeOptions));
       },
     });
     expect(result.error).toBeUndefined();
@@ -174,7 +174,7 @@ describe("payout → verified airdrop record (mocked chain)", () => {
 
   it("refuses a batch whose on-chain outputs differ from the claim", async () => {
     fake.tamper = (tx) => ({ ...tx, outputs: tx.outputs.map((o) => ({ ...o, amount: o.amount.map((a) => (a.unit === TOKEN ? { ...a, quantity: "1" } : a)) })) });
-    const { airdropId, writeOptions } = await proveCreator("custom");
+    const { airdropId, target, writeOptions } = await proveCreator("custom");
     const errors: unknown[] = [];
 
     await runBatchedPayout({
@@ -183,7 +183,7 @@ describe("payout → verified airdrop record (mocked chain)", () => {
       tokenId: TOKEN,
       devFee: null,
       onBatchSubmitted: async ({ txHash, batchRecipients }) => {
-        await recordAirdropTx(airdropId, txHash, batchRecipients, writeOptions).catch((e) => errors.push(e));
+        await recordAirdropTx(target, txHash, batchRecipients, writeOptions).catch((e) => errors.push(e));
       },
     });
     fake.tamper = null;
