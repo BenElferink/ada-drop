@@ -2,8 +2,9 @@ import React, { forwardRef, type ReactNode, useId, useImperativeHandle, useState
 import { cn } from '@/ui'
 import { ErrorNote, StepHeading } from '../components'
 import { AirdropMethodType, type FormRef, type AirdropSettings } from '@/@types'
+import type { KnownSetup } from '../helpers/known-setup'
 
-type Data = Pick<AirdropSettings, 'airdropMethod'>
+type Data = Pick<AirdropSettings, 'airdropMethod' | 'knownSetup'>
 
 type Method = Exclude<AirdropMethodType, AirdropMethodType.EMPTY>
 
@@ -104,9 +105,54 @@ interface AirdropMethodProps {
   defaultData: Data
   /** A card was clicked (or Enter/Space on it): start that method's flow. */
   onPick: (method: Method) => void
+  /** The connected wallet's own setup (#187): shown above the methods only when there is one. */
+  knownSetup?: KnownSetup
+  /** The known setup's card was clicked: start Holders with its settings. */
+  onPickKnown?: () => void
 }
 
-export const AirdropMethod = forwardRef<FormRef<Data>, AirdropMethodProps>(({ defaultData, onPick }, ref) => {
+// the button's own Enter press clicks it; keep it from also reaching the modal's "Next" key handler
+const keepEnter = (e: React.KeyboardEvent) => {
+  if (e.key === 'Enter') e.stopPropagation()
+}
+
+/** The known wallet's own setup: static accent styling (no motion in this modal), its icon, name and a badge. */
+const KnownSetupCard = ({ known, isSelected, onPick }: { known: KnownSetup; isSelected: boolean; onPick: () => void }) => {
+  const id = useId()
+
+  return (
+    <button
+      type='button'
+      aria-current={isSelected ? 'true' : undefined}
+      aria-labelledby={`${id}-title`}
+      aria-describedby={`${id}-description`}
+      autoFocus={isSelected}
+      onClick={onPick}
+      onKeyDown={keepEnter}
+      data-id='known-setup'
+      className={cn(
+        'flex items-center gap-4 rounded-[12px] border-2 border-accent bg-accent-soft p-4 text-left sm:col-span-2',
+        isSelected && 'ring-2 ring-accent ring-offset-2 ring-offset-surface'
+      )}
+    >
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={known.icon} alt='' className='size-12 shrink-0 rounded-full border border-line bg-surface object-cover' />
+      <span className='flex min-w-0 flex-col gap-1'>
+        <span className='flex flex-wrap items-center gap-2'>
+          <span id={`${id}-title`} className='font-semibold'>
+            {known.name} setup
+          </span>
+          <span className='rounded-full bg-accent px-2 py-0.5 text-[11px] font-semibold text-on-accent'>Your wallet</span>
+        </span>
+        <span id={`${id}-description`} className='text-xs text-muted'>
+          {AirdropMethodType.Holders} of your policy, with its CSWAP LP farmers included. {known.description} Every field stays editable.
+        </span>
+      </span>
+    </button>
+  )
+}
+
+export const AirdropMethod = forwardRef<FormRef<Data>, AirdropMethodProps>(({ defaultData, onPick, knownSetup, onPickKnown }, ref) => {
   const [data] = useState(defaultData)
   const [errors, setErrors] = useState({ message: '' })
   const id = useId()
@@ -133,8 +179,10 @@ export const AirdropMethod = forwardRef<FormRef<Data>, AirdropMethodProps>(({ de
       {!!errors.message && <ErrorNote message={errors.message} />}
 
       <div className='grid w-full grid-cols-1 gap-3 sm:grid-cols-2'>
+        {!!knownSetup && !!onPickKnown && <KnownSetupCard known={knownSetup} isSelected={!!data.knownSetup} onPick={onPickKnown} />}
+
         {METHODS.map(({ value, description, visual }, idx) => {
-          const isSelected = data.airdropMethod === value
+          const isSelected = data.airdropMethod === value && !data.knownSetup
 
           return (
             <button
@@ -145,10 +193,7 @@ export const AirdropMethod = forwardRef<FormRef<Data>, AirdropMethodProps>(({ de
               aria-describedby={`${id}-${idx}-description`}
               autoFocus={isSelected}
               onClick={() => onPick(value)}
-              // the button's own Enter press clicks it; keep it from also reaching the modal's "Next" key handler
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') e.stopPropagation()
-              }}
+              onKeyDown={keepEnter}
               className={cn(
                 'flex flex-col gap-3 rounded-[12px] border p-4 text-left transition-colors',
                 isSelected ? 'border-accent bg-accent-soft' : 'border-line hover:border-accent hover:bg-hover'
