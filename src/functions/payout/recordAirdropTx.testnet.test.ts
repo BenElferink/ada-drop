@@ -131,7 +131,7 @@ describe.skipIf(skip)("payout recording on Cardano preprod", () => {
     }));
     expect(new Set([creatorStakeKey, ...recipients.map((r) => r.stakeKey)]).size).toBe(4);
 
-    // A testnet key's write token is refused outright; a mainnet key's token can't record testnet txs.
+    // A testnet key's write token is refused outright; a mainnet key's token can't record a testnet payout.
     const testnetToken = await writeTokenFor(testSigner(5, 0), { site: "localhost:3000" });
     const mainnetToken = await writeTokenFor(testSigner(5, 1), { site: "localhost:3000" });
     const refusedToken = await checkAirdropWriteToken(testnetToken.token, { fetch: routeFetch }).catch((e) => e);
@@ -170,8 +170,12 @@ describe.skipIf(skip)("payout recording on Cardano preprod", () => {
       for (const [i, outcome] of results.entries()) {
         console.log(`Record attempt ${i} → ${(outcome as AirdropRecordError).status} ${(outcome as Error).message}`);
         expect(outcome).toBeInstanceOf(AirdropRecordError);
-        // testnet token: 401 · mainnet token, testnet tx: 422 once the chain has it
-        expect(outcome).toMatchObject(i % 2 === 0 ? { status: 401 } : { status: 422, message: "Transaction is not a mainnet transaction" });
+        // testnet token: 401 · mainnet token: 400, the claim's testnet stake keys are refused before any chain lookup
+        expect(outcome).toMatchObject(
+          i % 2 === 0
+            ? { status: 401, message: "The write token must be signed by a mainnet stake key" }
+            : { status: 400, message: expect.stringContaining("must be a mainnet stake address") },
+        );
       }
       const completed = await attempt(completeAirdropRecord(mainnetToken.airdropId, { fetch: routeFetch, writeToken: mainnetToken.token }));
       expect(completed).toMatchObject({ status: 409 });
