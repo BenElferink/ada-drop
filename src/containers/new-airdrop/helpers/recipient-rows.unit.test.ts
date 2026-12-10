@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { ApiRequestError } from '@/functions/getWithRetry'
 import type { Wallet } from '@/@types'
 import { StatusType } from '@/@types/status'
+import { CHAIN_API_CONCURRENCY } from '@/constants'
 import { AMOUNT_DECIMAL_COMMA, AMOUNT_DOTS, AMOUNT_NEGATIVE } from './amount-cell'
 import { INVALID_WALLET_ID, mergeByStakeKey, parseRecipientRows, SCRIPT_WALLET_SKIPPED, type RowError } from './recipient-rows'
 
@@ -287,5 +288,55 @@ describe('parseRecipientRows: wallet lookup failures', () => {
     expect(await message(new ApiRequestError('Please provide a valid wallet identifier', 404, true))).toBe('Please provide a valid wallet identifier')
     expect(await message(new ApiRequestError('Chain API rate limit reached, retry shortly', 503, false))).toBe('Chain API rate limit reached, retry shortly')
     expect(await message('Please provide a valid wallet identifier')).toBe('Please provide a valid wallet identifier')
+  })
+})
+
+// #184: wallet lookups run a few at a time (within the chain API's rate limit), and the result stays in row order
+describe('parseRecipientRows: wallet lookups with bounded concurrency', () => {
+  const rows = Array.from({ length: 12 }, (_, i) => ({ Amount: i + 1, Wallet: i === 4 ? 'bad' : `wallet${i + 1}` }))
+  /** getWallet that answers after a delay, later rows sooner, and counts the lookups in flight. */
+  const slowLookups = () => {
+    let inFlight = 0
+    let maxInFlight = 0
+    const order: string[] = []
+    const lookup = async (id: string) => {
+      order.push(id)
+      inFlight++
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      await new Promise((r) => setTimeout(r, 30 - rows.findIndex((row) => row.Wallet === id) * 2))
+      inFlight--
+      return getWallet(id)
+    }
+    return { lookup, stats: () => ({ maxInFlight, order }) }
+  }
+
+  it('keeps at most `concurrency` lookups in flight, started in row order', async () => {
+    for (const concurrency of [1, 2, 3]) {
+      const { lookup, stats } = slowLookups()
+      await parseRecipientRows(rows, 0, { getWallet: lookup, concurrency })
+      expect(stats().maxInFlight, String(concurrency)).toBe(concurrency)
+      expect(stats().order).toEqual(rows.map((r) => r.Wallet))
+    }
+  })
+
+  it('defaults to the chain API concurrency', async () => {
+    const { lookup, stats } = slowLookups()
+    await parseRecipientRows(rows, 0, { getWallet: lookup })
+    expect(stats().maxInFlight).toBe(CHAIN_API_CONCURRENCY)
+  })
+
+  it('gives the same recipients, problems and progress as one lookup at a time', async () => {
+    const run = async (concurrency: number) => {
+      const seen: RowError[] = []
+      const progress: number[][] = []
+      const { lookup } = slowLookups()
+      const out = await parseRecipientRows(rows, 0, { getWallet: lookup, concurrency, onError: (e) => seen.push(e), onRow: (c, m) => progress.push([c, m]) })
+      return { out, seen, progress }
+    }
+    const one = await run(1)
+    const many = await run(4)
+    expect(many).toEqual(one)
+    expect(one.out.errors.map((e) => e.row)).toEqual([5])
+    expect(one.progress).toEqual(rows.map((_, i) => [i + 1, rows.length]))
   })
 })

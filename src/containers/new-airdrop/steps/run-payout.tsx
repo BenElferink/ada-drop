@@ -142,6 +142,8 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       message: string;
       /** Set by the preflight checks: cleared once they pass, never decided by the title text (#182). */
       preflight?: boolean;
+      /** Some wallets are under the minimum ADA: the round-up offer shows (#182, #184). */
+      underMin?: boolean;
     }>({
       type: StatusType.Info,
       title: "",
@@ -405,6 +407,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
                   setStatus({
                     type: StatusType.Warning,
                     preflight: true,
+                    underMin: true,
                     title: "Insufficient recipients",
                     message: `Some wallets have less than ${ADA["SYMBOL"]}${MIN_ADA_PER_WALLET} assigned to them, please check the list below or they will be excluded from the airdrop`,
                   });
@@ -548,7 +551,15 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
         ...session.runParams(),
         devFee: devFeeParams,
         // each TX is saved in the run's own (stake-key) form before its submit (#156, #158)
-        onBeforeSubmit: session.onBeforeSubmit,
+        onBeforeSubmit: (tx) => {
+          // the wallet has signed: the callout says the TXs are on their way, not "Waiting for your wallet" (#184)
+          setStatus({
+            type: StatusType.Info,
+            title: "Sending to the network",
+            message: tx.txHash,
+          });
+          return session.onBeforeSubmit(tx);
+        },
         confirmTx: async (txHash) => {
           dispatchTx({ type: "confirming", txHash });
           setStatus({
@@ -974,7 +985,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
       planning: "Planning the transactions from your wallet…",
       blocked: "Your wallet can't cover this payout yet, see above.",
       ready:
-        status.title === "Insufficient recipients"
+        status.underMin
           ? `${totalUnderMin.wallets} wallet(s) under ${ADA["SYMBOL"]}${MIN_ADA_PER_WALLET} are skipped unless you round them up.`
           : !planTxCount
             ? "Next: Sign all checks the earlier transactions and finishes the payout."
@@ -1218,7 +1229,7 @@ export const RunPayout = forwardRef<FormRef<Data>, RunPayoutProps>(
             message={previewError.message}
           />
         )}
-        {status.title === "Insufficient recipients" && canRoundUp && (
+        {status.underMin && canRoundUp && (
           <Button
             size="lg"
             className="w-full"

@@ -82,7 +82,7 @@ const firstTx = async (ctx: Ctx) => {
   return preview.plan.txs[0]
 }
 
-describe('in-flight TXs are matched by stake credential (C2)', { timeout: 30_000 }, () => {
+describe('in-flight TXs are matched by stake credential (C2)', () => {
   it('finds a wallet at another address of the same stake key; change and the fee are not wallets', async () => {
     const ctx = setup()
     const tx = await firstTx(ctx)
@@ -165,7 +165,7 @@ describe('in-flight TXs are matched by stake credential (C2)', { timeout: 30_000
   })
 })
 
-describe('a payout that just finished: asked before its wallets are paid again (C1)', { timeout: 30_000 }, () => {
+describe('a payout that just finished: asked before its wallets are paid again (C1)', () => {
   it('names them, and "Skip them" counts them (and the fee) as paid', async () => {
     const ctx = setup()
     expect(await run(ctx, open(ctx))).toMatchObject({ ended: true })
@@ -240,7 +240,7 @@ describe('without run locks, a TX that pays a wallet another writer paid is refu
   })
 })
 
-describe('a page opened while another run holds the lock takes nothing from it (C1)', { timeout: 30_000 }, () => {
+describe('a page opened while another run holds the lock takes nothing from it (C1)', () => {
   it('related records stay where they are', async () => {
     const ctx = setup({ cip103: false, unknownInputs: 'throw', decline: (call) => call === 3 })
     await run(ctx, open(ctx))
@@ -254,7 +254,7 @@ describe('a page opened while another run holds the lock takes nothing from it (
   })
 })
 
-describe('"Start over" (#155)', { timeout: 30_000 }, () => {
+describe('"Start over" (#155)', () => {
   it('takes in what another tab saved first, and refuses while it may still land', async () => {
     const ctx = setup({ cip103: false, unknownInputs: 'throw', decline: (call) => call === 3 })
     await run(ctx, open(ctx))

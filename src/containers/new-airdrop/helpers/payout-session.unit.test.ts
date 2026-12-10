@@ -89,7 +89,7 @@ const expectEachPaidOnce = (ctx: Ctx, recipients: PayoutRecipient[]) => {
   expect(ctx.ledger.paidTo(ctx.devFee.address), 'service fee').toHaveLength(1)
 }
 
-describe('payout session: reload safety (#147)', { timeout: 30_000 }, () => {
+describe('payout session: reload safety (#147)', () => {
   it('a reload while a failed submit is being checked: the TX that landed meanwhile is recorded, not paid again', async () => {
     // TX 1's first submit reaches the node but the wallet reports an error; the page reloads while
     // runBatchedPayout is still watching for it.
@@ -310,7 +310,7 @@ describe('payout session: reload safety (#147)', { timeout: 30_000 }, () => {
   })
 })
 
-describe('payout session: a TX whose confirmation failed (#156 contract, #158)', { timeout: 30_000 }, () => {
+describe('payout session: a TX whose confirmation failed (#156 contract, #158)', () => {
   it("its wallets are not kept as paid, and the next run pays nobody twice once it landed", async () => {
     const ctx = setup()
     let confirms = 0
@@ -360,7 +360,7 @@ describe('payout session: a TX whose confirmation failed (#156 contract, #158)',
   })
 })
 
-describe("payout session: the run's own form of each TX, saved before its submit (#156 contract, #158)", { timeout: 30_000 }, () => {
+describe("payout session: the run's own form of each TX, saved before its submit (#156 contract, #158)", () => {
   it('a reload after onBeforeSubmit, before the submit resolved: the exact recipients and the fee flag come back', async () => {
     const ctx = setup()
     // the service wallet is also on the list: its own payout is a recipient, the fee is apart
@@ -641,7 +641,7 @@ describe('payout session: a reload before the sent TXs confirmed (#175)', { time
   })
 })
 
-describe('payout session: a round-up survives a reload (#176)', { timeout: 30_000 }, () => {
+describe('payout session: a round-up survives a reload (#176)', () => {
   /** Every 50th wallet on the list is under the minimum; the user rounds them all up. */
   const roundUpSetup = () => {
     const ctx = setup()

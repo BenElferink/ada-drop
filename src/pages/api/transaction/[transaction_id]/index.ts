@@ -83,14 +83,15 @@ const handler = async (req: NextApiRequest, res: NextApiResponse<Transaction>) =
       }
     }
   } catch (error: any) {
-    console.error(error)
-
-    // Not in a block (yet). Payout code decides on the status and this header, never the text.
+    // Not in a block (yet): the expected answer while a payout polls for its confirmation, so nothing is logged (#184).
+    // Payout code decides on the status and this header, never the text.
     if (isChainNotFound(error)) {
       res.setHeader(CHAIN_NOT_FOUND_HEADER, '1')
       res.setHeader('Cache-Control', 'no-store')
       return res.status(404).end(`${CHAIN_NOT_FOUND_MESSAGE} ${transactionId}`)
     }
+
+    console.error(error)
 
     // Rate limited even after our paced retries: tell the browser to wait and retry, not abort
     if (isChainRateLimited(error)) {
