@@ -4,13 +4,17 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { bech32 } from 'bech32'
 import { WRITE_TOKEN_TTL_MS } from '@/functions/airdropWriteProof'
 import { verifyWriteToken } from '@/db/writeAuth'
+import { AirdropRecordError } from '@/functions/recordAirdropTx'
 import { TEST_SITE, testSigner, type TestSigner } from '@/db/testing/writeTokenWallet'
 import {
   confirmConnectedWallet,
   forgetWalletProof,
   isDecline,
   MIN_TOKEN_LIFE_MS,
+  PROOF_REFUSED_NOTE,
+  refuseWalletProof,
   signWalletProof,
+  walletProofRefusal,
   walletProofState,
   walletWriteToken,
   type DataSigningApi,
@@ -36,6 +40,8 @@ beforeEach(() => {
   const mem = new Map<string, string>()
   vi.stubGlobal('localStorage', { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v), removeItem: (k: string) => void mem.delete(k) })
   vi.stubGlobal('location', { host: TEST_SITE })
+  // POST /api/airdrops (the token check at connect): accepted unless a test says otherwise
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })))
   forgetWalletProof(WALLET.stakeKey)
   forgetWalletProof(OTHER.stakeKey)
 })
@@ -147,6 +153,104 @@ describe('the wallet proof, signed at connect (#135)', () => {
     expect(walletWriteToken(WALLET.stakeKey)).toBeNull()
     vi.resetModules()
     expect((await import('./write-token')).walletProofState(WALLET.stakeKey)).toBe('missing')
+  })
+})
+
+/** The real check route's answer for a bearer token, on TEST_SITE. */
+const serverCheck = vi.fn(async (_url: string, init?: RequestInit) => {
+  const token = String((init?.headers as Record<string, string>)?.Authorization ?? '').replace(/^Bearer /, '')
+  try {
+    return new Response(JSON.stringify(verifyWriteToken(token, { site: TEST_SITE })), { status: 200 })
+  } catch (error) {
+    return new Response(JSON.stringify({ error: (error as Error).message }), { status: 401 })
+  }
+})
+
+describe('the token is checked with the server at connect (#177)', () => {
+  it('a new token is checked once, right after signing; a live one connects without a check', async () => {
+    serverCheck.mockClear()
+    vi.stubGlobal('fetch', serverCheck)
+    const { api } = walletOf(WALLET)
+    expect(await confirmConnectedWallet(api, WALLET.stakeKey, TEST_SITE)).toBe(true)
+    expect(serverCheck).toHaveBeenCalledTimes(1)
+    const [url, init] = serverCheck.mock.calls[0]
+    expect(url).toBe('/api/airdrops')
+    expect(init).toMatchObject({ method: 'POST', headers: { Authorization: `Bearer ${walletWriteToken(WALLET.stakeKey)}` } })
+    expect(walletProofState(WALLET.stakeKey)).toBe('signed')
+    expect(walletProofRefusal(WALLET.stakeKey)).toBeNull()
+    await confirmConnectedWallet(api, WALLET.stakeKey, TEST_SITE)
+    expect(serverCheck).toHaveBeenCalledTimes(1)
+  })
+
+  it('a refused token is forgotten: the wallet connects without one, with the reason, and the next connect signs again', async () => {
+    const { api, signData } = walletOf(WALLET)
+    const refuse = async () => Promise.reject(new AirdropRecordError(401, "The write token's signature does not match its stake key"))
+    expect(await confirmConnectedWallet(api, WALLET.stakeKey, TEST_SITE, { checkToken: refuse })).toBe(true)
+    expect(walletWriteToken(WALLET.stakeKey)).toBeNull()
+    expect(walletProofState(WALLET.stakeKey)).toBe('unsupported') // connected, history waits
+    expect(walletProofRefusal(WALLET.stakeKey)).toMatch(/does not match/)
+    expect(PROOF_REFUSED_NOTE).toMatch(/connects again and signs/)
+    // a reload: connect again
+    vi.resetModules()
+    expect((await import('./write-token')).walletProofState(WALLET.stakeKey)).toBe('missing')
+    // the next connect on this page signs again, and an accepted token clears the refusal
+    expect(await confirmConnectedWallet(api, WALLET.stakeKey, TEST_SITE, { checkToken: async () => undefined })).toBe(true)
+    expect(signData).toHaveBeenCalledTimes(2)
+    expect(walletProofState(WALLET.stakeKey)).toBe('signed')
+    expect(walletProofRefusal(WALLET.stakeKey)).toBeNull()
+  })
+
+  it('a 403 is a refusal too', async () => {
+    const { api } = walletOf(WALLET)
+    await confirmConnectedWallet(api, WALLET.stakeKey, TEST_SITE, { checkToken: async () => Promise.reject(new AirdropRecordError(403, 'Forbidden')) })
+    expect(walletWriteToken(WALLET.stakeKey)).toBeNull()
+    expect(walletProofRefusal(WALLET.stakeKey)).toBe('Forbidden')
+  })
+
+  it('an outage or a server error keeps the token: each history write checks it again', async () => {
+    for (const failure of [new Error('Failed to fetch'), new AirdropRecordError(503, 'Database unavailable'), new AirdropRecordError(400, 'Bad request')]) {
+      forgetWalletProof(WALLET.stakeKey)
+      const { api } = walletOf(WALLET)
+      expect(await confirmConnectedWallet(api, WALLET.stakeKey, TEST_SITE, { checkToken: async () => Promise.reject(failure) })).toBe(true)
+      expect(walletProofState(WALLET.stakeKey)).toBe('signed')
+      expect(walletProofRefusal(WALLET.stakeKey)).toBeNull()
+    }
+  })
+
+  it('a check that never answers connects with the token unchecked, after the timeout', async () => {
+    const { api } = walletOf(WALLET)
+    const hang = () => new Promise<never>(() => undefined)
+    expect(await confirmConnectedWallet(api, WALLET.stakeKey, TEST_SITE, { checkToken: hang, checkTimeoutMs: 20 })).toBe(true)
+    expect(walletProofState(WALLET.stakeKey)).toBe('signed')
+  })
+
+  it("after a refusal, a new token another tab saved meanwhile is used: connect doesn't sign again", async () => {
+    const { api, signData } = walletOf(WALLET)
+    await confirmConnectedWallet(api, WALLET.stakeKey, TEST_SITE, { checkToken: async () => Promise.reject(new AirdropRecordError(401, 'refused')) })
+    const other = walletOf(WALLET)
+    // another tab's connect, written to the shared storage (this page's flags untouched)
+    const token = await (await import('@/functions/airdropWriteProof')).makeAirdropWriteToken({ site: TEST_SITE, creatorStakeKey: WALLET.stakeKey }, (p) => other.api.signData!(rewardHex(WALLET), p))
+    localStorage.setItem('ada-drop:wallet-proofs:v1', JSON.stringify({ [WALLET.stakeKey]: { token } }))
+    expect(await confirmConnectedWallet(api, WALLET.stakeKey, TEST_SITE)).toBe(true)
+    expect(signData).toHaveBeenCalledTimes(1)
+    expect(walletWriteToken(WALLET.stakeKey)).toBe(token)
+    expect(walletProofState(WALLET.stakeKey)).toBe('signed')
+  })
+
+  it('a refusal of an older token never forgets the newer one that replaced it', async () => {
+    const { api } = walletOf(WALLET)
+    await confirmConnectedWallet(api, WALLET.stakeKey, TEST_SITE)
+    const first = walletWriteToken(WALLET.stakeKey)!
+    forgetWalletProof(WALLET.stakeKey)
+    await confirmConnectedWallet(api, WALLET.stakeKey, TEST_SITE)
+    const second = walletWriteToken(WALLET.stakeKey)!
+    expect(second).not.toBe(first)
+    refuseWalletProof(WALLET.stakeKey, first)
+    expect(walletWriteToken(WALLET.stakeKey)).toBe(second)
+    expect(walletProofRefusal(WALLET.stakeKey)).toBeNull()
+    refuseWalletProof(WALLET.stakeKey, second)
+    expect(walletWriteToken(WALLET.stakeKey)).toBeNull()
+    expect(walletProofRefusal(WALLET.stakeKey)).not.toBeNull()
   })
 })
 

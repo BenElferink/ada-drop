@@ -18,7 +18,9 @@ import { HttpError } from './writeApi'
 const NONCE_RE = /^[0-9a-f]{32}$/
 const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 const SITE_RE = /^(?:[a-z0-9.-]{1,253}|\[[0-9a-f:.]{2,45}\])(?::\d{1,5})?$/
-const HEX_RE = /^(?:[0-9a-f]{2})+$/
+const HEX_RE = /^(?:[0-9a-f]{2})+$/i
+/** CBOR tag 18 (COSE_Sign1) in front of the 4-item array: some wallets send it, others don't. */
+const COSE_SIGN1_TAG = 'd2'
 
 export interface VerifiedWriteClaim extends AirdropWriteClaim {
   expiresAt: number
@@ -33,6 +35,12 @@ export class WriteAuthError extends HttpError {
 
 const fail = (message: string): never => {
   throw new WriteAuthError(message)
+}
+
+/** The signature as untagged, lower-case COSE_Sign1 hex (#177). */
+const untaggedSignature = (hex: string) => {
+  const lower = hex.toLowerCase()
+  return lower.startsWith(`${COSE_SIGN1_TAG}84`) ? lower.slice(COSE_SIGN1_TAG.length) : lower
 }
 
 const hexToBytes = (hex: string) => Uint8Array.from(hex.match(/../g) ?? [], (h) => parseInt(h, 16))
@@ -80,8 +88,8 @@ export const verifyWriteToken = (raw: string, { site, now = Date.now() }: { site
   // The reward address's bytes; its stake credential (28 bytes after the header) is the key hash.
   const rewardAddress = bech32.fromWords(bech32.decode(claim.creatorStakeKey, 120).words)
   const ok = SignData.verifyData(bytesToHex(rewardAddress), bytesToHex(rewardAddress.slice(1)), new TextEncoder().encode(airdropWriteMessage(claim)), {
-    signature: hexToBytes(token.signature),
-    key: hexToBytes(token.key),
+    signature: hexToBytes(untaggedSignature(token.signature)),
+    key: hexToBytes(token.key.toLowerCase()),
   })
   if (!ok) fail("The write token's signature does not match its stake key")
 

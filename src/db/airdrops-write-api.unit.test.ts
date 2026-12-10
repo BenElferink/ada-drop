@@ -6,7 +6,7 @@ import { decodeAirdropWriteToken, encodeAirdropWriteToken, newAirdropId, WRITE_T
 import { baseAddressOf, lovelace, payoutTx, stakeKeyOf, token, TOKEN } from './testing/chainFixtures'
 import { callRoute, createTestDb } from './testing/routeHarness'
 import { baseAddressOfSigner, TEST_SITE, testSigner, writeTokenFor } from './testing/writeTokenWallet'
-import { verifyWriteToken } from './writeAuth'
+import { verifyWriteToken, WriteAuthError } from './writeAuth'
 import { airdropRecipients, airdrops, airdropTxs, tokens, writeRateLimits } from './schema'
 import { dbRateLimitWait } from './queries/airdropWrites'
 import { CHAIN_WRITES_PER_MINUTE, ipBucket } from './handlers/airdropWrites'
@@ -110,6 +110,35 @@ describe('write token lifetime (#135)', () => {
     expect(WRITE_TOKEN_TTL_MS).toBe(24 * 3600_000)
     expect(verifyWriteToken(t, { site: TEST_SITE, now: issued + 23 * 3600_000 + 59 * 60_000 }).creatorStakeKey).toBe(testSigner(1).stakeKey)
     expect(() => verifyWriteToken(t, { site: TEST_SITE, now: issued + 24 * 3600_000 })).toThrow(/expired/)
+  })
+})
+
+describe('write token signature encodings (#177)', () => {
+  const withSignature = (writeToken: string, change: (d: { signature: string; key: string }) => { signature: string; key: string }) => {
+    const decoded = decodeAirdropWriteToken(writeToken)!
+    return encodeAirdropWriteToken({ ...decoded, ...change(decoded) })
+  }
+
+  it('accepts COSE_Sign1 wrapped in CBOR tag 18', async () => {
+    const { token: t } = await writeTokenFor(testSigner(1))
+    const tagged = withSignature(t, ({ signature, key }) => ({ signature: `d2${signature}`, key }))
+    expect(verifyWriteToken(tagged, { site: TEST_SITE }).creatorStakeKey).toBe(testSigner(1).stakeKey)
+  })
+
+  it('accepts upper-case hex in the signature and the key', async () => {
+    const { token: t } = await writeTokenFor(testSigner(1))
+    const upper = withSignature(t, ({ signature, key }) => ({ signature: signature.toUpperCase(), key: key.toUpperCase() }))
+    expect(verifyWriteToken(upper, { site: TEST_SITE }).creatorStakeKey).toBe(testSigner(1).stakeKey)
+    const both = withSignature(t, ({ signature, key }) => ({ signature: `D2${signature.toUpperCase()}`, key }))
+    expect(verifyWriteToken(both, { site: TEST_SITE }).creatorStakeKey).toBe(testSigner(1).stakeKey)
+  })
+
+  it('still refuses another tag, or a tagged signature by another key', async () => {
+    const { token: t } = await writeTokenFor(testSigner(1))
+    expect(() => verifyWriteToken(withSignature(t, ({ signature, key }) => ({ signature: `d3${signature}`, key })), { site: TEST_SITE })).toThrow(WriteAuthError)
+    const { token: other } = await writeTokenFor(testSigner(2))
+    const foreign = decodeAirdropWriteToken(other)!
+    expect(() => verifyWriteToken(withSignature(t, () => ({ signature: `d2${foreign.signature}`, key: foreign.key })), { site: TEST_SITE })).toThrow(WriteAuthError)
   })
 })
 

@@ -8,18 +8,24 @@
  * hardware wallets) connects without a token: its payouts run, but aren't saved to the history.
  */
 import { airdropWriteTokenExpiry, decodeAirdropWriteToken, makeAirdropWriteToken, WRITE_TOKEN_MAX_FUTURE_MS, WRITE_TOKEN_TTL_MS, type WalletDataSignature } from '@/functions/airdropWriteProof'
+import { AirdropRecordError, checkAirdropWriteToken } from '@/functions/recordAirdropTx'
 import { bech32 } from 'bech32'
 
 /** A new airdrop needs a token with at least this long left, so it can't expire mid-payout. */
 export const MIN_TOKEN_LIFE_MS = 60 * 60_000
 /** A wallet that neither signs nor declines (some leave the promise pending when the popup is closed). */
 export const SIGN_DATA_TIMEOUT_MS = 2 * 60_000
+/** How long connect waits for the server to check a new token; past that it connects with it unchecked. */
+export const TOKEN_CHECK_TIMEOUT_MS = 20_000
 
 export const SIGN_DECLINED_MESSAGE = "The wallet didn't sign the confirmation message, so it isn't connected. Connect again and sign it to continue."
 export const NO_SIGN_DATA_NOTE =
   "This payout isn't saved to the airdrop history: this wallet can't sign the confirmation message. It's kept in this browser in case the wallet connects with one later. The payout itself is not affected."
 export const NO_TOKEN_NOTE =
   "This payout isn't saved to the airdrop history yet: the wallet didn't sign the confirmation message when it connected. It's kept in this browser and saved once this wallet connects and signs it. The payout itself is not affected."
+
+export const PROOF_REFUSED_NOTE =
+  "This payout isn't saved to the airdrop history yet: the server didn't accept this wallet's confirmation signature. It's kept in this browser and saved once this wallet disconnects, connects again and signs a new one. The payout itself is not affected."
 
 type Entry = { token: string } | { unsupported: true; until: number }
 
@@ -75,6 +81,14 @@ export type WalletProofState = 'signed' | 'unsupported' | 'missing'
  * they are asked again on the next connect or reload, never kept that way for a day.
  */
 const tokenlessThisPage = new Set<string>()
+/** Wallets whose token the server refused on this page (#177), with its reason: the next connect signs again. */
+const refusedThisPage = new Map<string, string>()
+
+/** HTTP statuses that mean the server refused the token itself. */
+const TOKEN_REFUSED = new Set([401, 403])
+
+/** Whether `error` is the server refusing the write token (401 or 403), as opposed to an outage. */
+export const isTokenRefusal = (error: unknown): error is AirdropRecordError => error instanceof AirdropRecordError && TOKEN_REFUSED.has(error.status)
 
 /**
  * `signed`: a token with more than `minLifeMs` left. `unsupported`: the wallet connected without
@@ -97,6 +111,7 @@ export const walletWriteToken = (stakeKey: string, now = Date.now(), site = curr
 
 export const saveWalletProof = (stakeKey: string, token: string) => {
   tokenlessThisPage.delete(stakeKey)
+  refusedThisPage.delete(stakeKey)
   save({ ...load(), [stakeKey]: { token } })
 }
 
@@ -112,11 +127,28 @@ export const markWalletUnsupported = (stakeKey: string, now = Date.now()) =>
 
 export const forgetWalletProof = (stakeKey: string) => {
   tokenlessThisPage.delete(stakeKey)
+  refusedThisPage.delete(stakeKey)
   const entries = load()
   if (!(stakeKey in entries)) return
   delete entries[stakeKey]
   save(entries)
 }
+
+/**
+ * The server refused `token` (401 or 403, #177): it is forgotten if it is still this wallet's, so
+ * the next connect signs a new one. Until then the wallet stays connected without a token on this
+ * page (a payout running now isn't interrupted); its batches wait, kept in this browser.
+ */
+export const refuseWalletProof = (stakeKey: string, token: string, reason = 'The write token was refused') => {
+  const entry = load()[stakeKey]
+  if (!entry || !('token' in entry) || entry.token !== token) return
+  forgetWalletProof(stakeKey)
+  tokenlessThisPage.add(stakeKey)
+  refusedThisPage.set(stakeKey, reason)
+}
+
+/** Why the server refused this wallet's token on this page, or null if it didn't. */
+export const walletProofRefusal = (stakeKey: string): string | null => refusedThisPage.get(stakeKey) ?? null
 
 export type DataSigningApi = {
   getRewardAddresses?: () => Promise<string[]>
@@ -179,12 +211,45 @@ export const confirmConnectedWallet = async (
   api: DataSigningApi | undefined,
   stakeKey: string,
   site: string,
-  options?: { now?: number; timeoutMs?: number },
+  options?: { now?: number; timeoutMs?: number; checkToken?: (token: string) => Promise<unknown>; checkTimeoutMs?: number },
 ): Promise<boolean> => {
+  // a token the server refused on this page is signed again on the next connect (unless another
+  // tab saved a new one meanwhile: that one is used)
+  if (refusedThisPage.has(stakeKey)) {
+    refusedThisPage.delete(stakeKey)
+    tokenlessThisPage.delete(stakeKey)
+  }
   if (walletProofState(stakeKey, { minLifeMs: MIN_TOKEN_LIFE_MS, now: options?.now, site }) !== 'missing') return true
   const result = await signWalletProof(api, stakeKey, site, options)
-  if (result.ok) saveWalletProof(stakeKey, result.token)
-  else if (result.reason === 'unsupported') markWalletUnsupported(stakeKey, options?.now)
+  if (result.ok) {
+    saveWalletProof(stakeKey, result.token)
+    await checkNewToken(stakeKey, result.token, options?.checkToken, options?.checkTimeoutMs)
+  } else if (result.reason === 'unsupported') markWalletUnsupported(stakeKey, options?.now)
   else if (result.reason === 'failed') tokenlessThisPage.add(stakeKey)
   return result.ok || result.reason !== 'declined'
+}
+
+const defaultCheckToken = (token: string) => checkAirdropWriteToken(token, { timeoutMs: TOKEN_CHECK_TIMEOUT_MS })
+
+/**
+ * Checks a new token with the server right after signing (#177), so a refusal shows now and not
+ * after the payout. A refusal forgets it (see refuseWalletProof); anything else (offline, a server
+ * error, no answer in time) keeps it: each history write checks it again.
+ */
+const checkNewToken = async (
+  stakeKey: string,
+  token: string,
+  check: (token: string) => Promise<unknown> = defaultCheckToken,
+  timeoutMs = TOKEN_CHECK_TIMEOUT_MS,
+) => {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    // a request that never answers doesn't hold the connect: past the timeout it goes on unchecked
+    await Promise.race([check(token), new Promise((_, reject) => (timer = setTimeout(() => reject(new Error('The token check did not answer in time')), timeoutMs)))])
+  } catch (error) {
+    if (isTokenRefusal(error)) refuseWalletProof(stakeKey, token, error.message)
+    else console.warn('Could not check the airdrop-history token with the server; keeping it:', error)
+  } finally {
+    clearTimeout(timer)
+  }
 }
