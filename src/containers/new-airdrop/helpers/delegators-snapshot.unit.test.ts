@@ -292,3 +292,58 @@ describe('DRep Delegators', () => {
     expect(api.stakePool.getDelegators).not.toHaveBeenCalled()
   })
 })
+
+// #183: pool delegators are merged by stake key like DRep delegators, and script or off-Cardano payout addresses are
+// skipped like holders are (not paid, their stake left out of the split).
+describe('#183 delegator snapshots: repeated stake keys and script addresses', () => {
+  const DREP = 'drep1y24tjwhn6e436jcsz839r48qslrmtyz6ahxthhr99h7jglq56vmey'
+  const scriptAddr = (n: number) => `addr1w${String(n).padStart(92, '0')}`
+  const pool = (over: Partial<AirdropSettings> = {}) => settings({ airdropMethod: AirdropMethodType.PoolDelegators, stakePools: ['pool1a'], ...over })
+
+  it('pays a pool delegator listed twice (a repeated page) only once', async () => {
+    lists.pool1a = [...delegatorsOf(1, 100, () => ada(1)), { stakeKey: stake(50), delegatedLovelaces: ada(1) }, ...delegatorsOf(101, 9, () => ada(1))]
+    const { out } = await run(pool(amount(ada(109))))
+
+    expect(out).toHaveLength(109)
+    expect(new Set(out.map((r) => r.stakeKey)).size).toBe(109)
+    expect(out.every((r) => r.payout === ada(1))).toBe(true)
+  })
+
+  it('pays a delegator of two listed pools once, with its stake counted once', async () => {
+    lists.pool1a = [{ stakeKey: stake(1), delegatedLovelaces: ada(100) }]
+    lists.pool1b = [
+      { stakeKey: stake(1), delegatedLovelaces: ada(100) },
+      { stakeKey: stake(2), delegatedLovelaces: ada(100) },
+    ]
+    const { out } = await run(pool({ stakePools: ['pool1a', 'pool1b'], ...amount(ada(200)) }))
+    expect(out.map(({ stakeKey, payout }) => [stakeKey, payout])).toEqual([
+      [stake(1), ada(100)],
+      [stake(2), ada(100)],
+    ])
+  })
+
+  it.each([
+    ['pool', () => pool(amount(ada(200)))],
+    ['DRep', () => settings({ airdropMethod: AirdropMethodType.DrepDelegators, dreps: [DREP], ...amount(ada(200)) })],
+  ])('%s: a delegator whose payout address is a script, or not on Cardano, is skipped and left out of the split', async (_kind, s) => {
+    const list = [
+      { stakeKey: stake(1), delegatedLovelaces: ada(100) },
+      { stakeKey: stake(2), delegatedLovelaces: ada(500) },
+      { stakeKey: stake(3), delegatedLovelaces: ada(100) },
+      { stakeKey: stake(4), delegatedLovelaces: ada(300) },
+    ]
+    lists.pool1a = list
+    lists[DREP] = list
+    api.wallet.getData.mockImplementation(async (stakeKey: string) => {
+      const n = numOf(stakeKey)
+      if (n === 2) return { stakeKey, addresses: [{ address: scriptAddr(2), isScript: true }] }
+      if (n === 4) return { stakeKey, addresses: [{ address: 'addr_test1qq', isScript: false }] }
+      return { stakeKey, addresses: [{ address: addr(n), isScript: false }] }
+    })
+    const { out } = await run(s())
+    expect(out).toEqual([
+      { stakeKey: stake(1), address: addr(1), payout: ada(100), txHash: '' },
+      { stakeKey: stake(3), address: addr(3), payout: ada(100), txHash: '' },
+    ])
+  })
+})

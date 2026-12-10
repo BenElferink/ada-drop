@@ -282,8 +282,10 @@ export const runSnapshot = async (
   }))
 
   const delegators: Delegator[] = []
-  // A stake key delegates to one DRep, so a key listed twice (a page repeated by the chain API) is paid once
+  // A stake key delegates to one DRep and one pool, so a key listed twice (a page repeated by the chain API, or a
+  // pool listed twice) is paid once, its stake counted once (#183)
   const seenDrepDelegators = new Set<StakeKey>()
+  const seenPoolDelegators = new Set<StakeKey>()
 
   /**
    * Adds every delegator of each pool or DRep, page by page, with its payout address (the stake key's first
@@ -346,12 +348,10 @@ export const runSnapshot = async (
 
           if (!!delegatedLovelaces && !isBlacklisted) {
             const { addresses } = await api.wallet.getData(stakeKey)
+            const { address, isScript } = addresses[0]
 
-            delegators.push({
-              stakeKey,
-              address: addresses[0].address,
-              delegatedLovelaces,
-            })
+            // like holders: a script or off-Cardano payout address is not paid, and its stake stays out of the split (#183)
+            if (address.indexOf('addr1') === 0 && !isScript) delegators.push({ stakeKey, address, delegatedLovelaces })
           }
         }
       })
@@ -373,6 +373,7 @@ export const runSnapshot = async (
     progressKey: 'pool',
     pagesAtOnce: 1,
     fetchPage: async (poolId, page) => (await api.stakePool.getDelegators(poolId, { page })).delegators,
+    seen: seenPoolDelegators,
   })
 
   await addDelegators({
