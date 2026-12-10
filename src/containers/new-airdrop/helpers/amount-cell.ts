@@ -5,6 +5,7 @@ export const AMOUNT_TOO_PRECISE = (decimals: number) =>
 export const AMOUNT_TOO_LARGE = 'Amount is too large to pay exactly'
 export const AMOUNT_NEGATIVE = 'Amount has a minus sign: only positive amounts can be paid'
 export const AMOUNT_DECIMAL_COMMA = 'Amount has a comma that could mean decimals: write 1.5 for decimals, and 1500 or 1,000,000 for thousands'
+export const AMOUNT_DOTS = 'Amount has more than one dot: write 1.5 for decimals, and 1500 or 1,000,000 for thousands'
 
 /** A positive decimal, optionally in exponent form: `29`, `+0.29`, `.5`, `5.`, `1e6`, `1.5E+3`, `1e-7`. */
 const DECIMAL = /^\+?(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i
@@ -15,14 +16,23 @@ const DECIMAL = /^\+?(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i
  */
 const HAS_EXPONENT = /[\d.]\s*e[\s\p{P}\p{S}\p{Cf}]*\d/iu
 
-/** A minus sign or dash: hyphen-minus, the Unicode minus, hyphens and dashes, small and full-width minus (#180). */
-const MINUS = /[-\u2010-\u2015\u2212\uFE63\uFF0D]/
 /**
- * The number in a text cell, with its commas: digits, dots and commas only. Commas are kept only as thousands
- * separators that can't be misread: groups of 3 after 1–3 digits, with two groups or more (`1,000,000`) or a dot after
- * them (`1,500.5`). `1,500` alone could be 1.5 written with a decimal comma, so it is refused (#180).
+ * A negative amount: a minus sign or dash (hyphen-minus, the Unicode minus, hyphens and dashes, superscript, subscript,
+ * small and full-width minus), or an accounting negative in parentheses, `(5)` (#180).
  */
-const THOUSANDS = /^\d{1,3}(?:,\d{3})+(?:\.\d*)?$/
+const MINUS = /[-\u2010-\u2015\u2212\u207B\u208B\uFE63\uFF0D]|\(\s*[\d.,]/
+/** A digit that isn't 0–9 (`½`, `²`, `٥`, `５`): never read as part of the amount. */
+const OTHER_DIGIT = /(?![0-9])\p{N}/u
+/** Text before and after the number (`₳`, `$`, ` ADA`, ` each`): anything but digits, dots, commas and spaces. */
+const AROUND = /^[^\d.,]*?(?=[\d.,])|(?<=[\d.,])[^\d.,]*$/g
+/** Separators between thousands that can't be a decimal mark: spaces (also no-break and narrow) and apostrophes. */
+const GROUP = /[ \u00A0\u202F'’]/
+/**
+ * The number with its separators: 1–3 digits, then groups of 3 after one kind of separator, then an optional dot and
+ * decimals. Commas count only with two groups or more (`1,000,000`) or a dot after them (`1,500.5`): `1,500` alone
+ * could be 1.5 written with a decimal comma, so it is refused (#180). A space or apostrophe is never a decimal mark.
+ */
+const GROUPED = /^\d{1,3}(?:([, \u00A0\u202F'’])\d{3})(?:\1\d{3})*(?:\.\d*)?$/
 
 const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER)
 
@@ -33,8 +43,9 @@ export type AmountCell = { units: number; error?: undefined } | { units?: undefi
  *
  * A number cell is read from its value: `String(n)` gives the shortest digits that are that number, in exponent form
  * when very small or large (`1e-7`, `1e+21`). A text cell that is a plain number (`.5`, `1.5E+3`) is read as typed; any
- * other text keeps the old cleaning (digits and the first dot), unless it holds an exponent, a minus sign or a comma
- * that could be a decimal comma, which are refused (#180); thousands commas that can't be misread are dropped. Nothing
+ * other text is read as the number inside it, after the text around it (`₳`, ` ADA`) and thousands separators that
+ * can't be misread are dropped. A sign, an exponent, a comma that could be a decimal comma, a second dot or any other
+ * character inside the number is refused, never cleaned away (#180). Nothing
  * is rounded: an amount with more decimals than the token has, or more base units than `Number.MAX_SAFE_INTEGER` (the
  * payout planner's limit), is refused.
  */
@@ -51,17 +62,21 @@ export const readAmountCell = (cell: unknown, decimals: number): AmountCell => {
     const raw = cell.trim()
     if (DECIMAL.test(raw)) text = raw
     else if (HAS_EXPONENT.test(raw)) return { error: AMOUNT_INVALID }
-    // a sign or a decimal comma would be cleaned away below (`-5` → 5, `1,5` → 15): refuse it instead (#180)
+    // a sign or a decimal comma used to be cleaned away (`-5` → 5, `1,5` → 15): refuse it instead (#180)
     else if (MINUS.test(raw)) return { error: AMOUNT_NEGATIVE }
+    else if (OTHER_DIGIT.test(raw)) return { error: AMOUNT_INVALID }
     else {
-      const number = raw.replace(/[^\d.,]/g, '')
-      if (number.includes(',') && !(THOUSANDS.test(number) && (number.includes('.') || number.split(',').length > 2)))
-        return { error: AMOUNT_DECIMAL_COMMA }
-      text = number
-        .replace(/,/g, '') // thousands separators
-        .replace(/^\.*/g, '') // remove leading dots
-        .replace(/\.{2,}/g, '.') // collapse multiple dots
-        .replace(/(\..*)\./g, '$1') // keep only the first dot
+      // the number between the text around it: only digits, one dot and thousands separators may be left (`1/2`, `1٫5`,
+      // `1，5` or `5+5` used to join into 12, 15 and 55)
+      const number = raw.replace(AROUND, '')
+      if (/[^\d.,]/.test(number.replace(new RegExp(GROUP.source, 'g'), ''))) return { error: AMOUNT_INVALID }
+      if ((number.match(/\./g) || []).length > 1) return { error: AMOUNT_DOTS }
+      if (/[^\d.]/.test(number)) {
+        const grouped = GROUPED.exec(number)
+        if (!grouped || (grouped[1] === ',' && !number.includes('.') && number.split(',').length < 3))
+          return { error: number.includes(',') ? AMOUNT_DECIMAL_COMMA : AMOUNT_INVALID }
+      }
+      text = number.replace(/[^\d.]/g, '') // drop the thousands separators
     }
   }
 

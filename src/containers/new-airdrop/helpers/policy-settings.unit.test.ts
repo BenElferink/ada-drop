@@ -9,13 +9,14 @@ describe('readNumberField', () => {
       ['0', 0],
       ['', 0],
       ['2.5', 2.5],
-      ['1e3', 1000],
+      ['.5', 0.5],
+      ['5.', 5],
     ] as const)
       expect(readNumberField(text), text).toBe(want)
   })
 
-  it('leaves the value as it was for a negative, non-finite or non-number entry', () => {
-    for (const text of ['-1', 'Infinity', '-Infinity', '1e999', 'abc', 'NaN']) expect(readNumberField(text), text).toBeNull()
+  it('leaves the value as it was for anything but a plain decimal', () => {
+    for (const text of ['-1', 'Infinity', '-Infinity', '1e999', '1e3', '0x10', '0b1', '+5', '1,5', 'abc', 'NaN']) expect(readNumberField(text), text).toBeNull()
   })
 })
 

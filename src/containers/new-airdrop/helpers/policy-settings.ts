@@ -44,9 +44,11 @@ export const weightVisibility = (policies: Policy[], kindOf: (policyId: string) 
 
 /**
  * A points, weight or range field's rule: a finite number of 0 or more, or `null` to leave the value as it was.
- * `Infinity` and `1e999` are numbers too, so they are refused here, not at the plan step (#180).
+ * Only plain decimals: `Infinity`, `1e999` and `0x10` are numbers to `Number`, so they are refused here, not at the plan step (#180).
  */
 export const readNumberField = (v: string): number | null => {
+  // plain decimals only: `Number` also reads `0x10`, `1e3` and `Infinity`
+  if (!/^\s*(?:\d+\.?\d*|\.\d+)?\s*$/.test(v)) return null
   const n = Number(v)
   return Number.isFinite(n) && n >= 0 ? n : null
 }

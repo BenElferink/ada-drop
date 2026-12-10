@@ -3,7 +3,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Wallet } from '@/@types'
 import { StatusType } from '@/@types/status'
-import { AMOUNT_DECIMAL_COMMA, AMOUNT_NEGATIVE } from './amount-cell'
+import { AMOUNT_DECIMAL_COMMA, AMOUNT_DOTS, AMOUNT_NEGATIVE } from './amount-cell'
 import { mergeByStakeKey, parseRecipientRows, SCRIPT_WALLET_SKIPPED, type RowError } from './recipient-rows'
 
 const stake = (n: number) => `stake1u${String(n).padStart(52, '0')}`
@@ -259,8 +259,15 @@ describe('parseRecipientRows: amounts in exponent form or past the decimals are 
     })
   })
 
-  it('text cells keep the old cleaning: digits and the first dot', async () => {
+  it('text cells are read as the number inside them; a second dot is refused (#180)', async () => {
     const rows = ['₳1,000.29', '0.2.9', '..29', '0..29', '12 345', '$0.57 ADA'].map((Amount, i) => ({ Amount, Wallet: `wallet${i + 1}` }))
-    expect(await parse(rows, 2)).toEqual({ paid: { 1: 100_029, 2: 29, 3: 2900, 4: 29, 5: 1_234_500, 6: 57 }, errors: [] })
+    expect(await parse(rows, 2)).toEqual({
+      paid: { 1: 100_029, 5: 1_234_500, 6: 57 },
+      errors: [
+        [2, AMOUNT_DOTS, '0.2.9'],
+        [3, AMOUNT_DOTS, '..29'],
+        [4, AMOUNT_DOTS, '0..29'],
+      ],
+    })
   })
 })
