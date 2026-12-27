@@ -85,14 +85,14 @@ No Neon account needed. With a local Postgres (for example `brew install postgre
 createdb ada_drop
 echo 'DATABASE_URL=postgres://localhost:5432/ada_drop' >> .env.local
 export DATABASE_URL=postgres://localhost:5432/ada_drop
-npm run db:migrate   # apply src/db/migrations
-npm run db:seed      # optional sample airdrops; refuses any non-local database
-npm run dev
+bun run db:migrate   # apply src/db/migrations
+bun run db:seed      # optional sample airdrops; refuses any non-local database
+bun run dev
 ```
 
-After changing `schema.ts`, run `npm run db:generate` and commit the new migration with the change.
+After changing `schema.ts`, run `bun run db:generate` and commit the new migration with the change.
 
-The route tests (`npm test`) run against an in-memory [PGlite](https://pglite.dev) database and need no server
+The route tests (`bun run test`) run against an in-memory [PGlite](https://pglite.dev) database and need no server
 (`src/db/testing/routeHarness.ts`).
 
 ## Legacy airdrops

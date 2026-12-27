@@ -1,5 +1,5 @@
 // Seeds a LOCAL database with the sample airdrops from src/db/seed-data.ts.
-// Usage: DATABASE_URL=postgres://localhost:5432/ada_drop npm run db:seed
+// Usage: DATABASE_URL=postgres://localhost:5432/ada_drop bun run db:seed
 import { getDb, isLocalUrl } from '../src/db/client'
 import { seed } from '../src/db/seed-data'
 

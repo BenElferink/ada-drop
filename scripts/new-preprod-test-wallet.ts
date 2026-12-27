@@ -1,7 +1,7 @@
 /**
- * Creates the reusable preprod wallet for `npm run test:payout:testnet`.
+ * Creates the reusable preprod wallet for `bun run test:payout:testnet`.
  *
- *   npx tsx scripts/new-preprod-test-wallet.ts [--env-file <path>]
+ *   bun scripts/new-preprod-test-wallet.ts [--env-file <path>]
  *
  * Writes a fresh 24-word mnemonic as PREPROD_TEST_WALLET_MNEMONIC into `.env.local` of the main
  * checkout (shared by every worktree, mode 0600) without printing it, and prints only the preprod
@@ -53,7 +53,7 @@ const main = async () => {
   const { address } = await createPreprodWallet(words, { provider: createPreprodProvider().provider })
   console.log(`\nPreprod test wallet address (fund it at the faucet, network "Preprod"):\n\n  ${address}\n`)
   console.log(`Faucet: ${PREPROD_FAUCET_WEB_URL}`)
-  console.log('Then run: npm run test:payout:testnet')
+  console.log('Then run: bun run test:payout:testnet')
 }
 
 main().catch((error) => {
