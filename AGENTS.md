@@ -8,7 +8,7 @@ Vercel Preview deployments read and write the **production** Neon database (`DAT
 Stub, mock or test data must never reach it.
 
 - Mock wallets, test keys, fixtures, seeds and the chain stubs run **only on localhost**, against a local Postgres
-  or PGlite (`npm test`). `npm run db:seed` refuses any non-local database; keep it that way.
+  or PGlite (`bun run test`). `bun run db:seed` refuses any non-local database; keep it that way.
 - On a Preview, go no further than the plan step of a payout: **no transaction signing, no submitting, and no
   `/api/airdrops*` writes** (`POST /api/airdrops`, `/txs`, `/complete`). Connecting a wallet signs the
   airdrop-history message (#135); that writes nothing and can't move funds.

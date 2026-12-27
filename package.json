@@ -14,6 +14,7 @@
   "engines": {
     "node": "22.x"
   },
+  "packageManager": "bun@1.4.5",
   "scripts": {
     "predev": "rm -rf .next",
     "dev": "next dev",
@@ -24,11 +25,11 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
-    "check": "npm run typecheck && npm run lint && npm run test && npm run build",
+    "check": "bun run typecheck && bun run lint && bun run test && bun run build",
     "test:payout:testnet": "vitest run --config vitest.testnet.config.mts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
-    "db:seed": "tsx --conditions=react-server scripts/db-seed.ts"
+    "db:seed": "bun --conditions=react-server scripts/db-seed.ts"
   },
   "dependencies": {
     "@ada-anvil/weld": "^0.7.0",
@@ -61,7 +62,6 @@
     "eslint-config-next": "16.5.1",
     "postcss": "^8.5.34",
     "tailwindcss": "^4.3.5",
-    "tsx": "^4.23.15",
     "typescript": "^6.0.3",
     "vitest": "^5.1.2"
   },

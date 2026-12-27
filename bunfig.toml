@@ -1,0 +1,3 @@
+# Bun loads .env files into every script it runs. Here .env can hold the production DATABASE_URL, so scripts
+# only see what the shell sets, as they did under Node. Next.js still loads its own .env files.
+env = false

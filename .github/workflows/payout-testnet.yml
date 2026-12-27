@@ -21,10 +21,11 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: "22"
-          cache: npm
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
 
       - name: Install dependencies
-        run: npm ci
+        run: bun install --frozen-lockfile
 
       - name: Live preprod payout test
         env:
@@ -39,4 +40,4 @@ jobs:
           BLOCKFROST_API_KEY_PREPROD: ${{ secrets.BLOCKFROST_API_KEY_PREPROD }}
           # Koios token for a higher rate limit than the public tier
           KOIOS_API_KEY: ${{ secrets.KOIOS_API_KEY }}
-        run: npm run test:payout:testnet
+        run: bun run test:payout:testnet

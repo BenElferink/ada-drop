@@ -41,7 +41,7 @@ as in the browser; it submits the signed CBOR as is.
 ### One-time setup (local)
 
 ```bash
-npx tsx scripts/new-preprod-test-wallet.ts
+bun scripts/new-preprod-test-wallet.ts
 ```
 
 The script writes a fresh 24-word mnemonic as `PREPROD_TEST_WALLET_MNEMONIC` into `.env.local`
@@ -50,7 +50,7 @@ address. Fund that address at the [testnet faucet](https://docs.cardano.org/card
 (network **Preprod**). If the mnemonic is already set in the shell or any env file the test reads,
 the script writes nothing and prints that wallet's address again so you can top it up. `--env-file <path>` writes elsewhere.
 
-`npm run test:payout:testnet` reads `.env` and `.env.local` from the main checkout and the current
+`bun run test:payout:testnet` reads `.env` and `.env.local` from the main checkout and the current
 directory (later wins; variables already set in the shell win over both). Only the test's own keys
 are passed through (`PREPROD_TEST_WALLET_MNEMONIC`, `CARDANO_PREPROD_FAUCET_API_KEY`,
 `BLOCKFROST_API_KEY_PREPROD`, `KOIOS_API_KEY`, `REQUIRE_TESTNET_SECRETS`).
@@ -77,7 +77,7 @@ case where spending one input forces the planner to split change. The fixture su
 `ensureFragmentedNftWallet` is idempotent: it counts what is on chain and funds (from key 0), mints
 and splits only what is missing, so after the first run it is three reads and no TX. The first run
 spends about 300 tADA moved to the fixture (kept there) plus a few tADA of fees, in ~10 chained TXs.
-It is run by `npm run test:payout:testnet` (`preprodFixture.testnet.test.ts`), and the fully packed
+It is run by `bun run test:payout:testnet` (`preprodFixture.testnet.test.ts`), and the fully packed
 payout tests ([#146](https://github.com/BenElferink/ada-drop/issues/146)) pay from it.
 
 ## Chain provider
@@ -91,10 +91,10 @@ Demeter when `BLOCKFROST_API_KEY_PREPROD` is set. Evolution's providers don't re
 
 ```bash
 # Unit only (no secrets)
-npm test
+bun run test
 
 # Live preprod; skips with a message when no funding is configured
-npm run test:payout:testnet
+bun run test:payout:testnet
 ```
 
 ## Notes

@@ -7,7 +7,7 @@ import type { ChainProvider } from './preprodProvider'
  * Funding for the live preprod payout test (Evolution SDK, no Mesh).
  *
  * Primary: a reusable, pre-funded preprod wallet whose mnemonic comes from
- * `PREPROD_TEST_WALLET_MNEMONIC` (create it with `npx tsx scripts/new-preprod-test-wallet.ts`).
+ * `PREPROD_TEST_WALLET_MNEMONIC` (create it with `bun scripts/new-preprod-test-wallet.ts`).
  * The test pays addresses derived from that same mnemonic and sweeps them back, so a run
  * only spends fees and one faucet top-up lasts for thousands of runs.
  *
@@ -104,7 +104,7 @@ export const resolveFundingSource = (env: Record<string, string | undefined> = p
     kind: 'none',
     reason:
       `Neither ${PREPROD_TEST_WALLET_MNEMONIC_ENV} nor ${PREPROD_FAUCET_API_KEY_ENV} is set. ` +
-      `Create a reusable preprod test wallet with \`npx tsx scripts/new-preprod-test-wallet.ts\`, ` +
+      `Create a reusable preprod test wallet with \`bun scripts/new-preprod-test-wallet.ts\`, ` +
       `fund the printed address at ${PREPROD_FAUCET_WEB_URL}, then re-run (see docs/payout-ci.md).`,
   }
 }

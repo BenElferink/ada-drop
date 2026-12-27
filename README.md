@@ -68,12 +68,12 @@ transaction after checking it on mainnet. Details: [architecture](./docs/archite
 
 ## Quick start
 
-For developing a contribution only (see [License](#license)). Requires Node 22.
+For developing a contribution only (see [License](#license)). Requires Node 22 and Bun 1.4.
 
 ```bash
-npm ci
+bun install --frozen-lockfile
 cp .env.example .env.local   # then fill in the keys you have
-npm run dev                  # http://localhost:3000
+bun run dev                  # http://localhost:3000
 ```
 
 Without `DATABASE_URL` the app still runs: the history routes answer `503`. Without `BLOCKFROST_API_KEY` chain reads
@@ -82,11 +82,11 @@ Demeter keys.
 
 | Command | Does |
 |---|---|
-| `npm run dev` | Dev server |
-| `npm run check` | Typecheck, lint, unit tests and production build |
-| `npm test` | Unit and route tests (in-memory Postgres, mock wallets; no network) |
-| `npm run test:payout:testnet` | Live payout test on Cardano preprod ([payout CI](./docs/payout-ci.md)) |
-| `npm run db:generate` / `db:migrate` / `db:seed` | Drizzle migrations; seed refuses non-local databases |
+| `bun run dev` | Dev server |
+| `bun run check` | Typecheck, lint, unit tests and production build |
+| `bun run test` | Unit and route tests (in-memory Postgres, mock wallets; no network) |
+| `bun run test:payout:testnet` | Live payout test on Cardano preprod ([payout CI](./docs/payout-ci.md)) |
+| `bun run db:generate` / `db:migrate` / `db:seed` | Drizzle migrations; seed refuses non-local databases |
 
 ## Documentation
 
